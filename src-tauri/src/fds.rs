@@ -104,8 +104,13 @@ mod tests {
     #[test]
     fn a_listener_past_the_first_256_files_is_found() {
         // Java and IDEs keep hundreds of files open: a socket opened after them sits on a high fd
-        let _held: Vec<std::fs::File> = (0..300).map(|_| std::fs::File::open("/dev/null").unwrap()).collect();
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // the socket moved above 300 itself: other test threads free low fds it could land on
+        use std::os::fd::{FromRawFd, IntoRawFd};
+        let low = std::net::TcpListener::bind("127.0.0.1:0").unwrap().into_raw_fd();
+        let high = unsafe { libc::fcntl(low, libc::F_DUPFD, 300) };
+        assert!(high >= 300);
+        unsafe { libc::close(low) };
+        let l = unsafe { std::net::TcpListener::from_raw_fd(high) };
         let port = l.local_addr().unwrap().port();
         let me = std::process::id() as i32;
         let n = crate::procs::snapshot()[&me].nfiles as usize;

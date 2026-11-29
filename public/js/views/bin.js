@@ -111,10 +111,11 @@
     });
     $('#binCancel').onclick = close;
     if ($('#binAsk')) $('#binAsk').onclick = async () => {
-      const request = `DevDock is about to move ${items.length === 1 ? 'this' : `these ${items.length}`} to the Trash. Look inside each and tell me if any isn't safe to lose: work that isn't committed, pushed, synced or backed up, files an app or project still needs, or anything that can't be downloaded or rebuilt. Say plainly which are fine.`;
+      const shown = plan.filter(p => items.includes(p));
+      const request = `DevDock is about to move ${shown.length === 1 ? 'this' : `these ${shown.length}`} to the Trash. Look inside each and tell me if any isn't safe to lose: work that isn't committed, pushed, synced or backed up, files an app or project still needs, or anything that can't be downloaded or rebuilt. Say plainly which are fine.`;
       $('#binAsk').disabled = true;
       const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
-        items: plan.filter(p => items.includes(p)).slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmt(i.size) } })) });
+        items: shown.slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmt(i.size) } })) });
       if (!res) { $('#binAsk').disabled = false; return; }
       close();
       window.DevDockAgents?.show(res.id, { agent: r0.id, label: r0.label, request, readOnly: true });

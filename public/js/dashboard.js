@@ -1052,6 +1052,9 @@
       $('tabLabels').value = currentSettings.tabLabels || 'both';
       $('idleAfterHours').value = String(currentSettings.idleAfterHours ?? 24);
       $('autoKillIdle').checked = !!currentSettings.autoKillIdle;
+      $('diskLowAlert').checked = currentSettings.diskLowAlert === true;
+      $('diskLowGB').value = String(currentSettings.diskLowGB ?? 15);
+      $('weeklyClean').checked = currentSettings.weeklyClean === true;
       $('autoUpdateToggle').checked = currentSettings.autoUpdate !== false;
       $('tmuxOpen').value = currentSettings.tmuxOpen || 'devdock';
       fillAgentSettings();
@@ -1192,6 +1195,9 @@
         tabLabels: $('tabLabels').value,
         idleAfterHours: parseInt($('idleAfterHours').value),
         autoKillIdle: $('autoKillIdle').checked,
+        diskLowAlert: $('diskLowAlert').checked,
+        diskLowGB: parseInt($('diskLowGB').value),
+        weeklyClean: $('weeklyClean').checked,
         autoUpdate: $('autoUpdateToggle').checked,
         editor: $('editorSelect').value,
         tmuxOpen: $('tmuxOpen').value,

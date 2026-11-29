@@ -39,6 +39,10 @@ pub struct Storage {
     /// Duplicates: running, when the last search ended, what it found
     dupes: Mutex<(bool, i64, Vec<dupes::Group>)>,
     dprog: Arc<dupes::Prog>,
+    /// the low-disk banner went out; quiet until there's room again
+    low: AtomicBool,
+    /// a weekly clean is waiting on its scan
+    week: AtomicBool,
 }
 
 #[derive(Default)]
@@ -474,6 +478,42 @@ impl Storage {
         Ok(json!({ "freed": freed, "size": item.size }))
     }
 
+    /// Opt-in, both off by default, checked every minute: a banner when the disk runs low, and
+    /// once a week the package managers' download caches cleaned (a fresh scan first)
+    pub async fn auto(&self, c: &Ctx, notify: fn(&str, &str)) {
+        let s = c.settings.get();
+        if c.demo { return; }
+        if s["diskLowAlert"] == true {
+            let gb = s["diskLowGB"].as_f64().unwrap_or(15.0);
+            let free = free_bytes() as f64 / 1e9;
+            if let Some(low) = low_now(free, gb, self.low.load(Ordering::Relaxed)) {
+                self.low.store(low, Ordering::Relaxed);
+                if low { notify("Disk almost full", &format!("{free:.0} GB left. Storage shows what's taking the space.")); }
+            }
+        }
+        if s["weeklyClean"] != true { self.week.store(false, Ordering::Relaxed); return; }
+        let (running, at) = { let st = self.st.lock().unwrap(); (st.running, st.at) };
+        if running { return; }
+        if now_ms() - s["weeklyCleanAt"].as_i64().unwrap_or(0) >= 7 * DAY {
+            // counted from the start: a scan you stop doesn't come back every minute
+            c.settings.update(|v| v["weeklyCleanAt"] = json!(now_ms()));
+            self.week.store(true, Ordering::Relaxed);
+            // the list must be what's on disk now: an old scan's caches may be gone or grown
+            if now_ms() - at > 3_600_000 { let _ = self.start(); return; }
+        }
+        if now_ms() - at > 3_600_000 || !self.week.swap(false, Ordering::Relaxed) { return; }
+        let ids: Vec<String> = weekly(&self.st.lock().unwrap().items).map(|i| i.id.clone()).collect();
+        let (mut freed, mut done) = (0u64, vec![]);
+        for id in ids {
+            match self.run(c, &id).await {
+                Ok(r) => { freed += r["freed"].as_u64().unwrap_or(0).max(r["size"].as_u64().unwrap_or(0)); done.push(id); }
+                Err(e) => eprintln!("Weekly clean {id}: {e}"),
+            }
+        }
+        if !done.is_empty() { notify("Weekly clean", &format!("Freed {:.1} GB from {} download cache{}", freed as f64 / 1e9, done.len(), if done.len() == 1 { "" } else { "s" })); }
+        c.sources.poke("storage");
+    }
+
     async fn disk(&self) -> Value {
         if let Some((t, d)) = self.st.lock().unwrap().disk.clone() { if now_ms() - t < 30_000 { return d; } }
         let d = tokio::task::spawn_blocking(disk_now).await.unwrap_or(Value::Null);
@@ -638,6 +678,17 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         }
     }
     out
+}
+
+/// What the weekly clean takes: the package managers' download caches the Clean list picks by
+/// default, nothing an app is using; not JetBrains (every IDE re-indexing each week)
+fn weekly(items: &[Item]) -> impl Iterator<Item = &Item> {
+    items.iter().filter(|i| i.group == "caches" && i.pick && i.blocked.is_none() && i.id != "cache:jetbrains")
+}
+
+/// Whether the low-disk banner state changes: low under the line, clear again 20% above it
+fn low_now(free_gb: f64, line: f64, was: bool) -> Option<bool> {
+    if !was && free_gb < line { Some(true) } else if was && free_gb > line * 1.2 { Some(false) } else { None }
 }
 
 /// Folders in ~/Library/Caches that hold things a cache shouldn't: Poetry's environments, Cypress's app
@@ -958,6 +1009,24 @@ mod tests {
         assert!(safe(&t.join("link/inner").to_string_lossy(), &data).is_err(), "a symlinked folder on the way is refused");
         assert!(safe(&t.join("real").to_string_lossy(), &t).is_err(), "DevDock's own data is refused");
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn weekly_takes_picked_download_caches_only() {
+        let it = |id: &str, group, pick, blocked: Option<&str>| Item { id: id.into(), group, title: id.into(), path: None, size: 1, how: How::Delete,
+            after: String::new(), pick, age: None, blocked: blocked.map(String::from) };
+        let items = [it("cache:npm", "caches", true, None), it("cache:go", "caches", false, None), it("cache:jetbrains", "caches", true, None),
+            it("appcache:Slack", "apps", true, None), it("x:builds", "builds", true, None), it("cache:yarn", "caches", true, Some("Quit Yarn first"))];
+        assert_eq!(weekly(&items).map(|i| i.id.as_str()).collect::<Vec<_>>(), ["cache:npm"]);
+    }
+
+    #[test]
+    fn low_disk_banner_once_until_there_is_room_again() {
+        assert_eq!(low_now(10.0, 15.0, false), Some(true));
+        assert_eq!(low_now(9.0, 15.0, true), None, "once");
+        assert_eq!(low_now(16.0, 15.0, true), None, "not on a wobble over the line");
+        assert_eq!(low_now(19.0, 15.0, true), Some(false));
+        assert_eq!(low_now(20.0, 15.0, false), None);
     }
 
     #[test]

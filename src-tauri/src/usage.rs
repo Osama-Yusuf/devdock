@@ -110,6 +110,7 @@ impl Usage {
         let (net, net_secs) = c.sources.home.top.net.take(); // always, so nothing piles up while it's off
         if c.demo { return; }
         let s = c.settings.get();
+        c.sources.home.top.net.keep(s["netAlways"] == json!(true) && s["usageHistory"] != json!(false));
         let days = s["usageDays"].as_u64().unwrap_or(1).clamp(1, 7);
         let entry = if s["usageHistory"] == json!(false) { *self.prev.lock().unwrap() = None; None } else { self.minute(c, net, net_secs).await };
         // the retention holds while it's off too

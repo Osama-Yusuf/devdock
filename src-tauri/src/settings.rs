@@ -76,6 +76,7 @@ pub fn defaults() -> Value {
         "agentEffort": {},
         "usageHistory": true,
         "usageDays": 1,
+        "netAlways": false,
     })
 }
 

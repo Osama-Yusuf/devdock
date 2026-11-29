@@ -124,7 +124,8 @@
       ${list.length ? `<div class="scroll"><table class="coding-table">
         <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Where', 'where')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
-      </table></div>` : `<div class="empty-view">${DevDock.sourceData.coding ? (q || f !== 'all' ? 'No agents match.' : 'No coding agents running.') : 'Looking for agents…'}</div>`}`;
+      </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q || f !== 'all' ? emptyMatch('agents')
+        : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`;
   }
 
   const byPid = pid => data().agents.find(a => a.pid === pid);

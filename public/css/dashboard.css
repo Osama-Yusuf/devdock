@@ -2255,3 +2255,27 @@
     .tp-space-hint { color: var(--text-dim); flex: 1; }
     .tp-rec { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 550; }
     .tp-rec i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: tp-pulse 1.6s ease-in-out infinite; }
+
+    /* the empty screen every tab shares (emptyHero in dashboard.js) */
+    .ehero { --t: var(--accent); max-width: 640px; margin: 64px auto 40px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; animation: ehero-in .45s cubic-bezier(.2,.8,.2,1) both; }
+    .ehero-green { --t: var(--green); } .ehero-yellow { --t: var(--yellow); } .ehero-dim { --t: var(--text-dim); }
+    .ehero-art { position: relative; width: 132px; height: 132px; display: grid; place-items: center; margin-bottom: 10px; }
+    .ehero-art i { position: absolute; inset: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 30%, transparent);
+      animation: ehero-ring 3.6s cubic-bezier(.2,.6,.3,1) infinite; opacity: 0; }
+    .ehero-art i:nth-child(2) { animation-delay: 1.2s; } .ehero-art i:nth-child(3) { animation-delay: 2.4s; }
+    .ehero-art b { position: relative; width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; color: var(--t);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--t) 24%, var(--bg-card)), color-mix(in srgb, var(--t) 6%, var(--bg-card)));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 28%, transparent), 0 14px 36px -14px color-mix(in srgb, var(--t) 60%, transparent); }
+    .ehero h2 { margin: 0; font-size: 1.15rem; font-weight: 650; color: var(--text); letter-spacing: -.01em; }
+    .ehero > p { margin: 0; color: var(--text-muted); font-size: .85rem; line-height: 1.55; max-width: 440px; }
+    .ehero-hints { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+    .ehero-hint { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border-radius: 10px; border: none; cursor: pointer; font: inherit;
+      background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-row); color: var(--text-dim); font-size: .74rem; transition: box-shadow .15s, transform .15s; }
+    .ehero-hint:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 45%, transparent); transform: translateY(-1px); }
+    .ehero-hint code { font-family: var(--mono, ui-monospace, monospace); font-size: .74rem; color: var(--text); background: var(--bg-deep); padding: 2px 7px; border-radius: 6px; }
+    .ehero-act { margin-top: 14px; }
+    @keyframes ehero-ring { 0% { transform: scale(.5); opacity: 0; } 25% { opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+    @keyframes ehero-in { from { opacity: 0; transform: translateY(8px); } }
+    @media (prefers-reduced-motion: reduce) { .ehero, .ehero-art i { animation: none; } .ehero-art i:first-child { opacity: 1; transform: scale(.8); } }
+    .ematch { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 40px 0; color: var(--text-dim); font-size: .85rem; }
+    .ematch .link-btn { color: var(--accent); width: auto; }

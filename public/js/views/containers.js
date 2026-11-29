@@ -209,7 +209,9 @@
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
     if (!d?.available) {
       stats.innerHTML = tools.innerHTML = '';
-      view.innerHTML = `<div class="empty-view">${esc(d ? d.reason : 'Looking for Docker…')}</div>`;
+      view.innerHTML = !d ? '<div class="empty-view">Looking for Docker…</div>' : emptyHero({ title: d.reason,
+        text: 'Start your container runtime and its containers, images, volumes and Kubernetes pods show up here on their own.',
+        hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] });
       return;
     }
     const r = d.reclaimable;

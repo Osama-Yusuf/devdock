@@ -452,7 +452,7 @@
     if (!box) return;
     if (!items) { box.innerHTML = `<div class="st-clean-empty">${S().scan?.running ? 'Looking for what can go…' : 'Scan to see what can go.'}</div>`; return; }
     const shown = visible();
-    if (!shown.length) { box.innerHTML = `<div class="st-clean-empty">${items.length ? 'Nothing matches.' : 'Nothing worth cleaning. Nice.'}</div>`; paint(); return; }
+    if (!shown.length) { box.innerHTML = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
     box.innerHTML = `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
       const list = shown.filter(i => i.group === g);
       if (!list.length) return '';

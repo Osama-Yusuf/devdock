@@ -104,7 +104,7 @@
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>
       <div class="view-foot">${errors.map(esc).join('<br>')}${missing.length ? `Not installed: ${esc(missing.join(', '))}` : ''}</div>`
-      : `<div class="empty-view">${q ? 'No sessions match.' : DevDock.sourceData.sessions ? 'No multiplexer sessions running.' : 'Looking for sessions…'}</div>`);
+      : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHero({ title: 'No terminal sessions yet', text: 'tmux, Zellij and screen sessions show up here, attached or not, with what runs inside them.', hints: [['tmux', 'tmux new -s dev'], ['Zellij', 'zellij -s dev']] }) : '<div class="empty-view">Looking for sessions…</div>');
   }
 
   async function kill(key) {

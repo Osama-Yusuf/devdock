@@ -87,21 +87,25 @@
     </tr>`;
   }
 
-  // Plan limits (sources/limits.js): one card per tool, a meter per window
+  // Plan limits (sources/limits.js): per tool its logo and a ring per window, % used inside.
+  // Plan, window and reset live in the tooltips so the strip fits beside the filters.
   function limitsHTML() {
     const tools = DevDock.sourceData.limits?.tools || [];
     if (!tools.length) return '';
     const left = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`; };
-    // a ring per window, filled by what's used, small enough to sit beside the filters
-    const ring = l => {
-      const used = Math.min(100, l.used), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '', C = 2 * Math.PI * 10;
-      return `<div class="plimit-row ${lvl}" title="${esc(l.label)}: ${Math.round(used)}% used${l.resetsAt ? ', resets ' + esc(new Date(l.resetsAt).toLocaleString()) : ''}">
-        <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="10" stroke-dasharray="${(C * used / 100).toFixed(2)} ${C.toFixed(2)}"/></svg>
-        <span><b>${Math.round(used)}%</b><em>${esc(l.label)}${l.resetsAt ? ` · ${left(l.resetsAt - Date.now())}` : ''}</em></span></div>`;
+    const C = 2 * Math.PI * 15;
+    const ring = (t, l) => {
+      const used = Math.max(0, Math.min(100, l.used)), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '';
+      const tip = `${t.tool}${t.plan ? ` ${t.plan}` : ''} · ${l.label}\n${Math.round(used)}% used${l.resetsAt ? `, resets in ${left(l.resetsAt - Date.now())} (${new Date(l.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })})` : ''}`;
+      return `<div class="pring ${lvl}" title="${esc(tip)}"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle cx="18" cy="18" r="15" stroke-dasharray="${(C * used / 100).toFixed(2)} ${C.toFixed(2)}"/></svg><b>${Math.round(used)}<small>%</small></b></div>`;
     };
-    return `<div class="plimits">${tools.map(t => `<section class="plimit">
-      <header title="${esc(t.tool)}">${agentHTML(t.tool, t.tool).includes('<svg') ? agentHTML(t.tool, t.tool) : `<b>${esc(t.tool)}</b>`}${t.plan ? `<span class="chip">${esc(t.plan)}</span>` : ''}${t.stale ? '<em title="From Codex\'s last session: it updates when Codex runs">last seen</em>' : ''}</header>
-      ${t.error && !t.limits.length ? `<p class="plimit-err">${esc(t.error)}</p>` : t.limits.map(ring).join('')}</section>`).join('')}</div>`;
+    return `<div class="plimits">${tools.map(t => {
+      const logo = AGENT_ICONS[t.tool];
+      const who = `${t.tool}${t.plan ? ` ${t.plan}` : ''}${t.stale ? ' · from its last session, it updates when it runs' : ''}`;
+      return `<section class="plimit ${t.stale ? 'stale' : ''}">
+        <span class="plimit-logo" title="${esc(who)}" style="color:${logo?.color || 'var(--text)'}">${logo ? `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="${logo.d}"/></svg>` : esc(t.tool)}</span>
+        ${t.error && !t.limits.length ? `<span class="plimit-err" title="${esc(t.error)}">—</span>` : t.limits.map(l => ring(t, l)).join('')}</section>`;
+    }).join('')}</div>`;
   }
 
   function render() {

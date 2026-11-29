@@ -82,7 +82,8 @@
   async function fdaCheck() {
     if (!list) return;
     const r = await sourceAction('storage', 'fdaNow');
-    if (r && r.fda !== sandbox) load(true);
+    // changed: list again; same: repaint anyway, so the note catches up with a trip to Settings
+    if (r && r.fda !== sandbox) load(true); else paint();
   }
 
   function review(id) {

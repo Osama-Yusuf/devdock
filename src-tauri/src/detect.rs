@@ -155,7 +155,7 @@ struct Cached { mtime: i64, d: Value, sid: Option<String>, key: String, state: V
 /// task notification that ends it. Only launches since this process started count, so a resumed
 /// session doesn't carry tasks its last process lost.
 #[derive(Default, Clone)]
-pub struct Bg { offset: u64, live: Vec<(String, &'static str)> }
+pub struct Bg { offset: u64, since: i64, live: Vec<(String, &'static str)> }
 
 impl Bg {
     pub fn feed(&mut self, text: &str, since: i64) {
@@ -205,7 +205,8 @@ fn bg_update(bg: &mut Bg, file: &Path, since: i64) {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(file) else { return };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-    if size < bg.offset { *bg = Bg::default(); } // rewritten: start over
+    // rewritten, or a new process resumed it (what the old one left out never reports back): start over
+    if size < bg.offset || bg.since != since { *bg = Bg { since, ..Bg::default() }; }
     if size == bg.offset || f.seek(SeekFrom::Start(bg.offset)).is_err() { return; }
     let mut buf = Vec::new();
     if f.take(size - bg.offset).read_to_end(&mut buf).is_err() { return; }
@@ -360,6 +361,20 @@ mod tests {
         bg.feed(&l("2026-01-01T00:00:08.000Z", r#""content":"Command running in background with ID: dev1. Output""#), 0);
         bg.feed(r#"{"message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"dev1"}}]}}"#, 0);
         assert_eq!(bg.counts(), (0, 0));
+    }
+
+    #[test]
+    fn bg_starts_over_when_a_new_process_resumes_the_session() {
+        let dir = std::env::temp_dir().join(format!("devdock-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("s.jsonl");
+        std::fs::write(&t, "{\"tool_result\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"text\":\"Async agent launched successfully. x\\nagentId: a1 y\"}\n").unwrap();
+        let mut bg = Bg::default();
+        bg_update(&mut bg, &t, 1);
+        assert_eq!(bg.counts(), (1, 0));
+        bg_update(&mut bg, &t, parse_ts("2026-01-01T00:00:10.000Z").unwrap()); // resumed later
+        assert_eq!(bg.counts(), (0, 0));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -385,7 +385,10 @@ impl Home {
             "top" => Ok(self.top.scan(c, match p.str_of("by") { b @ ("mem" | "disk" | "net") => b, _ => "cpu" }).await),
             "kill" | "reveal" => Self::process(c, name, p).await,
             // the usage history (see usage.rs), for the panels' periods and Settings
+            // per-app traffic is measured only while someone looks: the past view keeps it measuring too
+            "netKeep" => { self.top.net.start(); Ok(json!({})) }
             "usage" => {
+                if p.str_of("by") == "net" { self.top.net.start(); }
                 let (by, mins) = (match p.str_of("by") { "mem" => "mem", "disk" => "disk", "net" => "net", _ => "cpu" }, p["mins"].as_i64().unwrap_or(60).clamp(5, 7 * 1440));
                 // a 7-day file is tens of MB: read it off the async threads
                 let s = crate::state::ctx();

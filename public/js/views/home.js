@@ -17,6 +17,12 @@
     jump: svg('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>', 13),
     stop: svg('<rect x="6" y="6" width="12" height="12" rx="2"/>', 13),
     check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 30, 'stroke-width="2.4"'),
+    tick: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 9, 'stroke-width="3.4"'),
+    folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 12),
+    branch: svg('<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10a6 6 0 0 1-6 6H8"/>', 12),
+    term: svg('<path d="m5 8 4 4-4 4M12 16h7"/>', 14),
+    list: svg('<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>', 14),
+    x: svg('<path d="M6 6l12 12M18 6 6 18"/>', 14),
   };
   const SECTIONS = [
     ['critical', 'Critical', 'Hurting your Mac right now'],
@@ -118,12 +124,28 @@
           <div class="hcard-viz"><div class="hval">${left}<small>% left</small></div><div class="hmeter"><i style="width:${Math.min(100, it.used).toFixed(1)}%"></i></div><div class="hcap">${Math.round(it.used)}% used</div></div>
         </article>`;
       }
-      case 'finished': return `
-        <div class="hrow sev-done">
-          ${ICON.finished}${subjectIcon(s)}<b>${esc(s.name)}</b><span class="hrow-text">finished ${dur(Date.now() - it.since)} ago</span>
-          <span class="hrow-meta">${metaLine(s)}</span>
-          <span class="hrow-actions">${jumpBtn(s)}${agentLink(s)}${snoozeBtn(it, 7 * 86400000, 'Dismiss')}</span>
+      case 'finished': {
+        // the agent's logo with a green tick, where it ran as chips, and the quiet actions on hover
+        const ago = Date.now() - it.since, at = new Date(it.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        const folder = s.cwd ? tildify(s.cwd).split('/').filter(Boolean).slice(-2).join('/') : '';
+        const ibtn = (label, onclick, icon, extra = '') => `<button class="hibtn" title="${label}" aria-label="${label}" onclick="${onclick}" ${extra}>${icon}</button>`;
+        return `
+        <div class="hrow hdone sev-done${ago < 120000 ? ' fresh' : ''}">
+          <span class="hdone-ico">${subjectIcon(s) || ICON.finished}<i>${ICON.tick}</i></span>
+          <div class="hdone-main">
+            <div class="hdone-top"><b>${esc(s.name)}</b><time title="Finished at ${at}">${ago < 60000 ? 'just now' : `${dur(ago)} ago`}</time></div>
+            <div class="hdone-meta">${folder ? `<span class="hchip" title="${esc(s.cwd)}">${ICON.folder}${esc(folder)}</span>` : ''}${s.branch ? `<span class="hchip br" title="Branch ${esc(s.branch)}">${ICON.branch}<span class="trunc">${esc(s.branch)}</span></span>` : ''}</div>
+          </div>
+          <div class="hdone-actions">
+            <span class="hdone-quiet">
+              ${s.where?.mux ? ibtn('Open here', `DevDockViews.coding.openHere('${s.pid}')`, ICON.term) : ''}
+              ${ibtn('Go to agents', `revealRow('coding', this.dataset.key, this.dataset.name)`, ICON.list, `data-key="g:${s.pid}" data-name="${esc(s.name || '')}"`)}
+              ${ibtn('Dismiss', `DevDockViews.home.snooze('${esc(it.id)}', ${7 * 86400000})`, ICON.x)}
+            </span>
+            ${DevDockViews.coding?.canJump(s.pid) ? `<button class="hjump" onclick="DevDockViews.coding.jump('${s.pid}')">Jump to it${ICON.jump}</button>` : ''}
+          </div>
         </div>`;
+      }
       case 'forgotten': return `
         <article class="hcard sev-tidy">
           <div class="hcard-main">

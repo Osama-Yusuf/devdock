@@ -24,6 +24,13 @@ fn status() -> &'static Mutex<Status> {
     S.get_or_init(|| Mutex::new(Status { state: "idle", ..Default::default() }))
 }
 
+/// Quit and open again: what macOS needs before a Full Disk Access grant takes effect
+pub fn relaunch() -> ApiResult<serde_json::Value> {
+    let a = APP.get().ok_or_else(|| ApiErr::new(503, "Restart DevDock yourself: this isn't the app"))?.clone();
+    tauri::async_runtime::spawn(async move { tokio::time::sleep(Duration::from_millis(400)).await; a.restart(); });
+    Ok(serde_json::json!({ "restarting": true }))
+}
+
 fn app() -> ApiResult<&'static AppHandle> { APP.get().ok_or_else(|| ApiErr::new(503, "Updates work in the app, not here")) }
 
 fn current() -> String { APP.get().map(|a| a.package_info().version.to_string()).unwrap_or_else(|| ctx().version.clone()) }

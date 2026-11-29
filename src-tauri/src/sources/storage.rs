@@ -148,6 +148,8 @@ impl Storage {
                 Ok(json!({ "size": size }))
             }
             "apps" => self.apps(c).await,
+            // granted Full Disk Access since the list was made? (macOS applies it only after a restart)
+            "fdaNow" => Ok(json!({ "fda": full_disk_access() })),
             "appOpen" => {
                 let bid = self.apps.lock().unwrap().0.iter().find(|a| a.id == p.str_of("id")).map(|a| a.bid.clone()).ok_or_else(|| ApiErr::gone("List the apps again"))?;
                 Ok(json!({ "pid": open_pid(c, &bid).await }))
@@ -197,6 +199,8 @@ impl Storage {
     async fn uninstall(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
         let id = p.str_of("id").to_string();
+        // keepApp: just clean what it left (the app stays, starts fresh next time)
+        let keep = p["keepApp"] == true;
         let picks: Vec<String> = p["picks"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let (app, others) = tokio::task::spawn_blocking(move || {
             let list: Vec<uninstall::App> = uninstall::bundles(&uninstall::app_dirs()).iter().filter_map(|p| uninstall::info(p)).collect();
@@ -204,7 +208,7 @@ impl Storage {
             (app, list)
         }).await.map_err(|e| ApiErr::new(500, e.to_string()))?;
         let app = app.ok_or_else(|| ApiErr::gone("That app isn't installed any more"))?;
-        if uninstall::protected(Path::new(&app.path)) { return Err(ApiErr::bad(format!("macOS protects {}: it can't be removed", app.name))); }
+        if !keep && uninstall::protected(Path::new(&app.path)) { return Err(ApiErr::bad(format!("macOS protects {}: it can't be removed", app.name))); }
         if open_pid(c, &app.bid).await.is_some() { return Err(ApiErr::bad(format!("Quit {} first", app.name))); }
         let others: Vec<uninstall::App> = others.into_iter().filter(|o| o.path != app.path).collect();
         let path = app.path.clone();
@@ -212,12 +216,14 @@ impl Storage {
         let out = tokio::task::spawn_blocking(move || -> ApiResult<Value> {
             let c = crate::state::ctx();
             let now = uninstall::library().map(|lib| uninstall::leftovers(&lib, &app, &others, full_disk_access())).unwrap_or_default();
-            let size = uninstall::size(Path::new(&app.path));
+            let size = if keep { 0 } else { uninstall::size(Path::new(&app.path)) };
+            if !keep {
             // an app owned by another user (App Store, system installs): Finder moves it and asks for your password
             let to = trash(Path::new(&app.path)).or_else(|e| if uninstall::needs_admin(Path::new(&app.path)) {
                 uninstall::finder_trash(Path::new(&app.path)).map(|_| "Trash, via Finder".to_string())
             } else { Err(e) }).map_err(|e| ApiErr::bad(if e == "Cancelled" { "Left where it was: the password was cancelled".to_string() } else { format!("{e}. Drag it to the Trash in Finder instead") }))?;
             log(c, json!({ "do": "uninstall", "path": app.path, "bid": app.bid, "size": size, "to": to }));
+            }
             let (mut moved, mut failed) = (vec![], vec![]);
             for l in now.iter().filter(|l| picks.iter().any(|x| Path::new(x) == l.path)) {
                 let path = l.path.to_string_lossy().into_owned();
@@ -229,7 +235,7 @@ impl Storage {
             }
             Ok(json!({ "size": size, "moved": moved, "failed": failed }))
         }).await.map_err(|e| ApiErr::new(500, e.to_string()))??;
-        self.apps.lock().unwrap().0.retain(|a| a.path != path);
+        if !keep { self.apps.lock().unwrap().0.retain(|a| a.path != path); }
         Ok(out)
     }
 

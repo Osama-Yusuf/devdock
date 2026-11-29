@@ -76,6 +76,7 @@ pub fn router() -> Router {
         .route("/api/start-server", post(start_server))
         .route("/api/open-terminal", post(open_terminal))
         .route("/api/app-icon/{pid}", get(app_icon))
+        .route("/api/bundle-icon/{id}", get(bundle_icon))
         .route("/api/machines/{id}/picture", get(picture))
         .route("/api/sources/{id}/open-in-terminal", post(open_in_terminal))
         .route("/api/sources/{id}/{action}", post(source_action))
@@ -258,6 +259,15 @@ async fn open_in_terminal(Path(id): Path<String>, b: Bytes) -> R {
 async fn app_icon(Path(pid): Path<String>) -> Response {
     let c = ctx();
     match c.sources.apps.icon(c, &pid).await {
+        Some(f) => { let mut r = file(f).await; r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=86400")); r }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// an installed app's icon, by its id in the Storage → Apps listing
+async fn bundle_icon(Path(id): Path<String>) -> Response {
+    let src = ctx().sources.storage.app_icon(&id);
+    match match src { Some(s) => crate::sources::apps::png_icon(&s).await, None => None } {
         Some(f) => { let mut r = file(f).await; r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=86400")); r }
         None => StatusCode::NOT_FOUND.into_response(),
     }

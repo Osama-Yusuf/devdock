@@ -384,7 +384,7 @@
       </div>
       <div class="st-bar">
         <div class="tp-periods" role="tablist" id="stPanes">
-          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button>
+          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button><button data-act="pane" data-v="apps">Apps</button>
         </div>
         <div class="st-crumbs" id="stCrumbs"></div>
         <div class="tp-periods st-modes" id="stModes">
@@ -396,6 +396,7 @@
           <div class="st-list" id="stList"></div></div>
       </div>
       <div class="st-pane" data-pane="clean"><div id="stClean"></div></div>
+      <div class="st-pane" data-pane="apps"><div id="stApps"></div></div>
       <div class="st-foot" id="stFoot" hidden></div>`;
     canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
     canvas.addEventListener('mousemove', e => {
@@ -433,7 +434,7 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const { act, v, path } = b.dataset;
-    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else recheck(); }
+    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else if (v === 'apps') showApps(); else recheck(); }
     else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
     else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
@@ -454,6 +455,7 @@
     else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
   }
 
+  const showApps = () => window.DevDockUninstall?.show(view.querySelector('#stApps'));
   function paint() {
     view.querySelectorAll('#stPanes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.pane));
     view.querySelectorAll('#stModes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.mode));
@@ -735,14 +737,14 @@
   let lastQ = '';
   DevDockViews.storage = {
     render() {
-      if (!view.dataset.built) build();
+      if (!view.dataset.built) { build(); if (ui.pane === 'apps') showApps(); }
       paint();
       paintHero();
       const at = S().scan?.at;
       if (at && at !== loadedAt) load();
       else if (!items || S().scan?.running || view.querySelector('#stClean')?.dataset.mode === 'scan') renderClean();
       const q = document.getElementById('searchInput')?.value || '';
-      if (q !== lastQ) { lastQ = q; renderList(); renderClean(); }
+      if (q !== lastQ) { lastQ = q; renderList(); renderClean(); window.DevDockUninstall?.search(); }
     },
     exportRows: () => null,
   };

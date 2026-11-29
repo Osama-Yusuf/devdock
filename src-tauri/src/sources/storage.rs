@@ -5,6 +5,7 @@
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
+use super::uninstall;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,8 @@ pub struct Storage {
     dirty: AtomicBool,
     /// when DevDock started: "this session" in the freed stats
     since: std::sync::OnceLock<i64>,
+    /// the Apps pane's last listing, and each bundle's size by its mtime
+    apps: Mutex<(Vec<uninstall::App>, std::collections::HashMap<String, (i64, u64)>)>,
 }
 
 #[derive(Default)]
@@ -73,6 +76,12 @@ impl Item {
         json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
                 "after": self.after, "pick": self.pick && self.blocked.is_none(), "age": self.age, "blocked": self.blocked })
     }
+}
+
+/// The pid of an app that's open right now, by bundle id
+async fn open_pid(c: &Ctx, bid: &str) -> Option<Value> {
+    c.sources.poll(c, "apps").await;
+    c.sources.apps.last().into_iter().find(|a| a.str_of("bundleId") == bid).map(|a| a["pid"].clone())
 }
 
 /// Every app open right now, macOS's own included
@@ -138,12 +147,80 @@ impl Storage {
                 self.forget(&path, size);
                 Ok(json!({ "size": size }))
             }
+            "apps" => self.apps(c).await,
+            "appOpen" => {
+                let bid = self.apps.lock().unwrap().0.iter().find(|a| a.id == p.str_of("id")).map(|a| a.bid.clone()).ok_or_else(|| ApiErr::gone("List the apps again"))?;
+                Ok(json!({ "pid": open_pid(c, &bid).await }))
+            }
+            "uninstall" => self.uninstall(c, p).await,
             "fda" => {
                 run("/usr/bin/open", &["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], Duration::from_secs(10)).await;
                 Ok(json!({}))
             }
             _ => Err(super::unknown()),
         }
+    }
+
+    /// Every installed app, its size, last use and leftovers (sized), apps you have open marked
+    async fn apps(&self, c: &Ctx) -> ApiResult<Value> {
+        c.sources.poll(c, "apps").await;
+        let open = c.sources.apps.last();
+        let sizes = std::mem::take(&mut self.apps.lock().unwrap().1);
+        let (list, sizes, out) = tokio::task::spawn_blocking(move || {
+            let mut sizes = sizes;
+            let list: Vec<uninstall::App> = uninstall::bundles(&uninstall::app_dirs()).iter().filter_map(|p| uninstall::info(p))
+                .filter(|a| a.bid != "com.devdock.desktop").collect();
+            let used = uninstall::last_used(&list.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
+            let lib = home().join("Library");
+            let sandbox = full_disk_access();
+            let out: Vec<Value> = list.iter().map(|a| {
+                let mt = std::fs::metadata(&a.path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
+                let size = match sizes.get(&a.path) { Some((m, s)) if *m == mt => *s, _ => { let s = uninstall::size(Path::new(&a.path)); sizes.insert(a.path.clone(), (mt, s)); s } };
+                let others: Vec<uninstall::App> = list.iter().filter(|o| o.path != a.path).cloned().collect();
+                let left: Vec<Value> = uninstall::leftovers(&lib, a, &others, sandbox).iter().map(|l| uninstall::left_json(l, uninstall::size(&l.path))).collect();
+                json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size,
+                        "used": used.get(&a.path), "left": left })
+            }).collect();
+            (list, sizes, out)
+        }).await.map_err(|e| ApiErr::new(500, e.to_string()))?;
+        let out: Vec<Value> = out.into_iter().map(|mut a| { a["pid"] = open.iter().find(|x| x.str_of("bundleId") == a.str_of("bid")).map(|x| x["pid"].clone()).unwrap_or(Value::Null); a }).collect();
+        *self.apps.lock().unwrap() = (list, sizes);
+        Ok(json!({ "apps": out, "sandbox": full_disk_access() }))
+    }
+
+    pub fn app_icon(&self, id: &str) -> Option<String> {
+        self.apps.lock().unwrap().0.iter().find(|a| a.id == id).and_then(|a| a.icon.clone())
+    }
+
+    /// The app to the Trash first (if macOS won't, nothing else is touched), then each picked
+    /// leftover that is still one of its leftovers right now
+    async fn uninstall(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        let id = p.str_of("id").to_string();
+        let picks: Vec<String> = p["picks"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let (app, others) = tokio::task::spawn_blocking(move || {
+            let list: Vec<uninstall::App> = uninstall::bundles(&uninstall::app_dirs()).iter().filter_map(|p| uninstall::info(p)).collect();
+            let app = list.iter().find(|a| a.id == id && a.bid != "com.devdock.desktop").cloned();
+            (app, list)
+        }).await.map_err(|e| ApiErr::new(500, e.to_string()))?;
+        let app = app.ok_or_else(|| ApiErr::gone("That app isn't installed any more"))?;
+        if open_pid(c, &app.bid).await.is_some() { return Err(ApiErr::bad(format!("Quit {} first", app.name))); }
+        let others: Vec<uninstall::App> = others.into_iter().filter(|o| o.path != app.path).collect();
+        let now = uninstall::leftovers(&home().join("Library"), &app, &others, full_disk_access());
+        let size = uninstall::size(Path::new(&app.path));
+        let to = trash(Path::new(&app.path)).map_err(|e| ApiErr::bad(format!("{e}. Drag it to the Trash in Finder instead")))?;
+        log(c, json!({ "do": "uninstall", "path": app.path, "bid": app.bid, "size": size, "to": to }));
+        let (mut moved, mut failed) = (vec![], vec![]);
+        for l in now.iter().filter(|l| picks.iter().any(|x| Path::new(x) == l.path)) {
+            let path = l.path.to_string_lossy().into_owned();
+            let s = uninstall::size(&l.path);
+            match safe(&path, &c.data).and_then(|p| trash(&p)) {
+                Ok(to) => { log(c, json!({ "do": "trash", "path": path, "size": s, "to": to, "of": app.bid })); moved.push(json!({ "path": path, "size": s })); }
+                Err(e) => failed.push(json!({ "path": path, "error": e })),
+            }
+        }
+        self.apps.lock().unwrap().0.retain(|a| a.path != app.path);
+        Ok(json!({ "size": size, "moved": moved, "failed": failed }))
     }
 
     fn start(&self) -> ApiResult<Value> {

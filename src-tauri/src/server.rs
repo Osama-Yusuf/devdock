@@ -69,6 +69,7 @@ pub fn router() -> Router {
         .route("/api/version", get(|| async { let c = ctx(); Json(json!({ "version": c.version, "build": c.build })) }))
         .route("/api/update", get(|| async { crate::update::check().await.map(Json) }))
         .route("/api/update/install", post(|| async { crate::update::install().await.map(Json) }))
+        .route("/api/relaunch", post(|| async { crate::update::relaunch().map(Json) }))
         .route("/api/health", get(|| async { Json(json!(ctx().scanner.health())) }))
         .route("/api/health/{port}", get(health_one))
         .route("/api/kill/{pid}", post(kill))

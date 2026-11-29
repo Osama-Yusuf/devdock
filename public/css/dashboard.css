@@ -2613,3 +2613,5 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .un-admin svg { flex: none; margin-top: 2px; color: var(--accent); }
 .un-go:disabled { opacity: .4; cursor: default; pointer-events: auto; }
 .un-row:hover .un-go:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }
+.un-leftonly { margin-left: auto; }
+.un-note .un-relaunch { font-size: .74rem; padding: 4px 10px; white-space: nowrap; }

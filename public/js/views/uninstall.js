@@ -52,11 +52,11 @@
     const max = Math.max(1, ...shown.map(a => a.size + leftSize(a)));
     el.innerHTML = `
       <div class="un-head">
-        <div class="un-sum"><b>${list.length} apps</b> take ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
+        <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
         <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
       </div>
-      ${sandbox ? '' : `<div class="un-note">${I.lock}<span>Sandboxed apps keep most of their data in Containers, which macOS hides from DevDock. Give it Full Disk Access to include those.</span><button class="linkish" data-act="fda">Open Settings</button></div>`}
+      ${sandbox ? '' : fdaNote()}
       ${shown.length ? `<div class="un-list">${shown.map(a => {
         const [u, tone, tip] = used(a), ls = leftSize(a);
         return `<div class="un-row" data-id="${esc(a.id)}">
@@ -70,6 +70,21 @@
       }).join('')}</div>` : emptyMatch('apps')}`;
   }
 
+
+  // Full Disk Access: macOS only applies a grant after DevDock restarts, and an ad-hoc signed build
+  // loses it on every reinstall, so once you've been to Settings this says how to finish
+  function fdaNote() {
+    let asked = false; try { asked = !!localStorage.getItem('devdock:storage-fda'); } catch {}
+    return asked
+      ? `<div class="un-note">${I.lock}<span>Turned on Full Disk Access already? macOS applies it once DevDock restarts. Still off after that: remove DevDock from the list in Settings and add it again.</span><button class="linkish" data-act="fda">Open Settings</button><button class="hbtn un-relaunch" data-un="relaunch">Restart DevDock</button></div>`
+      : `<div class="un-note">${I.lock}<span>Sandboxed apps keep most of their data in Containers, which macOS hides from DevDock. Give it Full Disk Access to include those.</span><button class="linkish" data-act="fda">Open Settings</button></div>`;
+  }
+  async function fdaCheck() {
+    if (!list) return;
+    const r = await sourceAction('storage', 'fdaNow');
+    // changed: list again; same: repaint anyway, so the note catches up with a trip to Settings
+    if (r && r.fda !== sandbox) load(true); else paint();
+  }
 
   function review(id) {
     const a = list?.find(x => x.id === id);
@@ -89,11 +104,11 @@
         <div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
           <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>
         ${sure.length ? `<div><div class="st-plan-h">${I.trash}<b>What it left behind</b><span>Named after its bundle id</span><em></em></div><ul>${sure.map(li).join('')}</ul></div>` : ''}
-        ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Maybe its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
+        ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Might be its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
         ${a.left.length ? '' : '<p class="st-fine">It left nothing in your Library that DevDock can tie to it.</p>'}
       </div>
       <p class="st-fine">Everything goes to the Trash: Put Back undoes it, and the space comes back when you empty it. Only what's listed and picked is touched.</p>
-      <div class="st-review-btns"><button class="hbtn" id="unCancel">Cancel</button><button class="un-danger" id="unGo">Uninstall</button></div>
+      <div class="st-review-btns"><button class="hbtn" id="unCancel">Cancel</button>${a.left.length ? '<button class="hbtn un-leftonly" id="unLeft" title="Keeps the app: it starts fresh, like the first time you opened it">Clean leftovers only</button>' : ''}<button class="un-danger" id="unGo">Uninstall</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => ov.classList.add('in'));
@@ -104,12 +119,16 @@
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     $('#unCancel').onclick = close;
-    const paintGo = () => { $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `Uninstall · ${fmt(sum())}`; };
+    const leftSum = () => a.left.filter(l => picks.has(l.path)).reduce((s, l) => s + l.size, 0);
+    const paintGo = () => {
+      $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `Uninstall · ${fmt(sum())}`;
+      const lb = $('#unLeft'); if (lb) { lb.textContent = `Clean leftovers only · ${fmt(leftSum())}`; lb.disabled = !picks.size || a.pid != null; }
+    };
     // open right now: macOS can't trash a running app cleanly, so Quit comes first
     const paintOpen = () => {
       const bar = $('#unOpen'), open = a.pid != null;
       bar.hidden = !open;
-      $('#unGo').disabled = open;
+      $('#unGo').disabled = open; if ($('#unLeft')) $('#unLeft').disabled = open || !picks.size;
       if (open) { bar.innerHTML = `<span>${esc(a.name)} is open. Quit it first.</span><button class="hbtn" id="unQuit">Quit ${esc(a.name)}</button>`;
         $('#unQuit').onclick = async () => {
           $('#unQuit').disabled = true; $('#unQuit').textContent = 'Quitting…';
@@ -123,27 +142,30 @@
     };
     paintGo(); paintOpen();
     ov.addEventListener('change', e => { const p = e.target.dataset.unpick; if (p == null) return; e.target.checked ? picks.add(p) : picks.delete(p); paintGo(); });
-    $('#unGo').onclick = async () => {
+    const run = async keep => {
       ov.dataset.running = '1';
       ov.querySelectorAll('input').forEach(i => i.disabled = true);
       $('.st-review-btns').innerHTML = '<span class="st-running">Moving to the Trash…</span>';
-      const r = await sourceAction('storage', 'uninstall', { id: a.id, picks: [...picks] });
+      const r = await sourceAction('storage', 'uninstall', { id: a.id, picks: [...picks], keepApp: keep });
       delete ov.dataset.running;
       if (!r) { $('.st-review-btns').innerHTML = '<button class="hbtn" id="unClose">Close</button>'; $('#unClose').onclick = close; paintOpen(); return; }
       const moved = new Set(r.moved.map(m => m.path)), failed = new Map(r.failed.map(f => [f.path, f.error]));
       ov.querySelectorAll('li').forEach(x => {
         const p = x.dataset.path;
-        if (x.classList.contains('un-lock') || moved.has(p)) x.classList.add('done');
+        if (x.classList.contains('un-lock') ? !keep : moved.has(p)) x.classList.add('done');
         else if (failed.has(p)) { x.classList.add('failed'); x.title = failed.get(p); }
         else x.classList.add('kept');
       });
       const freed = r.size + r.moved.reduce((s, m) => s + m.size, 0);
-      $('.un-rv-head h3').textContent = `${a.name} is in the Trash`;
+      $('.un-rv-head h3').textContent = keep ? `${a.name}'s leftovers are in the Trash` : `${a.name} is in the Trash`;
       $('#unTotal').textContent = fmt(freed);
       $('.st-review-btns').innerHTML = `${r.failed.length ? `<span class="st-fail">${r.failed.length} couldn't be moved</span>` : ''}<button class="st-go" id="unDone">Done</button>`;
       $('#unDone').onclick = close; $('#unDone').focus();
-      list = list.filter(x => x.id !== a.id); paint();
+      if (keep) a.left = a.left.filter(l => !moved.has(l.path)); else list = list.filter(x => x.id !== a.id);
+      paint();
     };
+    $('#unGo').onclick = () => run(false);
+    if ($('#unLeft')) $('#unLeft').onclick = () => run(true);
     $('#unGo').focus();
   }
 
@@ -154,12 +176,16 @@
     if (un === 'sort') { sort = v; try { localStorage.setItem('devdock:uninstall-sort', v); } catch {} paint(); }
     else if (un === 'reload') load(true);
     else if (un === 'review') review(v);
+    else if (un === 'relaunch') fetch('/api/relaunch', { method: 'POST' }).then(r => r.ok ? null : r.json().then(j => showToast(j.error || "Couldn't restart", 'error'))).catch(() => {});
   }
+
+  // back from System Settings: pick up a grant without a manual Refresh
+  window.addEventListener('focus', () => { if (el?.isConnected && !el.closest('[hidden]')) fdaCheck(); });
 
   window.DevDockUninstall = {
     show(host) {
       if (el !== host) { el = host; el.addEventListener('click', onClick); }
-      list ? paint() : load();
+      list ? (paint(), fdaCheck()) : load();
     },
     search() { if (list) paint(); },
     reload() { load(true); },

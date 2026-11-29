@@ -24,7 +24,7 @@
   // Click a header to sort by it, again to flip; State goes back to the default order
   let sort = null;
   try { sort = JSON.parse(localStorage.getItem('devdock:coding-sort')); } catch {}
-  const COLS = { name: a => a.name, folder: a => a.cwd || '', where: a => whereText(a), ports: a => a.ports[0] ?? Infinity, mem: a => a.memMB, started: a => a.startedAt || 0 };
+  const COLS = { name: a => a.name, folder: a => a.cwd || '', ports: a => a.ports[0] ?? Infinity, mem: a => a.memMB, started: a => a.startedAt || 0 };
   const sorter = () => {
     const get = sort && COLS[sort.k];
     if (!get) return order;
@@ -43,13 +43,6 @@
     if (w.app) return w.app;
     if (w.background) return 'background';
     return 'no terminal';
-  }
-  function whereHTML(a) {
-    const w = a.where || {};
-    if (w.mux) return `<span class="chip chip-mux" title="${esc(muxLabel(w.mux))} session ${esc(w.name)}${w.target ? ', pane ' + esc(w.target) : ''}">${esc(muxLabel(w.mux))}</span><span class="trunc">${esc(w.name)}</span>`;
-    if (w.app) return `<span class="chip" title="Runs in a ${esc(w.app)} window${w.background ? ', in the background of the session that started it' : ''}">${esc(w.app)}${w.background ? ' · background' : ''}</span>`;
-    if (w.background) return '<span class="chip" title="A Claude Code background session, started by another session">background</span>';
-    return `<span class="chip chip-orphan" title="Not in any terminal${w.parent ? `; its parent is ${esc(w.parent)}` : ''}. Often left behind by a tool that started it">no terminal</span>`;
   }
   const canJump = a => !!(a.where?.mux || a.where?.app);
 
@@ -74,12 +67,11 @@
     ].filter(Boolean).join('');
     return `<tr data-key="g:${a.pid}">
       <td class="col-name"><span class="path-cell">${agentHTML(a.agent, a.agent)}${canJump(a)
-        ? `<button class="link-btn trunc" onclick="DevDockViews.coding.jump('${a.pid}')" title="Jump to it">${esc(a.name)}</button>`
-        : `<span class="trunc">${esc(a.name)}</span>`}</span></td>
+        ? `<button class="link-btn trunc" onclick="DevDockViews.coding.jump('${a.pid}')" title="Jump to it: ${esc(whereText(a))}">${esc(a.name)}</button>`
+        : `<span class="trunc" title="${esc(whereText(a))}">${esc(a.name)}</span>`}</span></td>
       <td>${a.state ? agentStateHTML(a.state) : `<span class="code" title="${esc(a.agent)} doesn't report what it's doing">—</span>`}</td>
       <td class="col-path"><span class="path-cell">${a.cwd
         ? pathChip(a.cwd) : '<span class="code">—</span>'}${branchChip(a.branch)}</span></td>
-      <td><span class="path-cell">${whereHTML(a)}</span></td>
       <td>${a.ports.map(p => `<a href="http://localhost:${p}" target="_blank" class="code port-link">${p}</a>`).join(' ') || '<span class="code">—</span>'}</td>
       <td class="code col-user" title="${a.processes} process${a.processes > 1 ? 'es' : ''} incl. what it started">${formatMem(a.memMB)}</td>
       <td class="col-user">${a.startedAt ? `<span title="${new Date(a.startedAt).toLocaleString()}">${timeAgo(a.startedAt)}</span>` : '—'}</td>
@@ -129,7 +121,7 @@
         ${limitsHTML()}
       </div>
       ${list.length ? `<div class="scroll"><table class="coding-table">
-        <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Where', 'where')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
+        <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q ? emptyMatch('agents') : f !== 'all' ? emptyMatch('agents', 'Show all', "DevDockViews.coding.setFilter('all')")
         : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`;

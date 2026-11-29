@@ -627,10 +627,14 @@
       const TIP = {
         working: 'Claude Code is working on a turn',
         'needs-you': 'Waiting on you: a permission prompt or a question',
-        idle: `Finished its turn${st.bgShell ? ', a background shell it started is still running' : ''}. Waiting for your next message`,
+        idle: 'Finished its turn. Waiting for your next message',
       };
-      const tip = `${LABEL[st.status]}${ago ? ` for ${ago}` : ''}\n${TIP[st.status]}`;
-      return `<span class="ast ast-${st.status} ${compact ? 'compact' : ''}" title="${esc(tip)}">${STATE_ICON[st.status]}${compact ? '' : `<span>${LABEL[st.status]}</span>${ago ? `<em>${ago}</em>` : ''}`}</span>`;
+      // subagents and background shells it started that haven't reported back
+      const n = (k, w) => st.bg?.[k] ? `${st.bg[k]} ${w}${st.bg[k] > 1 ? 's' : ''}` : '';
+      const bg = [n('agents', 'subagent'), n('shells', 'shell')].filter(Boolean).join(', ');
+      const tip = `${LABEL[st.status]}${ago ? ` for ${ago}` : ''}\n${TIP[st.status]}${bg ? `\nStill running in the background: ${bg}` : ''}`;
+      const chip = bg && !compact ? `<span class="ast-bg">${[n('agents', 'agent'), n('shells', 'shell')].filter(Boolean).join(' · ')}</span>` : '';
+      return `<span class="ast ast-${st.status} ${bg ? 'has-bg' : ''} ${compact ? 'compact' : ''}" title="${esc(tip)}">${STATE_ICON[st.status]}${compact ? '' : `<span>${LABEL[st.status]}</span>${ago ? `<em>${ago}</em>` : ''}`}</span>${chip}`;
     }
 
     // a coding agent's own name (Claude's session name, else its folder) says more than "claude"

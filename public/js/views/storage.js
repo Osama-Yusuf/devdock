@@ -567,7 +567,7 @@
         <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
     }).join('');
     view.querySelectorAll('.st-row').forEach(r => {
-      r.addEventListener('mouseenter', () => { hot = top[+r.dataset.i]; draw(); });
+      r.addEventListener('mouseenter', () => { if (document.body.classList.contains('bin-dragging')) return; hot = top[+r.dataset.i]; draw(); });
       r.addEventListener('mousedown', e => {
         const s = top[+r.dataset.i];
         if (s.path && !s.node.v && !e.target.closest('.actions-trigger, .actions-menu')) e.preventDefault(), window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });

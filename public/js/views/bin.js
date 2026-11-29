@@ -63,9 +63,8 @@
   }
 
   async function drop(item, ghost) {
-    const can = el.querySelector('.bin-can').getBoundingClientRect();
-    const fly = () => { if (!ghost) return; ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; setTimeout(() => ghost.remove(), 400); };
-    const no = msg => { ghost?.classList.add('gone'); setTimeout(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); if (msg) showToast(msg, 'warn'); };
+    const fly = () => { if (!ghost) return; const can = el.querySelector('.bin-can').getBoundingClientRect(); ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; setTimeout(() => ghost.remove(), 400); };
+    const no = msg => { ghost?.classList.add('gone'); setTimeout(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake', 'refused'); clearTimeout(el._r); el._r = setTimeout(() => el.classList.remove('refused'), 1100); if (msg) showToast(msg, 'warn'); };
     const parent = items.find(i => inside(item.path, i.path) || i.path === item.path);
     if (parent) return no(parent.path === item.path ? 'Already in the bin' : `Already in the bin, inside ${parent.name}`);
     el.classList.add('checking');

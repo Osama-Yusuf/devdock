@@ -133,6 +133,14 @@ impl Storage {
                 Ok(json!({ "items": st.items.iter().map(Item::json).collect::<Vec<_>>() }))
             }
             "run" => self.run(c, p.str_of("id")).await,
+            // the bin asks before it takes something: the same rules a trash runs by, nothing moved
+            "trashCheck" => {
+                let path = p.str_of("path").to_string();
+                if !self.st.lock().unwrap().tree.as_ref().is_some_and(|t| t.size(&path).is_some()) { return Err(ApiErr::gone("That isn't in the last scan")); }
+                if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+                safe(&path, &c.data).map_err(ApiErr::bad)?;
+                Ok(json!({ "size": self.size_of(&path) }))
+            }
             "trash" | "reveal" => {
                 let path = p.str_of("path").to_string();
                 let known = self.st.lock().unwrap().tree.as_ref().is_some_and(|t| t.size(&path).is_some());

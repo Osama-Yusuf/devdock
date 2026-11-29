@@ -166,6 +166,8 @@ impl Bg {
                 &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len())]
             }).filter(|id| !id.is_empty()).collect()
         }
+        // a byte cap that never splits a character
+        fn cap(s: &str, n: usize) -> &str { let mut n = n.min(s.len()); while !s.is_char_boundary(n) { n -= 1; } &s[..n] }
         for line in text.lines() {
             if line.contains("<task-notification>") {
                 // each notice: its id, then whether it's a final status
@@ -173,7 +175,7 @@ impl Bg {
                     let rest = &line[i + 9..];
                     let Some(end) = rest.find("</task-id>") else { continue };
                     let id = &rest[..end];
-                    let tail = &rest[end..rest.len().min(end + 4000)];
+                    let tail = cap(&rest[end..], 4000);
                     if ["<status>completed<", "<status>failed<", "<status>killed<"].iter().any(|s| tail.contains(s)) { self.live.retain(|(x, _)| x != id); }
                 }
                 continue;
@@ -187,7 +189,7 @@ impl Bg {
             if at < since { continue; }
             let mut add = |id: &str, kind| if !self.live.iter().any(|(x, _)| x == id) { self.live.push((id.to_string(), kind)); };
             for (i, _) in line.match_indices("\"text\":\"Async agent launched successfully") {
-                let rest = &line[i..line.len().min(i + 2000)];
+                let rest = cap(&line[i..], 2000);
                 if let Some(id) = rest.find("\\nagentId: ").and_then(|k| ids(&rest[k..], "\\nagentId: ").first().copied()) { add(id, "agent"); }
             }
             for id in ids(line, "\"content\":\"Command running in background with ID: ") { add(id, "shell"); }
@@ -347,6 +349,8 @@ mod tests {
             + &l("2026-01-01T00:00:06.000Z", r#""content":"Command running in background with ID: bx9. Output""#)
             + &l("2026-01-01T00:00:07.000Z", r#""content":"grep says: Command running in background with ID: zz""#) // quoted, not a launch
             + &l("2026-01-01T00:00:01.000Z", r#""content":"Command running in background with ID: old1""#); // before this process
+        bg.feed("{\"tool_result\",\"timestamp\":\"2026-01-01T00:00:09.000Z\",\"text\":\"Async agent launched successfully"/*cut*/, 0); // no id: ignored
+        bg.feed(&format!("\"tool_result\" \"text\":\"Async agent launched successfully x{}", "—".repeat(1000)), 0); // multibyte past the cap
         bg.feed(&t, crate::detect::parse_time("2026-01-01T00:00:02.000Z").unwrap());
         assert_eq!(bg.counts(), (1, 1));
         bg.feed(r#"{"type":"queue-operation","content":"<task-notification>\n<task-id>bx9</task-id>\n<status>completed</status>"}"#, 0);

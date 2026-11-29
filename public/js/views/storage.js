@@ -557,6 +557,9 @@
       <b class="st-item-size">${i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
   }
 
+  // Claude if it's installed, else whichever agent is
+  const reviewer = () => { const d = DevDock.sourceData.agents, l = d?.enabled ? d.agents.filter(a => a.installed) : []; return l.find(a => a.id === 'claude') || l[0]; };
+
   // ── Review: the whole plan, then each item one at a time with the disk filling back up ──
   async function review() {
     const sel = items.filter(i => picked.has(i.id));
@@ -576,7 +579,7 @@
           <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns"><button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns">${reviewer() ? `<button class="hbtn st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''} Ask ${esc(reviewer().label)} to check</button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
@@ -585,6 +588,18 @@
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
+    const ask = ov.querySelector('#stRvAsk');
+    if (ask) ask.onclick = async () => {
+      const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
+      ask.disabled = true;
+      const request = `DevDock is about to free disk space by cleaning the ${sel.length === 1 ? "item" : `${sel.length} items`} below${sel.length > top.length ? ` (the ${top.length} biggest shown)` : ''}. Check each one and tell me if any isn't safe to lose: uncommitted or unpushed work, files that can't be rebuilt or downloaded again, something a running app or project still needs. Say plainly which are fine.`;
+      const res = await sourceAction('agents', 'start', { agent: a.id, request, readOnly: true, cwd: '',
+        items: top.map(i => ({ kind: 'folder', name: i.title, facts: { path: i.path, size: fmt(i.size), how: HOW[i.how]?.[0], command: i.cmd, after: i.after, untouched: i.age ? ago(i.age) : '' } })) });
+      ask.disabled = false;
+      if (!res) return;
+      close();
+      window.DevDockAgents?.show(res.id, { agent: a.id, label: a.label, request, readOnly: true });
+    };
     ov.querySelector('#stRvGo').onclick = async () => {
       ov.dataset.running = '1';
       ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span>`;

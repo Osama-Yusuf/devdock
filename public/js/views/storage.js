@@ -391,7 +391,7 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const { act, v, path } = b.dataset;
-    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); }
+    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else recheck(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
     else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
@@ -609,6 +609,17 @@
       const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t);
     };
   }
+  // an app quit or opened since the scan: "Quit X first" follows it while the Clean list is up
+  async function recheck() {
+    if (DevDock.tab !== 'storage' || ui.pane !== 'clean' || !items || document.hidden || document.querySelector('.st-review-ov')) return;
+    const c = await sourceAction('storage', 'clean');
+    const key = l => l.map(i => i.id + (i.blocked || '')).join();
+    if (!c?.items || key(c.items) === key(items)) return;
+    items = c.items;
+    for (const i of items) if (i.blocked) picked.delete(i.id);
+    renderClean();
+  }
+  setInterval(recheck, 5000);
   function countTo(el, to, as) {
     if (!el || +el.dataset.v === to && el.dataset.v != null) return;
     const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };

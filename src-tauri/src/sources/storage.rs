@@ -302,7 +302,8 @@ impl Storage {
         self.dprog.total.store(0, Ordering::Relaxed);
         let prog = self.dprog.clone();
         tokio::task::spawn_blocking(move || {
-            let groups = dupes::find(dupes::candidates(&tree, &home().to_string_lossy()), &prog);
+            // a panic still ends the run, so "Comparing" never sticks
+            let groups = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dupes::find(dupes::candidates(&tree, &home().to_string_lossy()), &prog))).unwrap_or_default();
             let c = crate::state::ctx();
             *c.sources.storage.dupes.lock().unwrap() = (false, now_ms(), groups);
         });
@@ -316,8 +317,11 @@ impl Storage {
         let picks: Vec<String> = p["paths"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let groups = self.dupes.lock().unwrap().2.clone();
         let out = tokio::task::spawn_blocking(move || {
+            // one run at a time: two at once could each count the other's pick as the copy kept
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let c = crate::state::ctx();
-            let same = |f: &str, g: &dupes::Group| std::fs::metadata(f).is_ok_and(|m| m.len() == g.size)
+            let same = |f: &str, g: &dupes::Group| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file() && m.len() == g.size)
                 && dupes::hash(Path::new(f), u64::MAX).is_some_and(|h| h[..8].iter().map(|b| format!("{b:02x}")).collect::<String>() == g.id);
             let (mut moved, mut failed) = (vec![], vec![]);
             for path in &picks {

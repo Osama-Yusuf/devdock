@@ -2,7 +2,7 @@
 // map's scan. Each group keeps one copy (the oldest, unless you pick another); the rest you pick
 // go to the Trash, and the server never takes a group's last copy.
 (function () {
-  let st = null, el = null, timer = null;
+  let st = null, el = null, timer = null, lastAt = 0;
   const picks = new Set();
   const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
@@ -18,16 +18,17 @@
   const reviewer = () => { const d = DevDock.sourceData.agents, l = d?.enabled ? d.agents.filter(x => x.installed) : []; return l.find(x => x.id === 'claude') || l[0]; };
   const pickedSize = () => (st?.groups || []).reduce((s, g) => s + g.files.filter(f => picks.has(f.path)).length * g.size, 0);
 
-  // every copy but the oldest, the first time a group shows up
-  const seen = new Set();
+  // a new search: every copy but the oldest. After that, each group always keeps at least one
   function defaults() {
-    for (const g of st.groups) if (!seen.has(g.id)) { seen.add(g.id); g.files.slice(1).forEach(f => picks.add(f.path)); }
+    if (st.running) return;
+    if (st.at !== lastAt) { lastAt = st.at; picks.clear(); for (const g of st.groups) g.files.slice(1).forEach(f => picks.add(f.path)); }
+    for (const g of st.groups) if (g.files.every(f => picks.has(f.path))) picks.delete(g.files[0].path);
   }
 
   async function poll(start) {
     clearTimeout(timer);
     const r = await sourceAction('storage', 'dupes', start ? { start: true } : {});
-    if (!r) return paint();
+    if (!r) { if (st?.running && el?.isConnected) timer = setTimeout(() => poll(), 2000); return paint(); } // a blip mid-run: keep asking
     st = r; defaults(); paint();
     if (r.running && el?.isConnected) timer = setTimeout(() => poll(), 500);
   }
@@ -70,7 +71,7 @@
 
   function review() {
     if (document.querySelector('.st-review-ov')) return;
-    const rows = st.groups.flatMap(g => g.files.filter(f => picks.has(f.path)).map(f => ({ g, f, keep: g.files.find(x => !picks.has(x.path)) })));
+    const rows = st.groups.flatMap(g => g.files.filter(f => picks.has(f.path)).map(f => ({ g, f, keep: g.files.find(x => !picks.has(x.path)) }))).filter(r => r.keep);
     if (!rows.length) return;
     const total = rows.reduce((s, r) => s + r.g.size, 0), r0 = reviewer();
     const ov = document.createElement('div');
@@ -126,7 +127,7 @@
     if (!b) return;
     e.preventDefault();
     const { dp, v } = b.dataset;
-    if (dp === 'find') { picks.clear(); seen.clear(); poll(true); }
+    if (dp === 'find') poll(true);
     else if (dp === 'review') review();
     else if (dp === 'reveal') sourceAction('storage', 'dupesReveal', { path: v });
   }
@@ -142,7 +143,7 @@
       if (el !== host) { el = host; el.addEventListener('click', onClick); el.addEventListener('change', onChange); }
       st ? paint() : poll();
     },
-    find() { picks.clear(); seen.clear(); poll(true); },
+    find() { poll(true); },
     search() { if (st) paint(); },
   };
 })();

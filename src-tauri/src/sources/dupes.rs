@@ -40,7 +40,7 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
         under_home[i] = inside || p == home;
         let name = n.name.to_lowercase();
         ok[i] = (p == home || (inside && ok[parent]))
-            && !(i != 0 && (name.starts_with('.') || PACKAGES.iter().any(|x| name.ends_with(x)))) && n.markers == 0 && !n.folded
+            && !(i != 0 && (name.starts_with('.') || PACKAGES.iter().any(|x| name.ends_with(x)))) && !project(t, i, home) && !n.folded
             && !format!("{p}/").starts_with(&lib);
         if !ok[i] { continue; }
         // the scan keeps a folder's 24 biggest files: a full folder may have more worth a look
@@ -48,6 +48,15 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
         out.extend(names.into_iter().filter(|f| !f.starts_with('.')).map(|f| format!("{p}/{f}")));
     }
     out
+}
+
+/// A repo anywhere but home itself (a dotfiles ~/.git), or a folder with a project file below the
+/// top level: a package.json dropped in ~/Downloads doesn't make Downloads a project
+fn project(t: &Tree, i: usize, home: &str) -> bool {
+    let n = &t.nodes[i];
+    let p = t.path(i as u32);
+    if p == home { return false; }
+    n.kids.iter().any(|k| &*t.nodes[*k as usize].name == ".git") || (n.markers != 0 && t.path(n.parent) != home)
 }
 
 fn list(dir: &str) -> Vec<String> {
@@ -110,7 +119,7 @@ mod tests {
         let t = std::env::temp_dir().join(format!("devdock-dupes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);
         let h = t.join("home");
-        for d in ["Downloads", "Movies/old", "Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::create_dir_all(h.join(d)).unwrap(); }
+        for d in ["Downloads", "Movies/old", ".git", "Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::create_dir_all(h.join(d)).unwrap(); }
         let a = vec![7u8; 2 << 20];
         let mut b = a.clone(); *b.last_mut().unwrap() = 8; // same size and head, differs at the end
         fs::write(h.join("Downloads/a.mov"), &a).unwrap();
@@ -119,6 +128,7 @@ mod tests {
         fs::hard_link(h.join("Downloads/a.mov"), h.join("Movies/link.mov")).unwrap();
         for d in ["Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::write(h.join(d).join("a.mov"), &a).unwrap(); }
         fs::write(h.join("code/app/package.json"), "{}").unwrap();
+        fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());
         assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains(".photoslibrary")), "{c:?}");

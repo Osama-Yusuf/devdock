@@ -416,7 +416,7 @@
     view.querySelectorAll('#stModes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.mode));
     view.querySelectorAll('.st-pane').forEach(p => { p.hidden = p.dataset.pane !== ui.pane; });
     view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
-    view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size;
+    view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size || !!S().scan?.running;
   }
 
   // the disk as one ring: macOS, your files, swap, purgeable, free
@@ -520,7 +520,14 @@
   function renderClean() {
     const box = view.querySelector('#stClean');
     if (!box) return;
-    if (!items) { box.innerHTML = `<div class="st-clean-empty">${S().scan?.running ? 'Looking for what can go…' : 'Scan to see what can go.'}</div>`; return; }
+    // a scan in flight: the radar, here as on the map (built once, so the spin never restarts)
+    const mode = S().scan?.running ? 'scan' : !items ? 'idle' : '';
+    if (mode) {
+      if (box.dataset.mode !== mode) box.innerHTML = mode === 'scan' ? `<div class="st-clean-empty"><div class="st-radar"></div><p>Looking for what can go…</p></div>` : `<div class="st-clean-empty"><p>Scan to see what can go.</p></div>`;
+      box.dataset.mode = mode;
+      return;
+    }
+    box.dataset.mode = '';
     const shown = visible();
     if (!shown.length) { box.innerHTML = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
     box.innerHTML = `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
@@ -662,7 +669,7 @@
       paintHero();
       const at = S().scan?.at;
       if (at && at !== loadedAt) load();
-      else if (!at && !items) renderClean();
+      else if (!items || S().scan?.running || view.querySelector('#stClean')?.dataset.mode === 'scan') renderClean();
       const q = document.getElementById('searchInput')?.value || '';
       if (q !== lastQ) { lastQ = q; renderList(); renderClean(); }
     },

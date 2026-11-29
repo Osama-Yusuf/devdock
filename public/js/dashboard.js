@@ -1248,8 +1248,8 @@
     window.DevDock = { sourceData: {}, tab: 'servers' };
     // One empty screen for every tab: the tab's own icon in soft rings, what goes here, and how to get it there.
     // hints are [label, command] chips that copy on click; act is [label, onclick JS]
-    window.emptyHero = ({ tab = DevDock.tab, title, text = '', hints = [], act, tone = 'accent' }) => {
-      const icon = (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '').replace(/width="16" height="16"/, 'width="26" height="26"');
+    window.emptyHero = ({ tab = DevDock.tab, title, text = '', hints = [], act, tone = 'accent', icon: own }) => {
+      const icon = own || (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '').replace(/width="16" height="16"/, 'width="26" height="26"');
       return `<section class="ehero ehero-${tone}">
         <div class="ehero-art" aria-hidden="true"><i></i><i></i><i></i><b>${icon}</b></div>
         <h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}

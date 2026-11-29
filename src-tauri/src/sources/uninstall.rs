@@ -27,7 +27,7 @@ pub fn app_dirs() -> Vec<PathBuf> {
 /// root counts, so a test can never reach the real Library.
 pub fn library() -> Option<PathBuf> {
     let h = home();
-    match std::env::var("DEVDOCK_STORAGE_ROOT") { Ok(r) => h.starts_with(&r).then(|| h.join("Library")), Err(_) => Some(h.join("Library")) }
+    match std::env::var("DEVDOCK_STORAGE_ROOT") { Ok(r) => (!r.is_empty() && h.starts_with(&r)).then(|| h.join("Library")), Err(_) => Some(h.join("Library")) }
 }
 
 /// .app bundles in these folders and one folder down (vendors group theirs, like Adobe's). Links are skipped.

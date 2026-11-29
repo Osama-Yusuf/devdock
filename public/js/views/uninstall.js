@@ -88,7 +88,7 @@
         <div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
           <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>
         ${sure.length ? `<div><div class="st-plan-h">${I.trash}<b>What it left behind</b><span>Named after its bundle id</span><em></em></div><ul>${sure.map(li).join('')}</ul></div>` : ''}
-        ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Maybe its</b><span>Named like the app, so not picked: check before you include them</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
+        ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Maybe its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
         ${a.left.length ? '' : '<p class="st-fine">It left nothing in your Library that DevDock can tie to it.</p>'}
       </div>
       <p class="st-fine">Everything goes to the Trash: Put Back undoes it, and the space comes back when you empty it. Only what's listed and picked is touched.</p>

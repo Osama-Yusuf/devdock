@@ -95,6 +95,12 @@
   }
   const hsl = ([h, s, l], dl = 0, a = 1) => `hsl(${h} ${s}% ${Math.max(4, Math.min(94, l + dl))}% / ${a})`;
   const color = (node, hue, depth) => hsl(tone(node, hue, depth));
+  // dark text on light fills: by relative luminance, since a yellow at 58% is far brighter than a blue
+  function ink([h, s, l]) {
+    s /= 100; l /= 100;
+    const f = n => { const k = (n + h / 30) % 12, c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; };
+    return .2126 * f(0) + .7152 * f(8) + .0722 * f(4) > .36 ? 'rgba(10,14,20,.86)' : 'rgba(255,255,255,.95)';
+  }
 
   // ── layout: a flat list of shapes, each with what it stands for ──
   function sunLayout(root) {
@@ -170,7 +176,7 @@
   const css = v => getComputedStyle(view).getPropertyValue(v).trim();
   const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
   // what's lit: the piece under the pointer and everything inside it
-  const lit = s => !hot || hot === s || (hot.path && s.path && s.path.startsWith(hot.path + '/'));
+  const lit = s => !hot || hot === s || (hot.path && s.path && (s.path === hot.path || s.path.startsWith(hot.path + '/')));
   function draw(tf) {
     ctx.clearRect(0, 0, W, H);
     const bg = css('--bg-card') || '#141a23';
@@ -226,7 +232,7 @@
         ctx.beginPath(); ctx.roundRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, s.depth === 1 ? 8 : 4); ctx.fill();
         ctx.globalAlpha = 1;
         if (w > 54 && h > 18 && !tf) {
-          ctx.fillStyle = s.tone[2] > 62 ? 'rgba(10,14,20,.86)' : 'rgba(255,255,255,.94)';
+          ctx.fillStyle = ink(s.tone);
           ctx.font = `${s.depth === 1 ? 650 : 500} 11px ${FONT}`;
           ctx.textAlign = 'left'; ctx.textBaseline = 'top';
           const name = s.node.rest != null ? `${s.node.rest} smaller` : s.node.n;
@@ -251,7 +257,7 @@
       const m = (s.a0 + s.a1) / 2 - Math.PI / 2, flip = Math.sin(m) > 0;
       ctx.save(); ctx.translate(cx + Math.cos(m) * r, cy + Math.sin(m) * r); ctx.rotate(m + (flip ? -Math.PI / 2 : Math.PI / 2));
       ctx.globalAlpha = lit(s) ? 1 : .35;
-      ctx.fillStyle = s.tone[2] > 62 ? 'rgba(10,14,20,.85)' : 'rgba(255,255,255,.95)'; ctx.fillText(t, 0, 0); ctx.restore();
+      ctx.fillStyle = ink(s.tone); ctx.fillText(t, 0, 0); ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -375,6 +381,8 @@
       if (id == null) return;
       if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
       renderClean();
+      const box = view.querySelector(`input[data-pick="${CSS.escape(id)}"]`);
+      if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
     });
     view.dataset.built = '1';
   }
@@ -391,7 +399,7 @@
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
     else if (act === 'copy') copyText(path, 'Path');
     else if (act === 'trash') trashOne(path);
-    else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : openGroups.add(v); renderClean(); }
+    else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : (openGroups.add(v), opening = v); renderClean(); opening = null; }
     else if (act === 'allg') {
       // only what the search shows: Pick all never picks something you can't see
       const g = visible().filter(i => i.group === v && !i.blocked), all = g.every(i => picked.has(i.id));
@@ -466,7 +474,7 @@
     const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
     let acc = '';
     const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
-    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><span class="st-more" title="${esc(tilde(tree.path))}">…</span>` + crumbs.slice(-3).join('') : crumbs.join(''));
+    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -502,6 +510,7 @@
   }
 
   // ── Clean ──
+  let opening = null; // the group just opened: only its rows play their entrance
   function renderClean() {
     const box = view.querySelector('#stClean');
     if (!box) return;
@@ -519,7 +528,7 @@
           <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
           <span class="st-chev">${I.up}</span></header>
         <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmt(i.size)}"></i>`).join('')}</div>
-        ${open ? `<div class="st-items"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map((i, n) => row(i, n)).join('')}</div>` : ''}
+        ${open ? `<div class="st-items${opening === g ? ' enter' : ''}"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map((i, n) => row(i, n)).join('')}</div>` : ''}
       </section>`;
     }).join('') + `</div>`;
     const sel = items.filter(i => picked.has(i.id));
@@ -598,7 +607,7 @@
   }
   function countTo(el, to, as) {
     if (!el || +el.dataset.v === to && el.dataset.v != null) return;
-    const from = +(el.dataset.v || 0), t0 = performance.now(), put = v => { if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };
+    const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };
     el.dataset.v = to;
     cancelAnimationFrame(+el.dataset.raf);
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);

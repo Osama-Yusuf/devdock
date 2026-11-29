@@ -1041,6 +1041,7 @@
       $('autoUpdateToggle').checked = currentSettings.autoUpdate !== false;
       $('tmuxOpen').value = currentSettings.tmuxOpen || 'devdock';
       fillAgentSettings();
+      loadAgentModels();
       editors = await fetch('/api/editors').then(r => r.json()).catch(() => []);
       $('editorSelect').innerHTML = editors.length
         ? editors.map(e => `<option ${e === editorName() ? 'selected' : ''}>${esc(e)}</option>`).join('')
@@ -1076,29 +1077,66 @@
       const list = DevDock.sourceData.agents?.agents || [];
       const pick = list.find(a => a.installed && a.id === currentSettings.agent) || list.find(a => a.installed);
       $('agentsEnabled').checked = !!currentSettings.agentsEnabled;
-      $('agentSelect').innerHTML = list.length
-        ? list.map(a => `<option value="${a.id}" ${a.installed ? '' : 'disabled'} ${a === pick ? 'selected' : ''}>${esc(a.label)}${a.installed ? (a.version ? ' ' + esc(a.version) : '') : ' (not installed)'}</option>`).join('')
-        : '<option value="">Looking\u2026</option>';
+      $('agentSelect').innerHTML = list.map(a => `<option value="${a.id}" ${a.installed ? '' : 'disabled'} ${a === pick ? 'selected' : ''}>${esc(a.label)}</option>`).join('');
+      paintAgentCards();
       $('agentAccess').value = currentSettings.agentReadOnly ? 'readonly' : 'full';
       fillAgentModel();
-      $('agentHint').textContent = list.some(a => a.installed) ? 'Runs headless: claude -p, codex exec, opencode run' : 'Install Claude Code, Codex or OpenCode to use this';
+      $('agentHint').textContent = list.some(a => a.installed) ? 'Runs headless in the background, in its own tmux session' : 'Install Claude Code, Codex or OpenCode to use this';
       document.querySelectorAll('.agents-dep').forEach(r => r.classList.toggle('is-off', !$('agentsEnabled').checked));
     }
 
-    // Model and effort are kept per agent: their model names don't overlap
-    const AGENT_OPTS = {
-      claude: { models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: ['low', 'medium', 'high', 'xhigh', 'max'], hint: 'An alias like opus or sonnet, or a full model id. Empty uses its default' },
-      codex: { models: [], efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'], hint: 'A model id Codex knows. Empty uses ~/.codex/config.toml' },
-      opencode: { models: [], efforts: ['minimal', 'low', 'medium', 'high', 'max'], hint: 'As provider/model. Empty uses its default' },
-    };
-    const EFFORT = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+    // The agent as a card with its logo; the hidden select keeps the value the save reads
+    function paintAgentCards() {
+      const list = DevDock.sourceData.agents?.agents || [];
+      const cur = $('agentSelect').value;
+      $('agentCards').innerHTML = list.length ? list.map(a => {
+        const ico = AGENT_ICONS[a.label];
+        const logo = ico ? `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="${ico.d}"/></svg>` : `<span class="agent-card-glyph">${a.id === 'opencode' ? '\u232C' : '\u2726'}</span>`;
+        return `<button type="button" role="radio" aria-checked="${a.id === cur}" class="agent-card ${a.id === cur ? 'on' : ''}" data-agent="${a.id}" ${a.installed ? '' : 'disabled'}
+          title="${esc(a.installed ? `${a.label}${a.version ? ' ' + a.version : ''}` : `${a.label} isn't installed`)}" style="--ac:${ico && ico.color !== 'currentColor' ? ico.color : 'var(--text)'}">
+          <span class="agent-card-logo">${logo}</span><span class="agent-card-name">${esc(a.label)}</span>${a.installed ? '' : '<em>Not installed</em>'}</button>`;
+      }).join('') : '<span class="agent-card-wait">Looking for agents\u2026</span>';
+    }
+    // each section's title gets its sidebar icon in a chip
+    document.querySelectorAll('#settingsModal .settings-pane[data-pane]').forEach(p => {
+      const svg = document.querySelector(`#settingsNav button[data-pane="${p.dataset.pane}"] svg`), t = p.querySelector('.pane-title');
+      if (svg && t && !t.querySelector('.pane-ico')) t.insertAdjacentHTML('afterbegin', `<span class="pane-ico">${svg.outerHTML}</span>`);
+    });
+    $('agentCards').addEventListener('click', e => {
+      const b = e.target.closest('[data-agent]:not([disabled])');
+      if (!b || b.dataset.agent === $('agentSelect').value) return;
+      $('agentSelect').value = b.dataset.agent;
+      paintAgentCards();
+      $('agentSelect').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Model and effort are kept per agent: their model names don't overlap. The lists come from
+    // the agents themselves (Codex's model cache, `opencode models`); Claude's are its aliases.
+    let agentModelData = null;
+    const EFFORT = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+    async function loadAgentModels() {
+      const d = await sourceAction('agents', 'models');
+      if (d) { agentModelData = d; fillAgentModel(); }
+    }
     function fillAgentModel() {
-      const id = $('agentSelect').value, o = AGENT_OPTS[id] || { models: [], efforts: [], hint: '' };
-      $('agentModels').innerHTML = o.models.map(m => `<option value="${m}">`).join('');
-      $('agentModel').value = currentSettings.agentModels?.[id] || '';
-      $('agentModelHint').textContent = o.hint;
-      $('agentEffort').innerHTML = '<option value="">Default</option>' + o.efforts.map(e => `<option value="${e}">${EFFORT[e]}</option>`).join('');
-      $('agentEffort').value = currentSettings.agentEffort?.[id] || '';
+      const id = $('agentSelect').value, o = agentModelData?.[id] || { models: [], efforts: [] };
+      const saved = currentSettings.agentModels?.[id] || '';
+      const models = o.models.some(m => m.id === saved) || !saved ? o.models : [{ id: saved, label: saved }, ...o.models];
+      $('agentModel').innerHTML = `<option value="">Default${o.default ? ` (${esc(o.default)})` : ''}</option>`
+        + models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}${m.desc ? ` \u00B7 ${esc(m.desc)}` : ''}</option>`).join('');
+      $('agentModel').value = saved;
+      $('agentModelHint').textContent = { claude: 'Fable, Opus, Sonnet or Haiku, always their latest', codex: 'From Codex\'s own model list', opencode: 'Every provider/model OpenCode knows' }[id] || 'What it thinks with';
+      fillAgentEffort();
+    }
+    // a Codex model lists the efforts it takes; the others take their agent's set
+    function fillAgentEffort() {
+      const id = $('agentSelect').value, o = agentModelData?.[id] || { models: [], efforts: [] };
+      const m = o.models.find(x => x.id === $('agentModel').value);
+      const saved = currentSettings.agentEffort?.[id] || '';
+      // until the lists arrive (or if they never do), keep what's saved so another setting's save can't blank it
+      const list = !agentModelData ? (saved ? [saved] : []) : m?.efforts?.length ? m.efforts : o.efforts;
+      $('agentEffort').innerHTML = '<option value="">Default</option>' + list.map(e => `<option value="${esc(e)}">${esc(EFFORT[e] || e)}</option>`).join('');
+      $('agentEffort').value = list.includes(saved) ? saved : '';
     }
 
     function closeSettings() { $('settingsModal').style.display = 'none'; }
@@ -1322,6 +1360,7 @@ $('settingsBtn').addEventListener('click', openSettings);
     // Auto-save: every toggle/select change persists immediately
     // runs before the modal's save: the model and effort shown must be the new agent's
     $('agentSelect').addEventListener('change', fillAgentModel);
+    $('agentModel').addEventListener('change', fillAgentEffort);
     $('settingsModal').addEventListener('change', saveSettings);
     // Esc always closes settings, whatever has focus inside it
     document.addEventListener('keydown', (e) => {

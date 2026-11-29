@@ -34,7 +34,7 @@ pub struct Opts<'a> { pub prompt: &'a str, pub read_only: bool, pub k8s: Option<
 
 /// Effort levels each agent takes; anything else is dropped rather than failing the run
 pub fn efforts(id: &str) -> &'static [&'static str] {
-    match id { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["minimal", "low", "medium", "high", "xhigh"], _ => &["minimal", "low", "medium", "high", "max"] }
+    match id { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"], _ => &["minimal", "low", "medium", "high", "max"] }
 }
 
 /// A model name as the CLIs take it: an alias, a full id, or provider/model. Never led by a dash,
@@ -848,9 +848,9 @@ mod tests {
         assert_eq!(agent("opencode").unwrap().args(Opts { session: None, ..m }), ["run", "--format", "json", "--model", "opus", "--variant", "high", "p"]);
         assert_eq!(agent("opencode").unwrap().args(Opts { model: Some("--auto"), session: None, ..o }), ["run", "--format", "json", "p"], "a dash-led model isn't a flag");
         assert_eq!(agent("claude").unwrap().resume("s", Some("opus"), Some("max")), ["--resume", "s", "--model", "opus", "--effort", "max"]);
-        assert_eq!(agent("codex").unwrap().resume("s", Some("-x"), Some("max")), ["resume", "s"]);
-        let junk = Opts { model: Some("x\"; rm -rf ~"), effort: Some("max"), ..o };
-        assert_eq!(agent("codex").unwrap().args(junk), agent("codex").unwrap().args(o), "bad model and codex-less effort are dropped");
+        assert_eq!(agent("codex").unwrap().resume("s", Some("-x"), Some("turbo")), ["resume", "s"]);
+        let junk = Opts { model: Some("x\"; rm -rf ~"), effort: Some("turbo"), ..o };
+        assert_eq!(agent("codex").unwrap().args(junk), agent("codex").unwrap().args(o), "bad model and unknown effort are dropped");
     }
 
     #[test]

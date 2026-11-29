@@ -48,6 +48,44 @@ fn str_(v: &Value, max: usize) -> String { v.as_str().map(|s| take16(s, max).to_
 fn read_json(f: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok() }
 
 /// Run ids, newest first
+/// What each agent can run on, for Settings: Claude's aliases, Codex's own model list (each with
+/// the efforts it takes), and whatever `opencode models` prints. Plus each one's own default.
+async fn models() -> Value {
+    // a failed or empty `opencode models` is retried after 5 minutes, not on every Settings open
+    static OPENCODE: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);
+    let claude_default = read_json(&home().join(".claude/settings.json")).and_then(|v| v["model"].as_str().map(String::from));
+    let claude = json!({ "default": claude_default, "efforts": crate::runner::adapters::efforts("claude"), "models": [
+        { "id": "fable", "label": "Fable", "desc": "The most capable" },
+        { "id": "opus", "label": "Opus", "desc": "Deep work and long tasks" },
+        { "id": "sonnet", "label": "Sonnet", "desc": "Fast and capable" },
+        { "id": "haiku", "label": "Haiku", "desc": "The quickest" },
+    ]});
+    let cx = home().join(".codex");
+    let toml = std::fs::read_to_string(cx.join("config.toml")).unwrap_or_default();
+    let key = |k: &str| toml.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().trim_matches('"').to_string()));
+    let codex_models: Vec<Value> = read_json(&cx.join("models_cache.json")).and_then(|v| v["models"].as_array().cloned()).unwrap_or_default().iter()
+        .filter(|m| m["visibility"] != "hide" && m["slug"].is_string())
+        .map(|m| json!({ "id": m["slug"], "label": m["display_name"].as_str().unwrap_or(m.str_of("slug")), "desc": m["description"],
+            "efforts": m["supported_reasoning_levels"].as_array().map(|l| l.iter().filter_map(|x| x["effort"].as_str()).collect::<Vec<_>>()) }))
+        .collect();
+    let codex = json!({ "default": key("model").map(|m| format!("{m}{}", key("model_reasoning_effort").map(|e| format!(" · {e}")).unwrap_or_default())),
+        "efforts": crate::runner::adapters::efforts("codex"), "models": codex_models });
+    let cached = OPENCODE.lock().unwrap().clone().filter(|(at, l)| !l.is_empty() || at.elapsed().as_secs() < 300);
+    let oc = match cached {
+        Some((_, l)) => l,
+        None => {
+            let l: Vec<String> = match find_bin("opencode") {
+                Some(b) => run(&b, &["models"], secs(10)).await.stdout.lines().map(str::trim).filter(|l| crate::runner::adapters::model_ok(l) && l.contains('/')).map(String::from).collect(),
+                None => vec![],
+            };
+            *OPENCODE.lock().unwrap() = Some((std::time::Instant::now(), l.clone()));
+            l
+        }
+    };
+    let opencode = json!({ "default": null, "efforts": crate::runner::adapters::efforts("opencode"), "models": oc.iter().map(|m| json!({ "id": m, "label": m })).collect::<Vec<_>>() });
+    json!({ "claude": claude, "codex": codex, "opencode": opencode })
+}
+
 fn run_ids() -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(runs_dir()) else { return vec![] };
     let mut v: Vec<(String, std::time::SystemTime)> = rd.flatten()
@@ -263,6 +301,7 @@ impl Agents {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "start" => self.start(c, p).await,
+            "models" => Ok(models().await),
             "reply" => self.reply(c, p).await,
             "stop" => { Self::kill(&Self::known(p)?).await; Ok(json!({})) }
             "dismiss" => {

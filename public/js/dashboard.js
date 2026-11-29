@@ -644,9 +644,23 @@
         : `<span class="chip chip-agent" title="${esc(title)}">${esc(name)}</span>`;
     }
 
+    // Where something runs, as chips: the folder (last two parts; full path on hover, click copies)
+    // and the git branch. Shared by Home, Ports, Sessions and Agents.
+    const CHIP_ICO = {
+      folder: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+      branch: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10a6 6 0 0 1-6 6H8"/></svg>',
+    };
+    function pathChip(path, extra = '', hint = 'Click to copy') {
+      if (!path) return '';
+      const short = tildify(path).split('/').filter(Boolean).slice(-2).join('/') || path;
+      return `<span class="hchip path-chip" data-path="${esc(path)}" onclick="copyText(this.dataset.path, 'Path')" ${extra} title="${esc(path)}\n${hint}">${CHIP_ICO.folder}<span class="trunc">${esc(short)}</span></span>`;
+    }
+    function branchChip(b) {
+      return b ? `<span class="hchip br" title="git branch: ${esc(b)}">${CHIP_ICO.branch}<span class="trunc">${esc(b)}</span></span>` : '';
+    }
+
     function chipsHTML(p) {
-      let html = '';
-      if (p.branch) html += `<span class="branch trunc" title="git branch: ${esc(p.branch)}">\u2387 ${esc(p.branch)}</span>`;
+      let html = branchChip(p.branch);
       if (p.launcher?.kind === 'agent') html += agentHTML(p.launcher.name, agentNames(a => a.pid == p.launcher.pid)[0] || `Started by ${p.launcher.name}`);
       if (p.tmux) html += `<span class="chip chip-tmux" data-session="${esc(p.tmux.session)}" data-target="${esc(p.tmux.target)}" onclick="attachTmux(this.dataset.session, this.dataset.target)" title="Running in tmux pane ${esc(p.tmux.target)}\nClick to open it">tmux ${esc(p.tmux.session)}</span>`;
       if (p.idle) html += `<span class="chip chip-idle" title="No real CPU activity since ${new Date(p.lastActive).toLocaleString()}">idle ${timeAgo(p.lastActive).replace(' ago', '')}</span>`;
@@ -678,11 +692,6 @@
       return home && (path === home || path.startsWith(home + '/')) ? '~' + path.slice(home.length) : path;
     }
 
-    function displayPath(path) {
-      if (groupBy !== 'project') return tildify(path);
-      const group = getGroupKey(path, groupingDepth);
-      return path.startsWith(group + '/') ? '\u2026/' + path.slice(group.length + 1) : tildify(path);
-    }
 
     // CPU: dim at zero, colored only when it's actually busy
     function cpuClass(cpu) { return cpu >= 80 ? 'cpu-hot' : cpu >= 30 ? 'cpu-warm' : cpu < 0.05 ? 'cpu-zero' : ''; }
@@ -708,7 +717,7 @@
           : '<span class="code">\u2014</span>'}</td>
         <td class="col-cmd">${processCell(p)}</td>
         <td class="col-path"><span class="path-cell">${hasProject(p)
-          ? `<span class="path-link trunc" data-path="${esc(p.scriptPath)}" onclick="copyText(this.dataset.path, 'Path')" oncontextmenu="event.preventDefault();openTerminal(this.dataset.path)" title="${esc(p.scriptPath)}\nClick to copy \u00B7 Right-click to open terminal">\u200E${esc(displayPath(p.scriptPath))}\u200E</span>`
+          ? pathChip(p.scriptPath, 'oncontextmenu="event.preventDefault();openTerminal(this.dataset.path)"', 'Click to copy \u00B7 Right-click to open terminal')
           : `<span class="app-name trunc" title="No project directory${p.appName ? ', owned by ' + esc(p.appName) : ''}">${esc(p.appName || '\u2014')}</span>`
         }${chipsHTML(p)}</span></td>
         <td class="usage-cell ${cpuClass(p.cpu || 0)}" title="CPU: ${p.cpu || 0}%">${(p.cpu || 0).toFixed(1)}%</td>

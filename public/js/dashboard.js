@@ -1080,8 +1080,25 @@
         ? list.map(a => `<option value="${a.id}" ${a.installed ? '' : 'disabled'} ${a === pick ? 'selected' : ''}>${esc(a.label)}${a.installed ? (a.version ? ' ' + esc(a.version) : '') : ' (not installed)'}</option>`).join('')
         : '<option value="">Looking\u2026</option>';
       $('agentAccess').value = currentSettings.agentReadOnly ? 'readonly' : 'full';
+      fillAgentModel();
       $('agentHint').textContent = list.some(a => a.installed) ? 'Runs headless: claude -p, codex exec, opencode run' : 'Install Claude Code, Codex or OpenCode to use this';
       document.querySelectorAll('.agents-dep').forEach(r => r.classList.toggle('is-off', !$('agentsEnabled').checked));
+    }
+
+    // Model and effort are kept per agent: their model names don't overlap
+    const AGENT_OPTS = {
+      claude: { models: ['fable', 'opus', 'sonnet', 'haiku'], efforts: ['low', 'medium', 'high', 'xhigh', 'max'], hint: 'An alias like opus or sonnet, or a full model id. Empty uses its default' },
+      codex: { models: [], efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'], hint: 'A model id Codex knows. Empty uses ~/.codex/config.toml' },
+      opencode: { models: [], efforts: ['minimal', 'low', 'medium', 'high', 'max'], hint: 'As provider/model. Empty uses its default' },
+    };
+    const EFFORT = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+    function fillAgentModel() {
+      const id = $('agentSelect').value, o = AGENT_OPTS[id] || { models: [], efforts: [], hint: '' };
+      $('agentModels').innerHTML = o.models.map(m => `<option value="${m}">`).join('');
+      $('agentModel').value = currentSettings.agentModels?.[id] || '';
+      $('agentModelHint').textContent = o.hint;
+      $('agentEffort').innerHTML = '<option value="">Default</option>' + o.efforts.map(e => `<option value="${e}">${EFFORT[e]}</option>`).join('');
+      $('agentEffort').value = currentSettings.agentEffort?.[id] || '';
     }
 
     function closeSettings() { $('settingsModal').style.display = 'none'; }
@@ -1125,6 +1142,8 @@
         agentsEnabled: $('agentsEnabled').checked,
         agent: $('agentSelect').value,
         agentReadOnly: $('agentAccess').value === 'readonly',
+        agentModels: { ...currentSettings.agentModels, [$('agentSelect').value]: $('agentModel').value.trim() },
+        agentEffort: { ...currentSettings.agentEffort, [$('agentSelect').value]: $('agentEffort').value },
       };
 
       const ok = await fetch('/api/settings', {
@@ -1299,6 +1318,8 @@
 $('settingsBtn').addEventListener('click', openSettings);
     $('modalClose').addEventListener('click', closeSettings);
     // Auto-save: every toggle/select change persists immediately
+    // runs before the modal's save: the model and effort shown must be the new agent's
+    $('agentSelect').addEventListener('change', fillAgentModel);
     $('settingsModal').addEventListener('change', saveSettings);
     // Esc always closes settings, whatever has focus inside it
     document.addEventListener('keydown', (e) => {

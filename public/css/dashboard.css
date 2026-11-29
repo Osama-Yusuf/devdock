@@ -557,6 +557,7 @@
     .settings-row label { font-size: 0.85rem; color: var(--text); }
     .settings-row .sub { font-size: 0.72rem; color: var(--text-dim); margin-top: 2px; }
 
+    .agent-model { width: 200px; font: inherit; font-size: .8rem; }
     .refresh-select {
       padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--bg-input); color: var(--text); font-size: 0.8rem; outline: none;
@@ -2007,10 +2008,10 @@
     .actions-menu .mtid-hint svg { width: 12px; height: 12px; }
     .hgo { font-size: .78rem; color: var(--text-dim); text-decoration: underline; text-underline-offset: 3px; padding: 4px 6px; width: auto; }
     .sev-limit { --sev: var(--yellow); }
-    .plimits { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
-    .plimit { flex: 1 1 auto; display: flex; align-items: center; gap: 18px; padding: 8px 16px 8px 12px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); }
-    .plimit header { display: flex; align-items: center; gap: 7px; font-size: .82rem; white-space: nowrap; margin-right: auto; }
-    .plimit header .chip { font-size: .68rem; }
+    .plimits { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+    .plimit { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 8px; border-radius: 10px; background: var(--bg-card); border: 1px solid var(--border); }
+    .plimit header { display: flex; align-items: center; gap: 6px; font-size: .76rem; white-space: nowrap; }
+    .plimit header .chip { font-size: .62rem; padding: 1px 6px; }
     .plimit header em { font-style: normal; font-size: .7rem; color: var(--text-dim); }
     .plimit-row { --c: var(--accent); display: flex; align-items: center; gap: 8px; }
     .plimit-row.warn { --c: var(--yellow); } .plimit-row.bad { --c: var(--red); }
@@ -2018,8 +2019,9 @@
     .plimit-row circle { fill: none; stroke-width: 3; stroke: var(--border); }
     .plimit-row circle + circle { stroke: var(--c); stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
     .plimit-row span { display: flex; flex-direction: column; line-height: 1.15; }
-    .plimit-row b { font-size: .86rem; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
-    .plimit-row em { font-style: normal; font-size: .68rem; color: var(--text-dim); white-space: nowrap; }
+    .plimit-row { gap: 6px; }
+    .plimit-row b { font-size: .76rem; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+    .plimit-row em { font-style: normal; font-size: .62rem; color: var(--text-dim); white-space: nowrap; }
     .plimit-err { margin: 0; font-size: .78rem; color: var(--text-dim); }
 
     /* Home vitals you can open (views/vitals.js) */

@@ -123,7 +123,7 @@ impl Run {
         let mut reducer = Reducer::new(self.agent);
         let mut sid = session.clone();
         let k8s = self.spec["k8sContext"].as_str().map(String::from);
-        let opts = Opts { prompt, read_only, k8s: k8s.as_deref(), session: session.as_deref() };
+        let opts = Opts { prompt, read_only, k8s: k8s.as_deref(), session: session.as_deref(), model: self.spec["model"].as_str(), effort: self.spec["effort"].as_str() };
         let mut cmd = Command::new(self.spec["bin"].as_str().unwrap_or(""));
         cmd.args(self.agent.args(opts)).envs(self.agent.env(opts)).env_remove("ELECTRON_RUN_AS_NODE")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

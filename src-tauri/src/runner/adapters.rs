@@ -30,7 +30,15 @@ pub const AGENTS: [Agent; 3] = [
 pub fn agent(id: &str) -> Option<&'static Agent> { AGENTS.iter().find(|a| a.id == id) }
 
 #[derive(Default, Clone, Copy)]
-pub struct Opts<'a> { pub prompt: &'a str, pub read_only: bool, pub k8s: Option<&'a str>, pub session: Option<&'a str> }
+pub struct Opts<'a> { pub prompt: &'a str, pub read_only: bool, pub k8s: Option<&'a str>, pub session: Option<&'a str>, pub model: Option<&'a str>, pub effort: Option<&'a str> }
+
+/// Effort levels each agent takes; anything else is dropped rather than failing the run
+pub fn efforts(id: &str) -> &'static [&'static str] {
+    match id { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["minimal", "low", "medium", "high", "xhigh"], _ => &["minimal", "low", "medium", "high", "max"] }
+}
+
+/// A model name as the CLIs take it: an alias, a full id, or provider/model
+pub fn model_ok(m: &str) -> bool { (1..=80).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-[]".contains(&b)) }
 
 /// Read-only runs may only start these. Prefix match, per command in a pipeline.
 /// ponytail: codex has no per-command allowlist; its read-only sandbox also blocks Docker.
@@ -48,6 +56,33 @@ pub fn read_only_commands(k8s: Option<&str>) -> Vec<String> {
 
 impl Agent {
     pub fn args(&self, o: Opts) -> Vec<String> {
+        let s = |x: &[&str]| x.iter().map(|y| y.to_string()).collect::<Vec<_>>();
+        let model = o.model.filter(|m| model_ok(m));
+        let effort = o.effort.filter(|e| efforts(self.id).contains(e));
+        let mut a = self.base_args(o);
+        match self.id {
+            "claude" => {
+                if let Some(m) = model { a.extend(s(&["--model", m])); }
+                if let Some(e) = effort { a.extend(s(&["--effort", e])); }
+            }
+            // as config, which `exec` and `exec resume` both take; the prompt stays last
+            "codex" => {
+                let p = a.pop().unwrap_or_default();
+                if let Some(m) = model { a.extend(s(&["-c", &format!("model=\"{m}\"")])); }
+                if let Some(e) = effort { a.extend(s(&["-c", &format!("model_reasoning_effort=\"{e}\"")])); }
+                a.push(p);
+            }
+            _ => {
+                let p = a.pop().unwrap_or_default();
+                if let Some(m) = model { a.extend(s(&["--model", m])); }
+                if let Some(e) = effort { a.extend(s(&["--variant", e])); }
+                a.push(p);
+            }
+        }
+        a
+    }
+
+    fn base_args(&self, o: Opts) -> Vec<String> {
         let s = |x: &[&str]| x.iter().map(|y| y.to_string()).collect::<Vec<_>>();
         match self.id {
             "claude" => {
@@ -782,7 +817,7 @@ mod tests {
 
     #[test]
     fn agent_command_lines() {
-        let o = Opts { prompt: "p", read_only: true, session: Some("s"), k8s: None };
+        let o = Opts { prompt: "p", read_only: true, session: Some("s"), ..Default::default() };
         assert_eq!(agent("codex").unwrap().args(o), ["exec", "resume", "--json", "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", "s", "p"]);
         assert!(agent("claude").unwrap().args(Opts { read_only: false, ..o }).join(" ").contains("-p p --resume s"));
         let env = agent("opencode").unwrap().env(Opts { k8s: Some("orb"), ..o });
@@ -790,6 +825,14 @@ mod tests {
         assert_eq!(cfg["permission"]["bash"]["*"], "deny");
         assert_eq!(cfg["permission"]["bash"]["kubectl --context orb get *"], "allow");
         assert!(env[0].1.starts_with("{\"permission\":{\"edit\":\"deny\",\"webfetch\":\"allow\",\"bash\":{\"*\":\"deny\",\"docker ps\":\"allow\""));
+
+        // model and effort: each CLI's own flags, the prompt still last, junk dropped
+        let m = Opts { model: Some("opus"), effort: Some("high"), ..o };
+        assert!(agent("claude").unwrap().args(m).join(" ").ends_with("--model opus --effort high"));
+        assert_eq!(agent("codex").unwrap().args(Opts { session: None, ..m }), ["exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-c", "model=\"opus\"", "-c", "model_reasoning_effort=\"high\"", "p"]);
+        assert_eq!(agent("opencode").unwrap().args(Opts { session: None, ..m }), ["run", "--format", "json", "--model", "opus", "--variant", "high", "p"]);
+        let junk = Opts { model: Some("x\"; rm -rf ~"), effort: Some("max"), ..o };
+        assert_eq!(agent("codex").unwrap().args(junk), agent("codex").unwrap().args(o), "bad model and codex-less effort are dropped");
     }
 
     #[test]

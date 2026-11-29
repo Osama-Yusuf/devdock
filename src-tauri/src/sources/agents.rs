@@ -214,7 +214,11 @@ impl Agents {
         std::fs::create_dir_all(&dir).map_err(|e| ApiErr::new(500, e.to_string()))?;
         let prompt = Self::build_prompt(c, &request, &items, read_only, k8s).await;
         let write = |f: &str, s: String| std::fs::write(dir.join(f), s).map_err(|e| ApiErr::new(500, e.to_string()));
-        write("spec.json", json!({ "agent": a.id, "bin": bin, "prompt": prompt, "readOnly": read_only, "k8sContext": k8s, "cwd": cwd, "request": request }).to_string())?;
+        // per agent, from Settings: model names differ between them
+        let set = c.settings.get();
+        let model = set["agentModels"][a.id].as_str().filter(|m| crate::runner::adapters::model_ok(m)).map(String::from);
+        let effort = set["agentEffort"][a.id].as_str().filter(|e| crate::runner::adapters::efforts(a.id).contains(e)).map(String::from);
+        write("spec.json", json!({ "agent": a.id, "bin": bin, "prompt": prompt, "readOnly": read_only, "k8sContext": k8s, "cwd": cwd, "request": request, "model": model, "effort": effort }).to_string())?;
         write("prompt.md", prompt.clone())?;
         write("meta.json", json!({
             "agent": a.id, "label": a.label, "request": request, "readOnly": read_only, "cwd": cwd, "createdAt": now_ms(),

@@ -425,8 +425,8 @@
 
   // A pod you kill comes straight back, so the way to stop them is stopping the cluster
   async function stopK8s() {
-    const n = (DevDock.sourceData.containers?.containers || []).filter(c => c.k8s && !stopped(c)).length;
-    if (!await confirmDialog('Stop Kubernetes?', `Stops the cluster and its ${plural(n, 'container')}. Start it again from OrbStack or with orbctl start k8s.`, 'Stop')) return false;
+    const n = new Set((DevDock.sourceData.containers?.containers || []).filter(c => c.k8s && !stopped(c)).map(c => `${c.k8s.namespace}/${c.k8s.pod}`)).size; // pods, not their containers
+    if (!await confirmDialog('Stop Kubernetes?', `Stops the cluster and its ${plural(n, 'pod')}. Start it again from OrbStack or with orbctl start k8s.`, 'Stop')) return false;
     showToast('Stopping Kubernetes\u2026');
     if (await sourceAction('containers', 'stopK8s')) { showToast('Kubernetes stopped'); }
     return true;

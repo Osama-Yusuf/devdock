@@ -2525,3 +2525,11 @@
 @media (prefers-reduced-motion: reduce) { .hdone-quiet, .hjump svg { transition: none; } }
 html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .hdone-meta { overflow: hidden; } .hchip { overflow: hidden; flex-shrink: 1; } .hchip > .trunc { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* path and branch chips inside table cells */
+.path-cell .hchip { flex: 0 1 auto; min-width: 0; }
+.path-cell .hchip.path-chip { min-width: 60px; }
+.path-cell .hchip.br { flex-shrink: 2; max-width: 190px; }
+.hchip.path-chip { cursor: pointer; transition: color .15s, box-shadow .15s; }
+.hchip.path-chip:hover { color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset; }
+.hchip > .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

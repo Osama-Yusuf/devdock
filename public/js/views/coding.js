@@ -78,7 +78,7 @@
         : `<span class="trunc">${esc(a.name)}</span>`}</span></td>
       <td>${a.state ? agentStateHTML(a.state) : `<span class="code" title="${esc(a.agent)} doesn't report what it's doing">—</span>`}</td>
       <td class="col-path"><span class="path-cell">${a.cwd
-        ? `<span class="path-link trunc" data-path="${esc(a.cwd)}" onclick="copyText(this.dataset.path, 'Path')" title="${esc(a.cwd)}\nClick to copy">‎${esc(tildify(a.cwd))}‎</span>` : '<span class="code">—</span>'}${a.branch ? `<span class="branch trunc" title="git branch: ${esc(a.branch)}">⎇ ${esc(a.branch)}</span>` : ''}</span></td>
+        ? pathChip(a.cwd) : '<span class="code">—</span>'}${branchChip(a.branch)}</span></td>
       <td><span class="path-cell">${whereHTML(a)}</span></td>
       <td>${a.ports.map(p => `<a href="http://localhost:${p}" target="_blank" class="code port-link">${p}</a>`).join(' ') || '<span class="code">—</span>'}</td>
       <td class="code col-user" title="${a.processes} process${a.processes > 1 ? 'es' : ''} incl. what it started">${formatMem(a.memMB)}</td>

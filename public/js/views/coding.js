@@ -117,13 +117,14 @@
   const WT_STATE = { running: 'Agent in it', changes: 'Changes', merged: 'In main', stale: 'Stale', active: 'Active' };
   function wtWhat(w) {
     if (w.state === 'running') return 'Something is working in it';
-    if (w.state === 'changes') return `${plural(w.changes, 'uncommitted change')}`;
+    if (w.state === 'changes') return w.keep?.length ? `Ignored files git would delete: ${w.keep.slice(0, 3).join(', ')}${w.keep.length > 3 ? '…' : ''}` : `${plural(w.changes, 'uncommitted change')}`;
     if (w.pr) return `PR merged into ${w.base.replace(/^origin\//, '')}`;
+    if (w.ahead == null) return `Can't compare it with ${w.base}`;
     if (!w.ahead) return `Everything in it is in ${w.base}`;
     return `${plural(w.ahead, 'commit')} not in ${w.base}${w.loose ? ', on no branch' : w.branch ? `, kept on ${w.branch}` : ''}`;
   }
   function wtWhy(w) {
-    return w.state === 'running' ? 'Something is working in it' : w.state === 'changes' ? 'Commit or discard its changes first' : w.locked ? "It's locked"
+    return w.state === 'running' ? 'Something is working in it' : w.state === 'changes' ? (w.keep?.length ? `Move these out first, git would delete them: ${w.keep.join(', ')}` : 'Commit or discard its changes first') : w.locked ? "It's locked"
       : w.loose ? "Its commits aren't on any branch: make one in it first, or they'd be lost" : '';
   }
   function worktreesHTML(q) {
@@ -142,7 +143,7 @@
           <td class="wt-name"><b title="${esc(w.path)}">${esc(wtName(w))}</b><span>${esc(w.branch || `detached at ${w.head}`)}</span></td>
           <td><span class="wt-st wt-${w.state}">${WT_STATE[w.state]}</span></td>
           <td class="wt-what">${esc(wtWhat(w))}<span>${w.last ? esc(timeAgo(w.last)) : ''}</span></td>
-          <td class="wt-acts">${canRemove(w) ? `<button class="hbtn" onclick="DevDockViews.coding.wtRemove('${esc(w.path)}')">Remove</button>` : `<button class="hbtn" disabled title="${esc(wtWhy(w))}">Remove</button>`}</td>
+          <td class="wt-acts">${canRemove(w) ? `<button class="hbtn" data-path="${esc(w.path)}" onclick="DevDockViews.coding.wtRemove(this.dataset.path)">Remove</button>` : `<button class="hbtn" disabled title="${esc(wtWhy(w))}">Remove</button>`}</td>
         </tr>`).join('')}`).join('')}</tbody></table></div>`;
   }
   // every removal reviewed first, as in Storage: what goes, what stays, the command
@@ -154,7 +155,7 @@
       <div class="un-rv-head"><span class="un-ico un-ico-none">${WT_ICON}</span><div><h3>Remove ${plan.length === 1 ? 'this worktree' : plural(plan.length, 'worktree')}</h3><span>The folders go. Branches and commits stay in the repo</span></div><b class="un-rv-total"></b></div>
       <div class="st-plan bin-plan wt-plan"><ul>${plan.map(w => `<li data-path="${esc(w.path)}"><i class="bin-sw wt-sw-${w.state}"></i>
         <span class="bin-rv"><b>${esc(wtName(w))} <em>${esc(w.branch || 'detached')}</em></b><span title="${esc(w.path)}">${esc(tildify(w.path))}</span><span>${esc(wtWhat(w))}</span></span><span></span><span></span></li>`).join('')}</ul></div>
-      <p class="st-fine">Runs <code>git worktree remove &lt;folder&gt;</code> for each, without --force: git refuses any that has changes.</p>
+      <p class="st-fine">Runs <code>git worktree remove &lt;folder&gt;</code> for each, without --force. DevDock checked each has no changes and no ignored files that a build doesn't make again; node_modules and build output go with it.</p>
       <div class="st-review-btns"><button class="hbtn" id="wtCancel">Cancel</button><button class="un-danger" id="wtGo">Remove ${plan.length === 1 ? 'it' : plan.length}</button></div>
     </div>`;
     document.body.appendChild(ov);

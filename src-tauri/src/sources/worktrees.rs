@@ -1,6 +1,8 @@
 //! Agents tab → Worktrees: the git worktrees agents (and you) made, found from the folders
 //! agents ran in, each with what removing it would lose. Removing is `git worktree remove`
-//! without --force: git itself refuses a worktree with changes, and the branch stays.
+//! without --force, and only when nothing would be lost: git refuses changes itself, but it
+//! deletes ignored files (.env, a local database) and, with showUntrackedFiles=no, untracked
+//! ones, so DevDock checks those first. The branch stays.
 use crate::util::{find_bin, home, run, secs};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,9 +28,31 @@ pub fn parse(s: &str) -> Vec<Entry> {
     }).collect()
 }
 
-/// What state a worktree is in, most urgent first
-pub fn state(running: bool, changes: usize, ahead: usize, pr_merged: bool, idle_days: i64) -> &'static str {
-    if running { "running" } else if changes > 0 { "changes" } else if ahead == 0 || pr_merged { "merged" } else if idle_days >= STALE_DAYS { "stale" } else { "active" }
+/// What state a worktree is in, most urgent first. `ahead` is None when it can't be compared
+pub fn state(running: bool, changes: usize, ahead: Option<usize>, pr_merged: bool, idle_days: i64) -> &'static str {
+    if running { "running" } else if changes > 0 { "changes" } else if ahead == Some(0) || pr_merged { "merged" } else if idle_days >= STALE_DAYS { "stale" } else { "active" }
+}
+
+/// Ignored folders that a build or install makes again
+const REBUILDS: [&str; 27] = ["gen", "test-results", "playwright-report", "node_modules", "target", ".next", "dist", "build", "out", ".venv", "venv", "__pycache__", ".turbo", ".cache", "coverage",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".DS_Store", ".parcel-cache", ".svelte-kit", ".nuxt", ".expo", "Pods", ".build", "DerivedData"];
+
+/// What removing it would take with it, from `git status --porcelain -unormal --ignored`:
+/// changes (modified or untracked) and ignored files that aren't rebuilt (a .env, a local db)
+pub fn at_risk(porcelain: &str) -> (usize, Vec<String>) {
+    let mut changes = 0;
+    let mut keep = vec![];
+    for l in porcelain.lines().filter(|l| l.len() > 3) {
+        let p = l[3..].trim_matches('"').trim_end_matches('/');
+        if l.starts_with("!! ") {
+            if !p.split('/').any(|c| REBUILDS.contains(&c)) { keep.push(p.to_string()); }
+        } else { changes += 1; }
+    }
+    (changes, keep)
+}
+
+async fn status(path: &str) -> Option<(usize, Vec<String>)> {
+    git(path, &["status", "--porcelain", "-unormal", "--ignored"]).await.map(|s| at_risk(&s))
 }
 
 /// Folders Claude Code sessions ran in: the `cwd` near the top of each project's newest transcript
@@ -77,10 +101,10 @@ pub async fn repos(dirs: &[String]) -> Vec<String> {
 
 /// Branch names of merged GitHub PRs and the commit each was merged at (squash merges leave the
 /// branch out of main's history, so this is how "merged" is known for them)
-async fn merged_prs(repo: &str) -> HashMap<String, String> {
+async fn merged_prs(repo: &str, base: &str) -> HashMap<String, String> {
     let Some(gh) = find_bin("gh") else { return HashMap::new() };
     let Some(url) = git(repo, &["remote", "get-url", "origin"]).await.filter(|u| u.contains("github.com")) else { return HashMap::new() };
-    let o = run(&gh, &["pr", "list", "-R", &url, "--state", "merged", "--limit", "200", "--json", "headRefName,headRefOid"], secs(20)).await;
+    let o = run(&gh, &["pr", "list", "-R", &url, "--state", "merged", "--limit", "200", "--base", base, "--json", "headRefName,headRefOid"], secs(20)).await;
     if o.code != 0 { return HashMap::new(); }
     serde_json::from_str::<Vec<Value>>(&o.stdout).unwrap_or_default().into_iter()
         .filter_map(|p| Some((p["headRefName"].as_str()?.to_string(), p["headRefOid"].as_str()?.to_string()))).collect()
@@ -98,12 +122,14 @@ pub async fn list(repos: &[String], busy: &[String], prs: &mut HashMap<String, (
             None => if git(repo, &["rev-parse", "--verify", "-q", "main"]).await.is_some() { "main".into() } else { "master".into() },
         };
         // gh asks GitHub: at most every 5 minutes per repo
-        if prs.get(repo).is_none_or(|(t, _)| now - t > 300_000) { let m = merged_prs(repo).await; prs.insert(repo.clone(), (now, m)); }
+        if prs.get(repo).is_none_or(|(t, _)| now - t > 300_000) { let m = merged_prs(repo, base.trim_start_matches("origin/")).await; prs.insert(repo.clone(), (now, m)); }
         let merged = &prs[repo].1;
         for w in &wts[1..] {
             if !Path::new(&w.path).is_dir() { continue; }
-            let changes = git(&w.path, &["status", "--porcelain"]).await.map_or(0, |s| s.lines().count());
-            let ahead = git(&w.path, &["rev-list", "--count", &format!("{base}..HEAD")]).await.and_then(|s| s.parse().ok()).unwrap_or(0);
+            // unreadable counts as changed: nothing is offered that can't be checked
+            let (changes, keep) = status(&w.path).await.unwrap_or((1, vec![]));
+            let changes = changes + keep.len();
+            let ahead: Option<usize> = git(&w.path, &["rev-list", "--count", &format!("{base}..HEAD")]).await.and_then(|s| s.parse().ok());
             let commit = git(&w.path, &["log", "-1", "--format=%ct"]).await.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
             // the index changes on every add, checkout and status: the last time anyone worked here
             let index = git(&w.path, &["rev-parse", "--path-format=absolute", "--git-dir"]).await
@@ -116,7 +142,7 @@ pub async fn list(repos: &[String], busy: &[String], prs: &mut HashMap<String, (
             let st = state(running, changes, ahead, pr, (now - last) / 86_400_000);
             out.push(json!({
                 "path": w.path, "repo": repo, "branch": w.branch, "head": &w.head[..w.head.len().min(7)], "base": base,
-                "changes": changes, "ahead": ahead, "last": last, "locked": w.locked, "state": st, "pr": pr, "loose": loose,
+                "changes": changes, "ahead": ahead, "last": last, "locked": w.locked, "state": st, "pr": pr, "loose": loose, "keep": keep,
             }));
         }
     }
@@ -133,8 +159,9 @@ pub async fn remove(w: &Value, busy: &[String]) -> Result<(), String> {
     let (path, repo) = (w["path"].as_str().unwrap_or(""), w["repo"].as_str().unwrap_or(""));
     if busy.iter().any(|b| b == path || b.starts_with(&format!("{path}/"))) { return Err("An agent is working in it".into()); }
     if w["locked"] == true { return Err("It's locked (git worktree unlock it first)".into()); }
-    match git(path, &["status", "--porcelain"]).await {
-        Some(s) if s.is_empty() => {}
+    match status(path).await {
+        Some((0, k)) if k.is_empty() => {}
+        Some((0, k)) => return Err(format!("git would delete files it ignores: {}. Move them out first", k.join(", "))),
         Some(_) => return Err("It has changes that aren't committed".into()),
         None => return Err("git can't read it".into()),
     }
@@ -160,12 +187,20 @@ mod tests {
 
     #[test]
     fn running_beats_changes_beats_merged_beats_stale() {
-        assert_eq!(state(true, 3, 0, false, 99), "running");
-        assert_eq!(state(false, 3, 0, true, 99), "changes");
-        assert_eq!(state(false, 0, 0, false, 0), "merged", "nothing beyond main");
-        assert_eq!(state(false, 0, 4, true, 0), "merged", "squash-merged PR");
-        assert_eq!(state(false, 0, 4, false, 20), "stale");
-        assert_eq!(state(false, 0, 4, false, 2), "active");
+        assert_eq!(state(true, 3, Some(0), false, 99), "running");
+        assert_eq!(state(false, 3, Some(0), true, 99), "changes");
+        assert_eq!(state(false, 0, Some(0), false, 0), "merged", "nothing beyond main");
+        assert_eq!(state(false, 0, Some(4), true, 0), "merged", "squash-merged PR");
+        assert_eq!(state(false, 0, None, false, 0), "active", "no base to compare with is not merged");
+        assert_eq!(state(false, 0, Some(4), false, 20), "stale");
+        assert_eq!(state(false, 0, Some(4), false, 2), "active");
+    }
+
+    #[test]
+    fn ignored_files_that_dont_rebuild_count_as_at_risk() {
+        let (c, keep) = at_risk("!! node_modules/\n!! web/.next/\n!! .env\n!! data/app.db\n?? new.txt\n M src/a.rs\n");
+        assert_eq!(c, 2);
+        assert_eq!(keep, [".env", "data/app.db"]);
     }
 
     #[tokio::test]
@@ -181,6 +216,13 @@ mod tests {
         sh(&r, &["worktree", "add", "-q", "-b", "c", &clean]);
         sh(&r, &["worktree", "add", "-q", "-b", "d", &dirty]);
         std::fs::write(format!("{dirty}/new.txt"), "x").unwrap();
+        // ignored: git would delete these without a word
+        let env = dir.join("env").to_string_lossy().into_owned();
+        sh(&r, &["worktree", "add", "-q", "-b", "e", &env]);
+        sh(Path::new(&env), &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(format!("{env}/.env"), "SECRET=1").unwrap();
+        let excl = git(&env, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).await.unwrap();
+        std::fs::write(&excl, ".env\nnode_modules/\n").unwrap();
         // detached, with a commit only it has
         let det = dir.join("det").to_string_lossy().into_owned();
         sh(&r, &["worktree", "add", "-q", "--detach", &det]);
@@ -193,6 +235,9 @@ mod tests {
         assert_eq!(get("/clean")["state"], "merged");
         assert_eq!(get("/dirty")["state"], "changes");
         assert!(remove(&get("/dirty"), &[]).await.is_err());
+        assert_eq!(get("/env")["state"], "changes");
+        assert!(remove(&get("/env"), &[]).await.unwrap_err().contains(".env"));
+        assert!(Path::new(&format!("{env}/.env")).exists());
         assert_eq!(get("/det")["loose"], true);
         assert_eq!(get("/clean")["loose"], false);
         assert!(remove(&get("/det"), &[]).await.unwrap_err().contains("aren't on any branch"));

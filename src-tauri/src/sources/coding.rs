@@ -19,8 +19,10 @@ use std::sync::{Mutex, OnceLock};
 #[derive(Default)]
 pub struct Coding {
     last: Mutex<Vec<Value>>,
-    /// Worktrees: when listed, the list, and each repo's merged PRs from GitHub
-    wt: tokio::sync::Mutex<(i64, Vec<Value>, HashMap<String, (i64, HashMap<String, String>)>)>,
+    /// Worktrees: when listed and the list (read by a remove without waiting on a listing)
+    wt: Mutex<(i64, Vec<Value>)>,
+    /// each repo's merged PRs from GitHub; held while listing, so listings don't overlap
+    prs: tokio::sync::Mutex<HashMap<String, (i64, HashMap<String, String>)>>,
 }
 
 /// Skip app binaries named like an agent (Claude.app itself, Claude Code's own helper app), but not the
@@ -158,23 +160,23 @@ impl Coding {
             }
             "worktrees" => {
                 if c.demo { return Ok(json!({ "worktrees": [] })); }
-                let mut wt = self.wt.lock().await;
-                if p["fresh"] == true || now_ms() - wt.0 > 30_000 {
+                let mut prs = self.prs.lock().await;
+                if p["fresh"] == true || now_ms() - self.wt.lock().unwrap().0 > 30_000 {
                     let busy = self.busy(c);
                     let mut dirs = busy.clone();
                     dirs.extend(tokio::task::spawn_blocking(worktrees::transcript_dirs).await.unwrap_or_default());
                     let repos = worktrees::repos(&dirs).await;
-                    let list = worktrees::list(&repos, &busy, &mut wt.2, now_ms()).await;
-                    (wt.0, wt.1) = (now_ms(), list);
+                    let list = worktrees::list(&repos, &busy, &mut prs, now_ms()).await;
+                    *self.wt.lock().unwrap() = (now_ms(), list);
                 }
-                Ok(json!({ "worktrees": wt.1 }))
+                drop(prs);
+                Ok(json!({ "worktrees": self.wt.lock().unwrap().1 }))
             }
             "worktreeRemove" => {
                 if c.demo { return Err(bad("Not in the demo")); }
-                let mut wt = self.wt.lock().await;
-                let w = wt.1.iter().find(|w| w["path"] == p["path"]).cloned().ok_or_else(|| ApiErr::gone("List the worktrees again"))?;
+                let w = self.wt.lock().unwrap().1.iter().find(|w| w["path"] == p["path"]).cloned().ok_or_else(|| ApiErr::gone("List the worktrees again"))?;
                 worktrees::remove(&w, &self.busy(c)).await.map_err(bad)?;
-                wt.1.retain(|x| x["path"] != w["path"]);
+                self.wt.lock().unwrap().1.retain(|x| x["path"] != w["path"]);
                 Ok(json!({}))
             }
             "stop" => {

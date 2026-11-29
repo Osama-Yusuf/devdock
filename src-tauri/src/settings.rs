@@ -72,6 +72,8 @@ pub fn defaults() -> Value {
         "agentsEnabled": false,
         "agent": "",
         "agentReadOnly": false,
+        "agentModels": {},
+        "agentEffort": {},
         "usageHistory": true,
         "usageDays": 1,
     })

@@ -350,6 +350,14 @@
                 <select class="refresh-select" id="agentSelect"></select>
               </div>
               <div class="settings-row agents-dep">
+                <div><label>Model</label><div class="sub" id="agentModelHint">Empty uses the agent's own default</div></div>
+                <input class="refresh-select agent-model" id="agentModel" list="agentModels" placeholder="Default" spellcheck="false" autocomplete="off" maxlength="80" /><datalist id="agentModels"></datalist>
+              </div>
+              <div class="settings-row agents-dep">
+                <div><label>Effort</label><div class="sub">How hard it thinks before answering. Higher is slower and uses more of your limits</div></div>
+                <select class="refresh-select" id="agentEffort"></select>
+              </div>
+              <div class="settings-row agents-dep">
                 <div><label>Access</label><div class="sub">Each run can switch from the prompt without changing this</div></div>
                 <select class="refresh-select" id="agentAccess">
                   <option value="full">Full access</option>

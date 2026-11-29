@@ -557,6 +557,7 @@
     .settings-row label { font-size: 0.85rem; color: var(--text); }
     .settings-row .sub { font-size: 0.72rem; color: var(--text-dim); margin-top: 2px; }
 
+    .agent-model { width: 200px; font: inherit; font-size: .8rem; }
     .refresh-select {
       padding: 5px 10px; border-radius: 6px; border: 1px solid var(--border);
       background: var(--bg-input); color: var(--text); font-size: 0.8rem; outline: none;

@@ -210,12 +210,13 @@ fn bg_update(bg: &mut Bg, file: &Path, since: i64) {
     // ponytail: the first look takes only the tail; a task launched further back than that and
     // still running goes uncounted. Transcripts run to hundreds of MB, and there's one per session.
     let skip = bg.offset == 0 && size > FIRST_LOOK;
-    if skip { bg.offset = size - FIRST_LOOK; }
-    if size == bg.offset || f.seek(SeekFrom::Start(bg.offset)).is_err() { return; }
+    let start = if skip { size - FIRST_LOOK } else { bg.offset };
+    if size == start || f.seek(SeekFrom::Start(start)).is_err() { return; }
     // a line at a time, so memory is one line however much is new
-    let mut r = std::io::BufReader::with_capacity(1 << 16, f.take(size - bg.offset));
+    let mut r = std::io::BufReader::with_capacity(1 << 16, f.take(size - start));
     let mut line = Vec::new();
-    if skip { match r.read_until(b'\n', &mut line) { Ok(n) if line.ends_with(b"\n") => bg.offset += n as u64, _ => return } }
+    // the cut line at the start of the tail is dropped; till it ends, the next look starts over
+    if skip { match r.read_until(b'\n', &mut line) { Ok(n) if line.ends_with(b"\n") => bg.offset = start + n as u64, _ => return } }
     loop {
         line.clear();
         match r.read_until(b'\n', &mut line) {

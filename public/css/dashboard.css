@@ -2260,6 +2260,8 @@
     .st-review-btns { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
     .st-review-btns .st-ask { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; }
     .st-running { font-size: .8rem; color: var(--text-dim); }
+    .st-stop { display: inline-flex; align-items: center; gap: 6px; }
+    .st-stop:not([disabled]):hover { color: #fca5a5; border-color: rgba(239,68,68,.45); }
     .st-fail { font-size: .78rem; color: var(--red); margin-right: auto; }
     .st-burst { position: absolute; left: 60px; top: 50%; pointer-events: none; }
     .st-burst i { position: absolute; width: 6px; height: 6px; border-radius: 2px; animation: st-burst .85s cubic-bezier(.2,.8,.2,1) forwards; }

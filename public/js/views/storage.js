@@ -654,9 +654,13 @@
     };
     ov.querySelector('#stRvGo').onclick = async () => {
       ov.dataset.running = '1';
-      ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span>`;
-      let freed = 0, failed = 0;
+      // Stop lands between items: the one in hand finishes, so nothing is left half-deleted
+      ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span><button class="hbtn st-stop" id="stRvStop">${I.stop} Stop</button>`;
+      let freed = 0, failed = 0, halt = false, skipped = 0;
+      const stopBtn = ov.querySelector('#stRvStop');
+      stopBtn.onclick = () => { halt = true; stopBtn.disabled = true; stopBtn.innerHTML = 'Stopping after this one…'; };
       for (const i of sel) {
+        if (halt) { skipped++; continue; }
         const li = ov.querySelector(`li[data-id="${CSS.escape(i.id)}"]`);
         li.classList.add('doing'); li.scrollIntoView({ block: 'nearest' });
         const r = await sourceAction('storage', 'run', { id: i.id });
@@ -666,7 +670,7 @@
         countTo(ov.querySelector('#stRvTotal'), freed);
       }
       ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
-      ov.querySelector('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
+      ov.querySelector('.st-review-btns').innerHTML = `${skipped ? `<span class="st-running">Stopped · ${skipped} left as they were</span>` : ''}${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
       ov.querySelector('.st-review').classList.add('celebrate');
       burst(ov.querySelector('.st-review h3'));
       delete ov.dataset.running;

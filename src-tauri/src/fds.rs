@@ -81,11 +81,14 @@ pub fn describe(pid: i32, which: &[i32]) -> Vec<Fd> {
 
 #[cfg(test)]
 mod tests {
+    /// tests that read this process's own sockets, one at a time: one holds 300 files open
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
     use std::process::Command;
 
     #[test]
     fn sees_our_own_listener_like_lsof() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let l4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let l6 = std::net::TcpListener::bind("[::1]:0").unwrap();
         let (p4, p6) = (l4.local_addr().unwrap().port(), l6.local_addr().unwrap().port());
@@ -104,10 +107,13 @@ mod tests {
     #[test]
     fn a_listener_past_the_first_256_files_is_found() {
         // Java and IDEs keep hundreds of files open: a socket opened after them sits on a high fd
-        // the socket moved above 300 itself: other test threads free low fds it could land on
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // the 256 cap counts open files: past it only with 300 open, the socket after them all
+        // (moved above 300 itself: other test threads free low fds it could land on)
+        let _held: Vec<std::fs::File> = (0..300).map(|_| std::fs::File::open("/dev/null").unwrap()).collect();
         use std::os::fd::{FromRawFd, IntoRawFd};
         let low = std::net::TcpListener::bind("127.0.0.1:0").unwrap().into_raw_fd();
-        let high = unsafe { libc::fcntl(low, libc::F_DUPFD, 300) };
+        let high = unsafe { libc::fcntl(low, libc::F_DUPFD_CLOEXEC, 300) }; // CLOEXEC: no child of another test inherits it
         assert!(high >= 300);
         unsafe { libc::close(low) };
         let l = unsafe { std::net::TcpListener::from_raw_fd(high) };
@@ -121,6 +127,7 @@ mod tests {
 
     #[test]
     fn closed_listener_is_gone() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         drop(l);
@@ -148,6 +155,7 @@ mod tests {
 
     #[test]
     fn every_listener_on_this_mac_matches_lsof() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         // the whole table, as the port scan reads it, against lsof's own listing
         let snap = crate::procs::snapshot();
         // each process's own fd count, as the port scan passes it: a fixed cap missed Java's listeners
@@ -159,6 +167,9 @@ mod tests {
             if let Some(p) = l.strip_prefix('p') { pid = p.parse().unwrap(); }
             if let Some(n) = l.strip_prefix('n') { theirs.push((pid, n.rsplit(':').next().unwrap().parse::<u16>().unwrap())); }
         }
+        // not this process: other tests open and close listeners in it while this runs (its own test covers it)
+        let me = std::process::id() as i32;
+        ours.retain(|x| x.0 != me); theirs.retain(|x| x.0 != me);
         ours.sort(); ours.dedup(); theirs.sort(); theirs.dedup();
         // a listener may open or close between the two reads
         let diff: Vec<_> = theirs.iter().filter(|x| !ours.contains(x)).chain(ours.iter().filter(|x| !theirs.contains(x))).collect();

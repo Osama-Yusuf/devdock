@@ -50,13 +50,15 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
     out
 }
 
-/// A repo anywhere but home itself (a dotfiles ~/.git), or a folder with a project file below the
-/// top level: a package.json dropped in ~/Downloads doesn't make Downloads a project
+/// A repo anywhere but home itself (a dotfiles ~/.git), or a folder with a project file, except
+/// macOS's own folders: a package.json dropped in ~/Downloads doesn't make Downloads a project
 fn project(t: &Tree, i: usize, home: &str) -> bool {
     let n = &t.nodes[i];
     let p = t.path(i as u32);
     if p == home { return false; }
-    n.kids.iter().any(|k| &*t.nodes[*k as usize].name == ".git") || (n.markers != 0 && t.path(n.parent) != home)
+    const MAC: [&str; 7] = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"];
+    let mine = t.path(n.parent) == home && MAC.iter().any(|m| m.eq_ignore_ascii_case(&n.name));
+    n.kids.iter().any(|k| &*t.nodes[*k as usize].name == ".git") || (n.markers != 0 && !mine)
 }
 
 fn list(dir: &str) -> Vec<String> {
@@ -119,7 +121,7 @@ mod tests {
         let t = std::env::temp_dir().join(format!("devdock-dupes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);
         let h = t.join("home");
-        for d in ["Downloads", "Movies/old", ".git", "Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::create_dir_all(h.join(d)).unwrap(); }
+        for d in ["Downloads", "Movies/old", ".git", "myapp", "Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::create_dir_all(h.join(d)).unwrap(); }
         let a = vec![7u8; 2 << 20];
         let mut b = a.clone(); *b.last_mut().unwrap() = 8; // same size and head, differs at the end
         fs::write(h.join("Downloads/a.mov"), &a).unwrap();
@@ -128,10 +130,12 @@ mod tests {
         fs::hard_link(h.join("Downloads/a.mov"), h.join("Movies/link.mov")).unwrap();
         for d in ["Library/Caches/x", ".hidden", "code/app", "Photos.photoslibrary"] { fs::write(h.join(d).join("a.mov"), &a).unwrap(); }
         fs::write(h.join("code/app/package.json"), "{}").unwrap();
+        fs::write(h.join("myapp/package.json"), "{}").unwrap();
+        fs::write(h.join("myapp/a.mov"), &a).unwrap();
         fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());
-        assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains(".photoslibrary")), "{c:?}");
+        assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains(".photoslibrary")), "{c:?}");
         let g = find(c, &Prog::default());
         assert_eq!(g.len(), 1, "{g:?}");
         let names: Vec<&str> = g[0].files.iter().map(|f| f.0.rsplit('/').next().unwrap()).collect();

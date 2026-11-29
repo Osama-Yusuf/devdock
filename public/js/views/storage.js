@@ -614,6 +614,8 @@
 
   // ── Review: the whole plan, then each item one at a time with the disk filling back up ──
   async function review() {
+    // one clean at a time: a minimized one comes back instead of a second sheet over the same items
+    if (document.querySelector('.st-review-ov')) return document.querySelector('.st-pill')?.click();
     const sel = items.filter(i => picked.has(i.id));
     if (!sel.length) return;
     const d = S().disk || { total: 1, free: 0 }, total = sel.reduce((a, i) => a + i.size, 0);
@@ -622,6 +624,7 @@
     ov.className = 'st-review-ov';
     const C = d?.total || 1;
     ov.innerHTML = `<div class="st-review" role="dialog" aria-modal="true">
+      <button class="st-min" id="stRvMin" title="Minimize: keeps cleaning in a pill at the bottom" aria-label="Minimize" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
       <h3>Clean <span id="stRvTotal">${fmt(total)}</span></h3>
       <div class="st-diskbar"><i class="used" style="width:${(1 - d.free / C) * 100}%"></i><i class="gain" id="stGain" style="width:0%"></i></div>
       <div class="st-diskline"><span>${fmt(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter">${fmt(d.free + total)} free after</b></div>
@@ -635,8 +638,26 @@
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
-    const close = () => { if (ov.dataset.running) return; ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
-    const key = e => { if (e.key === 'Escape' && !ov.dataset.running) close(); };
+    const close = () => { if (ov.dataset.running) return; pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const key = e => { if (e.key === 'Escape' && !ov.dataset.running && !ov.classList.contains('min')) close(); };
+    // Minimized: the sheet folds into a pill at the bottom left that keeps counting; a click opens it again
+    const prog = { n: 0, freed: 0, done: false };
+    let pill = null;
+    const paintPill = () => {
+      if (!pill) return;
+      const C2 = 2 * Math.PI * 16, k = prog.done ? 1 : prog.n / sel.length;
+      pill.classList.toggle('done', prog.done);
+      pill.innerHTML = `<svg viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16" stroke-dasharray="${(C2 * k).toFixed(1)} ${C2.toFixed(1)}"/></svg>
+        <span class="st-pill-ico">${prog.done ? I.check : I.spark}</span>
+        <span class="st-pill-t"><em>${prog.done ? 'Cleaned' : `Cleaning ${Math.min(prog.n + 1, sel.length)} of ${sel.length}`}</em><b>${big(prog.freed)}</b></span>`;
+    };
+    const minimize = () => {
+      ov.classList.add('min'); ov.inert = true; // hidden sheet takes no keys either
+      if (!pill) { pill = document.createElement('button'); pill.className = 'st-pill'; pill.title = 'Open the clean'; pill.onclick = restore; document.body.appendChild(pill); }
+      paintPill(); pill.focus();
+    };
+    const restore = () => { ov.inert = false; ov.classList.remove('min'); pill?.remove(); pill = null; ov.querySelector('.st-review-btns button')?.focus(); };
+    ov.querySelector('#stRvMin').onclick = minimize;
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
@@ -654,9 +675,14 @@
     };
     ov.querySelector('#stRvGo').onclick = async () => {
       ov.dataset.running = '1';
-      ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span>`;
-      let freed = 0, failed = 0;
+      ov.querySelector('#stRvMin').hidden = false;
+      // Stop lands between items: the one in hand finishes, so nothing is left half-deleted
+      ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span><button class="hbtn st-stop" id="stRvStop">${I.stop} Stop</button>`;
+      let freed = 0, failed = 0, halt = false, skipped = 0;
+      const stopBtn = ov.querySelector('#stRvStop');
+      stopBtn.onclick = () => { halt = true; stopBtn.disabled = true; stopBtn.innerHTML = 'Stopping after this one…'; };
       for (const i of sel) {
+        if (halt || !picked.has(i.id)) { skipped++; continue; } // unpicked in the list while minimized: left alone
         const li = ov.querySelector(`li[data-id="${CSS.escape(i.id)}"]`);
         li.classList.add('doing'); li.scrollIntoView({ block: 'nearest' });
         const r = await sourceAction('storage', 'run', { id: i.id });
@@ -664,9 +690,11 @@
         if (r) { li.classList.add('done'); li.querySelector('.st-st').innerHTML = I.check; freed += Math.max(r.freed || 0, i.how === 'trash' ? 0 : r.size || 0); picked.delete(i.id); }
         else { li.classList.add('failed'); failed++; }
         countTo(ov.querySelector('#stRvTotal'), freed);
+        Object.assign(prog, { n: prog.n + 1, freed }); paintPill();
       }
+      prog.done = true; paintPill();
       ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
-      ov.querySelector('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
+      ov.querySelector('.st-review-btns').innerHTML = `${skipped ? `<span class="st-running">${halt ? 'Stopped · ' : ''}${skipped} left as they were</span>` : ''}${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
       ov.querySelector('.st-review').classList.add('celebrate');
       burst(ov.querySelector('.st-review h3'));
       delete ov.dataset.running;

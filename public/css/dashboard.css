@@ -2239,6 +2239,7 @@
     @keyframes st-pop { from { transform: scale(.4); } }
     .st-fine { margin: 0; font-size: .7rem; color: var(--text-dim); }
     .st-review-btns { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
+    .st-review-btns .st-ask { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; }
     .st-running { font-size: .8rem; color: var(--text-dim); }
     .st-fail { font-size: .78rem; color: var(--red); margin-right: auto; }
     .st-burst { position: absolute; left: 60px; top: 50%; pointer-events: none; }

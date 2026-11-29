@@ -55,11 +55,11 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     const at = S().scan?.at;
-    loadedAt = at;
+    loadedAt = at; loads++;
     const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path: focus, depth: 4 }), sourceAction('storage', 'clean')]);
     if (!t && focus !== '/') { focus = '/'; return load(); }
     setTree(t);
@@ -391,7 +391,7 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const { act, v, path } = b.dataset;
-    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); }
+    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else recheck(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
     else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
@@ -459,7 +459,11 @@
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     empty.hidden = !!tree;
-    empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+    const mode = sc.running ? 'scan' : 'idle';
+    if (empty.dataset.mode !== mode) { // rewriting it on every tick restarts the spin
+      empty.dataset.mode = mode;
+      empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+    }
   }
   function paintNotes() {
     const s = S(), notes = [];
@@ -553,6 +557,9 @@
       <b class="st-item-size">${i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
   }
 
+  // Claude if it's installed, else whichever agent is
+  const reviewer = () => { const d = DevDock.sourceData.agents, l = d?.enabled ? d.agents.filter(a => a.installed) : []; return l.find(a => a.id === 'claude') || l[0]; };
+
   // ── Review: the whole plan, then each item one at a time with the disk filling back up ──
   async function review() {
     const sel = items.filter(i => picked.has(i.id));
@@ -572,15 +579,27 @@
           <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns"><button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns">${reviewer() ? `<button class="hbtn st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''} Ask ${esc(reviewer().label)} to check</button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
-    const close = () => { ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const close = () => { if (ov.dataset.running) return; ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
     const key = e => { if (e.key === 'Escape' && !ov.dataset.running) close(); };
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
+    const ask = ov.querySelector('#stRvAsk'), go = ov.querySelector('#stRvGo');
+    if (ask) ask.onclick = async () => {
+      const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
+      ask.disabled = go.disabled = true;
+      const request = `DevDock is about to free disk space by cleaning the ${sel.length === 1 ? "item" : `${sel.length} items`} below${sel.length > top.length ? ` (the ${top.length} biggest shown)` : ''}. Check each one and tell me if any isn't safe to lose: uncommitted or unpushed work, files that can't be rebuilt or downloaded again, something a running app or project still needs. Say plainly which are fine.`;
+      const res = await sourceAction('agents', 'start', { agent: a.id, request, readOnly: true, cwd: '',
+        items: top.map(i => ({ kind: 'folder', name: i.title, facts: { path: i.path, size: fmt(i.size), how: HOW[i.how]?.[0], command: i.cmd, after: i.after, untouched: i.age ? ago(i.age) : '' } })) });
+      ask.disabled = go.disabled = false;
+      if (!res) return;
+      close();
+      window.DevDockAgents?.show(res.id, { agent: a.id, label: a.label, request, readOnly: true });
+    };
     ov.querySelector('#stRvGo').onclick = async () => {
       ov.dataset.running = '1';
       ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span>`;
@@ -605,6 +624,18 @@
       const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t);
     };
   }
+  // an app quit or opened since the scan: "Quit X first" follows it while the Clean list is up
+  async function recheck() {
+    if (DevDock.tab !== 'storage' || ui.pane !== 'clean' || !items || document.hidden || document.querySelector('.st-review-ov')) return;
+    const n = loads, c = await sourceAction('storage', 'clean');
+    if (n !== loads) return; // a rescan landed meanwhile
+    const key = l => l.map(i => i.id + (i.blocked || '')).join();
+    if (!c?.items || key(c.items) === key(items)) return;
+    items = c.items;
+    for (const i of items) if (i.blocked) picked.delete(i.id);
+    renderClean();
+  }
+  setInterval(recheck, 5000);
   function countTo(el, to, as) {
     if (!el || +el.dataset.v === to && el.dataset.v != null) return;
     const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };

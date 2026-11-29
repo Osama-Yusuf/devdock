@@ -9,6 +9,14 @@
   const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const leftSize = a => a.left.filter(l => l.sure).reduce((s, l) => s + l.size, 0);
+  // caches, logs and window state: the only thing taken from an app that stays, unless you pick more
+  const cache = l => l.sure && l.kind === 'cache';
+  const cacheSize = a => a.left.filter(cache).reduce((s, l) => s + l.size, 0);
+  const KIND = {
+    cache: ['Rebuilds itself', 'Caches, logs and window state: the app makes them again'],
+    settings: ['Settings and sign-ins', "Preferences, cookies and website storage: it starts like new and you sign in again"],
+    data: ['Its data', 'What it made or keeps for you: documents, recordings, keys, databases, profiles. It may exist nowhere else'],
+  };
   const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/>'),
@@ -55,7 +63,7 @@
       <div class="un-head">
         <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
-        ${list.some(a => !a.protected && leftSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's leftovers named after its bundle id, in one go. The apps stay.">${I.broom}<span>Clean all leftovers</span></button>` : ''}
+        ${list.some(a => !a.protected && cacheSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's caches and logs, in one go: they rebuild themselves. Settings and data are never in it, and the apps stay.">${I.broom}<span>Clean all caches</span></button>` : ''}
         <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
       </div>
       ${sandbox ? '' : fdaNote()}
@@ -93,14 +101,15 @@
   function review(id, only) {
     const a = list?.find(x => x.id === id);
     if (!a || document.querySelector('.st-review-ov')) return;
-    const picks = new Set(a.left.filter(l => l.sure).map(l => l.path));
+    // data is never picked for you: an app's own files may be the only copy (an uninstall takes its settings too)
+    const picks = new Set(a.left.filter(l => only ? cache(l) : l.sure && l.kind !== 'data').map(l => l.path));
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';
     const leftSum = () => a.left.filter(l => picks.has(l.path)).reduce((s, l) => s + l.size, 0);
     const sum = () => (only ? 0 : a.size) + leftSum();
     const li = l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" ${picks.has(l.path) ? 'checked' : ''} aria-label="Include ${esc(tilde(l.path))}">
       <span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span>${l.sure ? '' : `<em>${esc(l.why)}</em>`}</span><b>${fmt(l.size)}</b></li>`;
-    const sure = a.left.filter(l => l.sure), maybe = a.left.filter(l => !l.sure);
+    const maybe = a.left.filter(l => !l.sure);
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="${only ? `Clean what ${esc(a.name)} left` : `Uninstall ${esc(a.name)}`}">
       <div class="un-rv-head">${icon(a)}<div><h3>${only ? `Clean what ${esc(a.name)} left` : `Uninstall ${esc(a.name)}`}</h3><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span></div><b class="un-rv-total" id="unTotal">${fmt(sum())}</b></div>
       <div class="un-open-bar" id="unOpen" hidden></div>
@@ -108,7 +117,7 @@
       <div class="st-plan">
         ${only ? '' : `<div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
           <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>`}
-        ${sure.length ? `<div><div class="st-plan-h">${I.trash}<b>What it left behind</b><span>Named after its bundle id</span><em></em></div><ul>${sure.map(li).join('')}</ul></div>` : ''}
+        ${['cache', 'settings', 'data'].map(k => { const l = a.left.filter(x => x.sure && x.kind === k); return l.length ? `<div class="un-k-${k}"><div class="st-plan-h">${k === 'data' ? I.lock : I.trash}<b>${KIND[k][0]}</b><span>${KIND[k][1]}</span><em></em></div>${k === 'data' ? '<p class="un-warn">Not picked. Only include it if you are sure: ask Claude to look inside first.</p>' : ''}<ul>${l.map(li).join('')}</ul></div>` : ''; }).join('')}
         ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Might be its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
         ${a.left.length ? '' : '<p class="st-fine">It left nothing in your Library that DevDock can tie to it.</p>'}
       </div>
@@ -197,22 +206,22 @@
     };
   }
 
-  // Every app's sure leftovers at once; open apps wait (macOS rewrites them while running)
+  // Every app's caches and logs at once (nothing else: settings and data stay); open apps wait
   function cleanAll() {
     if (!list || document.querySelector('.st-review-ov')) return;
-    const apps = list.filter(a => !a.protected && a.left.some(l => l.sure)).sort((x, y) => leftSize(y) - leftSize(x));
+    const apps = list.filter(a => !a.protected && a.left.some(cache)).sort((x, y) => cacheSize(y) - cacheSize(x));
     const ready = apps.filter(a => a.pid == null), open = apps.filter(a => a.pid != null);
-    if (!ready.length) return showToast(open.length ? `Quit ${open.map(a => a.name).join(', ')} first` : 'Nothing left behind', 'warn');
-    const picks = new Set(ready.flatMap(a => a.left.filter(l => l.sure).map(l => l.path)));
+    if (!ready.length) return showToast(open.length ? `Quit ${open.map(a => a.name).join(', ')} first` : 'No app caches to clean', 'warn');
+    const picks = new Set(ready.flatMap(a => a.left.filter(cache).map(l => l.path)));
     const sum = () => ready.reduce((s, a) => s + a.left.filter(l => picks.has(l.path)).reduce((t, l) => t + l.size, 0), 0);
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';
-    ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Clean all leftovers">
-      <div class="un-rv-head"><span class="un-ico un-ico-none">${I.broom}</span><div><h3>Clean all leftovers</h3><span>${ready.length} app${ready.length === 1 ? '' : 's'} stay installed and start fresh</span></div><b class="un-rv-total" id="unTotal"></b></div>
+    ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Clean all caches">
+      <div class="un-rv-head"><span class="un-ico un-ico-none">${I.broom}</span><div><h3>Clean all app caches</h3><span>${ready.length} app${ready.length === 1 ? '' : 's'} stay installed, with their settings and data</span></div><b class="un-rv-total" id="unTotal"></b></div>
       ${open.length ? `<div class="un-admin">${I.lock}<span>Skipped while open: ${esc(open.map(a => a.name).join(', '))}. Quit ${open.length === 1 ? 'it' : 'them'} to include ${open.length === 1 ? 'it' : 'them'}.</span></div>` : ''}
-      <div class="st-plan">${ready.map(a => `<div data-app="${esc(a.id)}"><div class="st-plan-h">${icon(a)}<b>${esc(a.name)}</b><span>${esc(a.bid)}</span><em>${fmt(leftSize(a))}</em></div>
-        <ul>${a.left.filter(l => l.sure).map(l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" checked aria-label="Include ${esc(tilde(l.path))}"><span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span></span><b>${fmt(l.size)}</b></li>`).join('')}</ul></div>`).join('')}</div>
-      <p class="st-fine">Only leftovers named after each app's bundle id. Ones that might be an app's are in its own Clean. Everything goes to the Trash: Put Back undoes it.</p>
+      <div class="st-plan">${ready.map(a => `<div data-app="${esc(a.id)}"><div class="st-plan-h">${icon(a)}<b>${esc(a.name)}</b><span>${esc(a.bid)}</span><em>${fmt(cacheSize(a))}</em></div>
+        <ul>${a.left.filter(cache).map(l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" checked aria-label="Include ${esc(tilde(l.path))}"><span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span></span><b>${fmt(l.size)}</b></li>`).join('')}</ul></div>`).join('')}</div>
+      <p class="st-fine">Only caches, logs and window state named after each app's bundle id: apps make them again. Settings, sign-ins and data are never in this list; use an app's own Clean for those. Everything goes to the Trash: Put Back undoes it.</p>
       <div class="st-review-btns">${askBtn()}<button class="hbtn" id="unCancel">Cancel</button><button class="st-go" id="unGo"></button></div>
     </div>`;
     document.body.appendChild(ov);
@@ -248,7 +257,7 @@
         a.left = a.left.filter(l => !moved.has(l.path));
       }
       delete ov.dataset.running;
-      $('.un-rv-head h3').textContent = 'Leftovers are in the Trash';
+      $('.un-rv-head h3').textContent = 'Caches are in the Trash';
       $('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be moved</span>` : ''}<button class="st-go" id="unDone">Done</button>`;
       $('#unDone').onclick = close; $('#unDone').focus();
       paint();

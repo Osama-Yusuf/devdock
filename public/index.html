@@ -345,13 +345,14 @@
                 <div><label>Ask agents about what you select</label><div class="sub">Select rows, write a prompt, and a coding agent looks into them in the background, in its own tmux session</div></div>
                 <label class="toggle"><input type="checkbox" id="agentsEnabled" /><span class="toggle-slider"></span></label>
               </div>
-              <div class="settings-row agents-dep">
-                <div><label>Agent</label><div class="sub" id="agentHint">Runs headless: claude -p, codex exec, opencode run</div></div>
-                <select class="refresh-select" id="agentSelect"></select>
+              <div class="settings-row agents-dep agent-pick-row">
+                <div><label>Agent</label><div class="sub" id="agentHint">Runs headless in the background, in its own tmux session</div></div>
+                <div class="agent-cards" id="agentCards" role="radiogroup" aria-label="Agent"></div>
+                <select id="agentSelect" hidden></select>
               </div>
               <div class="settings-row agents-dep">
-                <div><label>Model</label><div class="sub" id="agentModelHint">Empty uses the agent's own default</div></div>
-                <input class="refresh-select agent-model" id="agentModel" list="agentModels" placeholder="Default" spellcheck="false" autocomplete="off" maxlength="80" /><datalist id="agentModels"></datalist>
+                <div><label>Model</label><div class="sub" id="agentModelHint">What it thinks with</div></div>
+                <select class="refresh-select" id="agentModel"></select>
               </div>
               <div class="settings-row agents-dep">
                 <div><label>Effort</label><div class="sub">How hard it thinks before answering. Higher is slower and uses more of your limits</div></div>

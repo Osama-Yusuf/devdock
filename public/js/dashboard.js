@@ -1145,6 +1145,8 @@
         agentModels: { ...currentSettings.agentModels, [$('agentSelect').value]: $('agentModel').value.trim() },
         agentEffort: { ...currentSettings.agentEffort, [$('agentSelect').value]: $('agentEffort').value },
       };
+      // kept now, not after the save: a quick agent switch must spread this, not the old map
+      Object.assign(currentSettings, { agentModels: body.agentModels, agentEffort: body.agentEffort });
 
       const ok = await fetch('/api/settings', {
         method: 'PUT',

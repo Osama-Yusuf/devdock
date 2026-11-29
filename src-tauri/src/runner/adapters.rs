@@ -37,8 +37,9 @@ pub fn efforts(id: &str) -> &'static [&'static str] {
     match id { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["minimal", "low", "medium", "high", "xhigh"], _ => &["minimal", "low", "medium", "high", "max"] }
 }
 
-/// A model name as the CLIs take it: an alias, a full id, or provider/model
-pub fn model_ok(m: &str) -> bool { (1..=80).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-[]".contains(&b)) }
+/// A model name as the CLIs take it: an alias, a full id, or provider/model. Never led by a dash,
+/// which a CLI could read as a flag of its own (opencode would take `--auto`).
+pub fn model_ok(m: &str) -> bool { (1..=80).contains(&m.len()) && !m.starts_with('-') && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-[]".contains(&b)) }
 
 /// Read-only runs may only start these. Prefix match, per command in a pipeline.
 /// ponytail: codex has no per-command allowlist; its read-only sandbox also blocks Docker.
@@ -130,8 +131,22 @@ impl Agent {
         vec![("OPENCODE_CONFIG_CONTENT".into(), format!("{{\"permission\":{{\"edit\":\"deny\",\"webfetch\":\"allow\",\"bash\":{{{}}}}}}}", bash.join(",")))]
     }
 
-    pub fn resume(&self, id: &str) -> Vec<String> {
-        match self.id { "claude" => vec!["--resume".into(), id.into()], "codex" => vec!["resume".into(), id.into()], _ => vec!["--session".into(), id.into()] }
+    /// The interactive CLI picking up a run, on the model and effort it ran with
+    pub fn resume(&self, id: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+        let (model, effort) = (model.filter(|m| model_ok(m)), effort.filter(|e| efforts(self.id).contains(e)));
+        let mut a: Vec<String> = match self.id { "claude" => vec!["--resume".into(), id.into()], "codex" => vec!["resume".into(), id.into()], _ => vec!["--session".into(), id.into()] };
+        match self.id {
+            "claude" => {
+                if let Some(m) = model { a.extend(["--model".into(), m.into()]); }
+                if let Some(e) = effort { a.extend(["--effort".into(), e.into()]); }
+            }
+            "codex" => {
+                if let Some(m) = model { a.extend(["-c".into(), format!("model=\"{m}\"")]); }
+                if let Some(e) = effort { a.extend(["-c".into(), format!("model_reasoning_effort=\"{e}\"")]); }
+            }
+            _ => if let Some(m) = model { a.extend(["--model".into(), m.into()]); },
+        }
+        a
     }
 
     fn parse(&self, e: &Value, st: &mut St) -> Vec<Raw> {
@@ -831,6 +846,9 @@ mod tests {
         assert!(agent("claude").unwrap().args(m).join(" ").ends_with("--model opus --effort high"));
         assert_eq!(agent("codex").unwrap().args(Opts { session: None, ..m }), ["exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-c", "model=\"opus\"", "-c", "model_reasoning_effort=\"high\"", "p"]);
         assert_eq!(agent("opencode").unwrap().args(Opts { session: None, ..m }), ["run", "--format", "json", "--model", "opus", "--variant", "high", "p"]);
+        assert_eq!(agent("opencode").unwrap().args(Opts { model: Some("--auto"), session: None, ..o }), ["run", "--format", "json", "p"], "a dash-led model isn't a flag");
+        assert_eq!(agent("claude").unwrap().resume("s", Some("opus"), Some("max")), ["--resume", "s", "--model", "opus", "--effort", "max"]);
+        assert_eq!(agent("codex").unwrap().resume("s", Some("-x"), Some("max")), ["resume", "s"]);
         let junk = Opts { model: Some("x\"; rm -rf ~"), effort: Some("max"), ..o };
         assert_eq!(agent("codex").unwrap().args(junk), agent("codex").unwrap().args(o), "bad model and codex-less effort are dropped");
     }

@@ -170,7 +170,7 @@ impl Storage {
             }).await.ok();
             let stopped = me.prog.stop.load(Ordering::Relaxed);
             let tree = tree.filter(|_| !stopped).map(Arc::new);
-            let items = match &tree { Some(t) => me.list(c, t).await, None => vec![] };
+            let items = match &tree { Some(t) => me.list(c, t, now_ms()).await, None => vec![] };
             let snaps = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(10)).await.stdout.lines().filter(|l| l.contains("com.apple")).count();
             {
                 let mut st = me.st.lock().unwrap();
@@ -199,7 +199,9 @@ impl Storage {
             let f = c.data.join(MAP);
             let Some((t, [at, took, snaps])) = tokio::task::spawn_blocking(move || Tree::load(&f)).await.ok().flatten() else { return };
             let t = Arc::new(t);
-            let items = me.list(c, &t).await;
+            // judged as of the scan, not today: what you worked on since shows its age then, and a
+            // project that only crossed the stale line while DevDock was closed isn't picked for you
+            let items = me.list(c, &t, at).await;
             let mut st = me.st.lock().unwrap();
             if st.running || st.at != 0 { return; } // a scan of your own got there first
             (st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t), items, at, took, snaps as usize);
@@ -212,7 +214,9 @@ impl Storage {
         self.dirty.store(false, Ordering::Relaxed);
         let (t, meta) = { let st = self.st.lock().unwrap(); (st.tree.clone(), [st.at, st.took, st.snapshots as i64]) };
         let (Some(t), f) = (t, c.data.join(MAP)) else { return };
-        let _ = tokio::task::spawn_blocking(move || t.save(&f, meta)).await;
+        // one writer at a time: a scan ending and a clean's delayed save share the temp file
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _ = tokio::task::spawn_blocking(move || { let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner()); t.save(&f, meta) }).await;
     }
 
     /// Take what's gone off the map and the list without a rescan
@@ -288,10 +292,10 @@ impl Storage {
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say
-    async fn list(&self, c: &Ctx, t: &Tree) -> Vec<Item> {
+    async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
         let running = running(c).await;
-        let mut items = findings(t, &h, now_ms(), &running, |b| find_bin(b).is_some());
+        let mut items = findings(t, &h, now, &running, |b| find_bin(b).is_some());
         items.extend(derived_data(t, &h).await);
         items.extend(simulators(t, &h).await);
         items.extend(docker().await);
@@ -620,7 +624,7 @@ fn trash(p: &Path) -> Result<String, String> {
 fn freed_log(c: &Ctx, since: i64) -> Value {
     let text = std::fs::read_to_string(c.data.join(LOG)).unwrap_or_default();
     let log: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcarchives" && v["t"].is_i64())
+        .filter(|v| v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
         .map(|v| json!([v["t"], v["size"].as_u64().unwrap_or(0).max(v["freed"].as_u64().unwrap_or(0))])).collect();
     json!({ "since": since, "log": log })
 }

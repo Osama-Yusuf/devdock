@@ -112,9 +112,12 @@ impl Tree {
             let big = (0..r.u32()?).map(|_| Some((r.str()?.into(), r.u64()?))).collect::<Option<Vec<_>>>()?;
             nodes.push(Node { name, parent: v[0] as u32, size: v[1], files: v[2], markers: v[3] as u16, mtime: v[4] as i64, newest: v[5] as i64, closed: v[6] & 1 != 0, folded: v[6] & 2 != 0, kids, big });
         }
-        // every link must land inside the tree, or a damaged file could send find() off the end
+        // a walk adds every folder after its parent, so parents point back and kids forward:
+        // a damaged file can't send find() off the end or path() round a loop
         let n = nodes.len() as u32;
-        if n == 0 || nodes.iter().any(|x| x.parent >= n || x.kids.iter().any(|k| *k >= n || *k == 0)) { return None; }
+        if n == 0 || nodes[0].parent != 0 { return None; }
+        let bad = nodes.iter().enumerate().any(|(i, x)| (i > 0 && x.parent as usize >= i) || x.kids.iter().any(|k| *k >= n || *k == 0 || nodes[*k as usize].parent as usize != i));
+        if bad { return None; }
         Some((Tree { nodes, show }, meta))
     }
 }
@@ -365,6 +368,11 @@ mod tests {
         let bytes = fs::read(&f).unwrap();
         fs::write(&f, &bytes[..bytes.len() - 3]).unwrap();
         assert!(Tree::load(&f).is_none(), "cut short");
+        let mut looped = Tree { nodes: back.nodes.clone(), show: back.show.clone() };
+        let last = looped.nodes.len() - 1;
+        looped.nodes[1].parent = last as u32;
+        looped.save(&f, [0; 3]).unwrap();
+        assert!(Tree::load(&f).is_none(), "a parent loop");
         fs::write(&f, b"junk").unwrap();
         assert!(Tree::load(&f).is_none(), "not a map");
         fs::remove_dir_all(&t).unwrap();

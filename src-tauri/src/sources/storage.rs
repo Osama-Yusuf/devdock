@@ -172,6 +172,16 @@ impl Storage {
                 Ok(json!({}))
             }
             "dupesTrash" => self.trash_dupes(c, p).await,
+            // every copy side by side in Quick Look (arrows or the grid button flip between them)
+            "dupesLook" => {
+                let paths: Vec<String> = self.dupes.lock().unwrap().2.iter().find(|g| g.id == p.str_of("id")).map(|g| g.files.iter().map(|f| f.0.clone()).filter(|f| Path::new(f).exists()).collect()).ok_or_else(|| ApiErr::gone("Find duplicates again"))?;
+                static LOOK: Mutex<Option<std::process::Child>> = Mutex::new(None);
+                let mut l = LOOK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(mut old) = l.take() { let _ = old.kill(); let _ = old.wait(); }
+                *l = std::process::Command::new("/usr/bin/qlmanage").arg("-p").args(&paths)
+                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+                Ok(json!({}))
+            }
             "fda" => {
                 run("/usr/bin/open", &["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], Duration::from_secs(10)).await;
                 Ok(json!({}))
@@ -205,6 +215,11 @@ impl Storage {
         let out: Vec<Value> = out.into_iter().map(|mut a| { a["pid"] = open.iter().find(|x| x.str_of("bundleId") == a.str_of("bid")).map(|x| x["pid"].clone()).unwrap_or(Value::Null); a }).collect();
         *self.apps.lock().unwrap() = (list, sizes);
         Ok(json!({ "apps": out, "sandbox": full_disk_access() }))
+    }
+
+    /// A group's first copy still there, for its thumbnail
+    pub fn dupe_file(&self, id: &str) -> Option<String> {
+        self.dupes.lock().unwrap().2.iter().find(|g| g.id == id)?.files.iter().map(|f| f.0.clone()).find(|f| Path::new(f).is_file())
     }
 
     pub fn app_icon(&self, id: &str) -> Option<String> {
@@ -321,14 +336,16 @@ impl Storage {
             static ONE: Mutex<()> = Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let c = crate::state::ctx();
+            // the copy that stays still hashes as found; the one going matches it byte for byte
             let same = |f: &str, g: &dupes::Group| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file() && m.len() == g.size)
                 && dupes::hash(Path::new(f), u64::MAX).is_some_and(|h| h[..8].iter().map(|b| format!("{b:02x}")).collect::<String>() == g.id);
+            let twin = |f: &str, k: &str, g: &dupes::Group| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file() && m.len() == g.size) && dupes::same_bytes(Path::new(f), Path::new(k));
             let (mut moved, mut failed) = (vec![], vec![]);
             for path in &picks {
                 let Some(g) = groups.iter().find(|g| g.files.iter().any(|f| &f.0 == path)) else { failed.push(json!({ "path": path, "error": "Not in the last search" })); continue };
                 let keep = g.files.iter().find(|f| !picks.contains(&f.0) && same(&f.0, g));
                 let r = if keep.is_none() { Err("Its other copies are gone or changed: this is the last one".to_string()) }
-                    else if !same(path, g) { Err("It changed since the search".to_string()) }
+                    else if !twin(path, &keep.unwrap().0, g) { Err("Not the same bytes as the copy that stays: it changed since the search".to_string()) }
                     else { safe(path, &c.data).and_then(|p| trash(&p)) };
                 match r {
                     Ok(to) => { log(c, json!({ "do": "trash", "path": path, "size": g.size, "to": to, "of": "duplicate", "kept": keep.map(|k| &k.0) })); moved.push(json!({ "path": path, "size": g.size })); }

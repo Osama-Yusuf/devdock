@@ -2645,3 +2645,12 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .dp-eye:hover { background: var(--bg-hover); color: var(--text); }
 .un-k-data .st-plan-h b { color: #fbbf24; }
 .un-warn { margin: 2px 0 8px; padding: 8px 12px; border-radius: 10px; font-size: .76rem; color: #fcd34d; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.22); }
+.dp-th { position: relative; display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 8px; background: var(--bg-hover); color: var(--text-dim); overflow: hidden; }
+.dp-th img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.dp-gt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dp-gt > span { display: inline-flex; align-items: center; gap: 6px; }
+.dp-ok { display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-weight: 600; color: #4ade80; cursor: help; }
+.dp-ok svg { width: 12px; height: 12px; }
+.dp-look { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; font-size: .74rem; }
+.dp-gh .dp-look:first-of-type { margin-left: auto; }
+.dp-gh em { margin-left: 8px; }

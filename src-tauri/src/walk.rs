@@ -72,6 +72,64 @@ impl Tree {
     }
 }
 
+/// A saved scan, so a restart doesn't mean a rescan. Plain little-endian fields, no new dependency.
+const MAGIC: &[u8; 6] = b"DDMAP1";
+impl Tree {
+    pub fn save(&self, path: &std::path::Path, meta: [i64; 3]) -> std::io::Result<()> {
+        use std::io::Write;
+        let tmp = path.with_extension("tmp");
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let s = |w: &mut std::io::BufWriter<std::fs::File>, t: &str| -> std::io::Result<()> { w.write_all(&(t.len() as u32).to_le_bytes())?; w.write_all(t.as_bytes()) };
+        w.write_all(MAGIC)?;
+        for m in meta { w.write_all(&m.to_le_bytes())?; }
+        s(&mut w, &self.show)?;
+        w.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
+        for n in &self.nodes {
+            s(&mut w, &n.name)?;
+            for v in [n.parent as u64, n.size, n.files, n.markers as u64, n.mtime as u64, n.newest as u64, n.closed as u64 | (n.folded as u64) << 1] { w.write_all(&v.to_le_bytes())?; }
+            w.write_all(&(n.kids.len() as u32).to_le_bytes())?;
+            for k in &n.kids { w.write_all(&k.to_le_bytes())?; }
+            w.write_all(&(n.big.len() as u32).to_le_bytes())?;
+            for (name, size) in &n.big { s(&mut w, name)?; w.write_all(&size.to_le_bytes())?; }
+        }
+        w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// None for a missing, older or damaged file: the page just offers a scan
+    pub fn load(path: &std::path::Path) -> Option<(Tree, [i64; 3])> {
+        let b = std::fs::read(path).ok()?;
+        let mut r = Rd { b: &b, at: 0 };
+        if r.take(6)? != MAGIC { return None; }
+        let meta = [r.u64()? as i64, r.u64()? as i64, r.u64()? as i64];
+        let show = r.str()?;
+        let len = r.u32()? as usize;
+        let mut nodes = Vec::with_capacity(len.min(b.len() / 60));
+        for _ in 0..len {
+            let name = r.str()?.into();
+            let v: Vec<u64> = (0..7).map(|_| r.u64()).collect::<Option<_>>()?;
+            let kids = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
+            let big = (0..r.u32()?).map(|_| Some((r.str()?.into(), r.u64()?))).collect::<Option<Vec<_>>>()?;
+            nodes.push(Node { name, parent: v[0] as u32, size: v[1], files: v[2], markers: v[3] as u16, mtime: v[4] as i64, newest: v[5] as i64, closed: v[6] & 1 != 0, folded: v[6] & 2 != 0, kids, big });
+        }
+        // a walk adds every folder after its parent, so parents point back and kids forward:
+        // a damaged file can't send find() off the end or path() round a loop
+        let n = nodes.len() as u32;
+        if n == 0 || nodes[0].parent != 0 { return None; }
+        let bad = nodes.iter().enumerate().any(|(i, x)| (i > 0 && x.parent as usize >= i) || x.kids.iter().any(|k| *k >= n || *k == 0 || nodes[*k as usize].parent as usize != i));
+        if bad { return None; }
+        Some((Tree { nodes, show }, meta))
+    }
+}
+
+struct Rd<'a> { b: &'a [u8], at: usize }
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> { let s = self.b.get(self.at..self.at.checked_add(n)?)?; self.at += n; Some(s) }
+    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?)) }
+    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
+    fn str(&mut self) -> Option<String> { let n = self.u32()? as usize; String::from_utf8(self.take(n)?.to_vec()).ok() }
+}
+
 struct Shared {
     nodes: Mutex<Vec<Node>>,
     queue: Mutex<(Vec<(u32, String, bool)>, usize)>, // folders to read (into node, path, folded), workers busy
@@ -295,6 +353,28 @@ mod tests {
         assert_eq!(tree.size(&format!("{root}/app/node_modules")), Some(n(nm).size));
         assert!(tree.size(&format!("{root}/app/package.json")).is_none(), "small files aren't kept");
         assert_eq!(p.files.load(Ordering::Relaxed), 2);
+
+        // a saved scan comes back the same, and a damaged one doesn't come back at all
+        let f = t.join("map.bin");
+        tree.save(&f, [7, 8, 9]).unwrap();
+        let (back, meta) = Tree::load(&f).unwrap();
+        assert_eq!(meta, [7, 8, 9]);
+        assert_eq!((back.show.as_str(), back.nodes.len()), (tree.show.as_str(), tree.nodes.len()));
+        for (a, b) in tree.nodes.iter().zip(&back.nodes) {
+            assert_eq!((&a.name, a.parent, a.size, a.files, &a.kids, &a.big, a.markers, a.mtime, a.newest, a.closed, a.folded),
+                       (&b.name, b.parent, b.size, b.files, &b.kids, &b.big, b.markers, b.mtime, b.newest, b.closed, b.folded));
+        }
+        assert_eq!(back.find(&format!("{root}/app/node_modules")), Some(nm));
+        let bytes = fs::read(&f).unwrap();
+        fs::write(&f, &bytes[..bytes.len() - 3]).unwrap();
+        assert!(Tree::load(&f).is_none(), "cut short");
+        let mut looped = Tree { nodes: back.nodes.clone(), show: back.show.clone() };
+        let last = looped.nodes.len() - 1;
+        looped.nodes[1].parent = last as u32;
+        looped.save(&f, [0; 3]).unwrap();
+        assert!(Tree::load(&f).is_none(), "a parent loop");
+        fs::write(&f, b"junk").unwrap();
+        assert!(Tree::load(&f).is_none(), "not a map");
         fs::remove_dir_all(&t).unwrap();
     }
 }

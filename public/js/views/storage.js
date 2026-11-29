@@ -67,6 +67,44 @@
     // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
     picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
     renderClean();
+    loadFreed();
+  }
+
+  // ── Freed: what cleaning gave back, by period, with a medal and a streak ──
+  let freed = null;
+  const PERIODS = [['session', 'this session'], ['day', 'today'], ['week', 'this week'], ['month', 'this month'], ['year', 'this year'], ['all', 'all time']];
+  const TIERS = [[250e9, 'Diamond', '#7dd3fc'], [50e9, 'Gold', '#fbbf24'], [10e9, 'Silver', '#cbd5e1'], [1e9, 'Bronze', '#e0904a'], [0, '', 'var(--text-dim)']];
+  async function loadFreed() { const f = await sourceAction('storage', 'freed'); if (f) { freed = f; paintFreed(); } }
+  function freedFrom(p, now = new Date()) {
+    const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
+    return { session: freed.since, day: +new Date(y, m, d), week: +new Date(y, m, d - (now.getDay() + 6) % 7), month: +new Date(y, m, 1), year: +new Date(y, 0, 1), all: 0 }[p];
+  }
+  // days in a row with a clean, counting back from today (or yesterday, so it doesn't break before you've cleaned today)
+  function streak() {
+    const days = new Set(freed.log.map(([t]) => new Date(t).toDateString()));
+    const d = new Date();
+    if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1);
+    let n = 0;
+    while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1); }
+    return n;
+  }
+  function paintFreed() {
+    const el = view.querySelector('#stFreed');
+    if (!el || !freed) return;
+    el.hidden = !freed.log.length;
+    if (el.hidden) return;
+    if (!PERIODS.some(p => p[0] === ui.freed)) ui.freed = 'all';
+    const from = freedFrom(ui.freed), sum = freed.log.reduce((a, [t, b]) => t >= from ? a + b : a, 0);
+    const [, tier, color] = TIERS.find(t => sum >= t[0]), days = streak();
+    if (!el.firstChild) el.innerHTML = `<span class="st-medal"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M8 2.5 10.5 9M16 2.5 13.5 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".6"/><circle cx="12" cy="15" r="6.5" fill="currentColor"/><path d="m12 11.6 1 2.1 2.3.3-1.7 1.6.4 2.3-2-1.1-2 1.1.4-2.3-1.7-1.6 2.3-.3z" fill="rgb(0 0 0 / .28)"/></svg></span>
+      <span class="st-freed-t"><span class="st-freed-k"></span><b id="stFreedN"></b></span><span class="st-streak" hidden></span>`;
+    el.style.setProperty('--medal', color);
+    el.title = `${tier ? `${tier}: ` : ''}what DevDock's cleans freed ${PERIODS.find(p => p[0] === ui.freed)[1]}. Click for another period.`;
+    el.querySelector('.st-freed-k').textContent = `Freed ${PERIODS.find(p => p[0] === ui.freed)[1]}`;
+    countTo(el.querySelector('#stFreedN'), sum, big);
+    const s = el.querySelector('.st-streak');
+    s.hidden = days < 2;
+    s.textContent = `${days}-day streak`;
   }
 
   // the root gets what a scan can't see as slices of its own, so the rings add up to the disk
@@ -337,9 +375,12 @@
           <div class="st-scanline" id="stScan"></div>
           <div class="st-notes" id="stNotes"></div>
         </div>
-        <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
-          <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review <i>→</i></span>
-        </button>
+        <div class="st-side">
+          <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
+            <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review <i>→</i></span>
+          </button>
+          <button class="st-freed" id="stFreed" data-act="freed" hidden></button>
+        </div>
       </div>
       <div class="st-bar">
         <div class="tp-periods" role="tablist" id="stPanes">
@@ -385,6 +426,7 @@
       if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
     });
     view.dataset.built = '1';
+    loadFreed();
   }
 
   function onClick(e) {
@@ -392,6 +434,7 @@
     if (!b) return;
     const { act, v, path } = b.dataset;
     if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else recheck(); }
+    else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
     else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
@@ -629,7 +672,7 @@
       delete ov.dataset.running;
       ov.querySelector('#stRvDone').onclick = close;
       const c = await sourceAction('storage', 'clean');
-      items = c?.items || items; renderClean();
+      items = c?.items || items; renderClean(); loadFreed();
       const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t);
     };
   }

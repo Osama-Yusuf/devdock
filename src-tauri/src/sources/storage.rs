@@ -7,7 +7,7 @@ use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,8 @@ const DAY: i64 = 86_400_000;
 const STALE: i64 = 30 * DAY;
 const MIN_ITEM: u64 = 20 << 20;
 const LOG: &str = "storage-log.jsonl";
+/// the last scan, so a restart opens on it instead of an empty map
+const MAP: &str = "storage-map.bin";
 
 /// Folders macOS asks the user about (or hides) unless DevDock has Full Disk Access:
 /// skipped so a scan never pops a permission prompt
@@ -27,6 +29,10 @@ const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile D
 pub struct Storage {
     prog: Arc<Progress>,
     st: Mutex<St>,
+    /// the map changed since it was saved (a clean took something off it)
+    dirty: AtomicBool,
+    /// when DevDock started: "this session" in the freed stats
+    since: std::sync::OnceLock<i64>,
 }
 
 #[derive(Default)]
@@ -39,6 +45,7 @@ struct St {
     items: Vec<Item>,
     snapshots: usize,
     disk: Option<(i64, Value)>,
+    restored: bool,
 }
 
 /// One thing the Clean list offers
@@ -76,6 +83,8 @@ async fn running(c: &Ctx) -> Vec<(String, String)> {
 
 impl Storage {
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
+        self.since.get_or_init(now_ms);
+        self.restore();
         let disk = self.disk().await;
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
@@ -103,6 +112,7 @@ impl Storage {
                 let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
                 Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))
             }
+            "freed" => Ok(freed_log(c, *self.since.get_or_init(now_ms))),
             "clean" => {
                 // apps open and quit after the scan, so "Quit X first" is checked again on every ask
                 let running = running(c).await;
@@ -160,7 +170,7 @@ impl Storage {
             }).await.ok();
             let stopped = me.prog.stop.load(Ordering::Relaxed);
             let tree = tree.filter(|_| !stopped).map(Arc::new);
-            let items = match &tree { Some(t) => me.list(c, t).await, None => vec![] };
+            let items = match &tree { Some(t) => me.list(c, t, now_ms()).await, None => vec![] };
             let snaps = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(10)).await.stdout.lines().filter(|l| l.contains("com.apple")).count();
             {
                 let mut st = me.st.lock().unwrap();
@@ -169,6 +179,7 @@ impl Storage {
                 st.disk = None;
             }
             c.sources.poke("storage");
+            me.save(c).await;
         });
         Ok(json!({}))
     }
@@ -179,8 +190,41 @@ impl Storage {
             .or_else(|| st.items.iter().find(|i| i.path.as_deref() == Some(path)).map(|i| i.size)).unwrap_or(0)
     }
 
+    /// The saved scan, once, the first time the page asks
+    fn restore(&self) {
+        let c = crate::state::ctx();
+        if c.demo || std::mem::replace(&mut self.st.lock().unwrap().restored, true) { return; }
+        tokio::spawn(async move {
+            let me = &c.sources.storage;
+            let f = c.data.join(MAP);
+            let Some((t, [at, took, snaps])) = tokio::task::spawn_blocking(move || Tree::load(&f)).await.ok().flatten() else { return };
+            let t = Arc::new(t);
+            // judged as of the scan, not today: what you worked on since shows its age then, and a
+            // project that only crossed the stale line while DevDock was closed isn't picked for you
+            let items = me.list(c, &t, at).await;
+            let mut st = me.st.lock().unwrap();
+            if st.running || st.at != 0 { return; } // a scan of your own got there first
+            (st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t), items, at, took, snaps as usize);
+            drop(st);
+            c.sources.poke("storage");
+        });
+    }
+
+    async fn save(&self, c: &Ctx) {
+        self.dirty.store(false, Ordering::Relaxed);
+        let (t, meta) = { let st = self.st.lock().unwrap(); (st.tree.clone(), [st.at, st.took, st.snapshots as i64]) };
+        let (Some(t), f) = (t, c.data.join(MAP)) else { return };
+        // one writer at a time: a scan ending and a clean's delayed save share the temp file
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _ = tokio::task::spawn_blocking(move || { let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner()); t.save(&f, meta) }).await;
+    }
+
     /// Take what's gone off the map and the list without a rescan
     fn forget(&self, path: &str, size: u64) {
+        // saved a moment later, once for a whole run of cleans
+        if !self.dirty.swap(true, Ordering::Relaxed) {
+            tokio::spawn(async { tokio::time::sleep(Duration::from_secs(3)).await; let c = crate::state::ctx(); c.sources.storage.save(c).await; });
+        }
         let mut st = self.st.lock().unwrap();
         st.items.retain(|i| i.path.as_deref().is_none_or(|p| p != path && !p.starts_with(&format!("{path}/"))));
         st.disk = None;
@@ -234,7 +278,8 @@ impl Storage {
             }
         }
         let freed = free_bytes().saturating_sub(before);
-        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed }));
+        let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
+        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
         Ok(json!({ "freed": freed, "size": item.size }))
     }
@@ -247,10 +292,10 @@ impl Storage {
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say
-    async fn list(&self, c: &Ctx, t: &Tree) -> Vec<Item> {
+    async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
         let running = running(c).await;
-        let mut items = findings(t, &h, now_ms(), &running, |b| find_bin(b).is_some());
+        let mut items = findings(t, &h, now, &running, |b| find_bin(b).is_some());
         items.extend(derived_data(t, &h).await);
         items.extend(simulators(t, &h).await);
         items.extend(docker().await);
@@ -572,6 +617,16 @@ fn trash(p: &Path) -> Result<String, String> {
     NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, Some(&mut out))
         .map_err(|e| format!("Couldn't move it to the Trash: {}", e.localizedDescription()))?;
     Ok(out.and_then(|u| u.path()).map(|s| s.to_string()).unwrap_or_default())
+}
+
+/// Every clean that freed space, as [when, bytes], and when this session began. Trash doesn't count:
+/// the space comes back only when the Trash is emptied.
+fn freed_log(c: &Ctx, since: i64) -> Value {
+    let text = std::fs::read_to_string(c.data.join(LOG)).unwrap_or_default();
+    let log: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
+        .map(|v| json!([v["t"], v["size"].as_u64().unwrap_or(0).max(v["freed"].as_u64().unwrap_or(0))])).collect();
+    json!({ "since": since, "log": log })
 }
 
 fn log(c: &Ctx, mut v: Value) {

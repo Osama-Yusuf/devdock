@@ -96,7 +96,8 @@ fn claude_catalog(v: &Value) -> Vec<Value> {
             let id = m["id"].as_str().filter(|i| crate::runner::adapters::model_ok(i))?;
             let older = m["section"] != "main";
             Some(json!({ "id": id, "label": m["name"].as_str().unwrap_or(id), "desc": m["description"], "group": if older { "Older" } else { "Latest" },
-                "efforts": m["runtime"]["effort_levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()) }))
+                // none listed means it takes no effort setting (Haiku 4.5), not all of them
+                "efforts": m["runtime"]["effort_levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default() }))
         })
         .collect::<Vec<_>>();
     out.sort_by_key(|m| m["group"] == "Older"); // stable: the catalog's own order within each
@@ -364,6 +365,9 @@ mod tests {
         assert_eq!(m[0]["label"], "Opus 5.5");
         assert_eq!(m[1]["group"], "Older");
         assert_eq!(m[1]["efforts"], json!(["low", "xhigh"]));
+        assert_eq!(m[0]["efforts"], json!(["low", "max"]));
+        let bare = claude_catalog(&json!({ "catalog": { "config": { "models": [{ "id": "claude-haiku-4-5", "section": "overflow" }] } } }));
+        assert_eq!(bare[0]["efforts"], json!([]), "no effort levels: Default only");
         assert!(claude_catalog(&json!({})).is_empty());
     }
 

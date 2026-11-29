@@ -1138,7 +1138,7 @@
       const m = o.models.find(x => x.id === $('agentModel').value);
       const saved = currentSettings.agentEffort?.[id] || '';
       // until the lists arrive (or if they never do), keep what's saved so another setting's save can't blank it
-      const list = !agentModelData ? (saved ? [saved] : []) : m?.efforts?.length ? m.efforts : o.efforts;
+      const list = !agentModelData ? (saved ? [saved] : []) : Array.isArray(m?.efforts) ? m.efforts : o.efforts; // [] = takes none
       $('agentEffort').innerHTML = '<option value="">Default</option>' + list.map(e => `<option value="${esc(e)}">${esc(EFFORT[e] || e)}</option>`).join('');
       $('agentEffort').value = list.includes(saved) ? saved : '';
     }

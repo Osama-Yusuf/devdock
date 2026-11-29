@@ -262,7 +262,7 @@ pub fn main(dir: &str) {
                 PHASE.store(RESUMED, Ordering::SeqCst);
                 run.emit(&json!({ "t": "resumed" }));
                 let mut c = Command::new(spec["bin"].as_str().unwrap_or(""));
-                c.args(agent.resume(&sid)).env_remove("ELECTRON_RUN_AS_NODE");
+                c.args(agent.resume(&sid, spec["model"].as_str(), spec["effort"].as_str())).env_remove("ELECTRON_RUN_AS_NODE");
                 if let Some(cwd) = spec["cwd"].as_str() { c.current_dir(cwd); }
                 let _ = c.status();
                 std::process::exit(0);

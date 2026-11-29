@@ -112,7 +112,9 @@
       if (open) { bar.innerHTML = `<span>${esc(a.name)} is open. Quit it first.</span><button class="hbtn" id="unQuit">Quit ${esc(a.name)}</button>`;
         $('#unQuit').onclick = async () => {
           $('#unQuit').disabled = true; $('#unQuit').textContent = 'Quitting…';
-          await sourceAction('apps', 'quit', { pid: a.pid });
+          // the pid fresh from the bundle id, so a reused pid never closes some other app
+          a.pid = (await sourceAction('storage', 'appOpen', { id: a.id }))?.pid ?? null;
+          if (a.pid != null) await sourceAction('apps', 'quit', { pid: a.pid });
           // it may ask to save first: wait for it to go, up to 10s
           for (let i = 0; i < 20 && a.pid != null; i++) { await new Promise(r => setTimeout(r, 500)); a.pid = (await sourceAction('storage', 'appOpen', { id: a.id }))?.pid ?? null; }
           paintOpen(); paint();

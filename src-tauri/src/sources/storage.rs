@@ -171,13 +171,13 @@ impl Storage {
             let list: Vec<uninstall::App> = uninstall::bundles(&uninstall::app_dirs()).iter().filter_map(|p| uninstall::info(p))
                 .filter(|a| a.bid != "com.devdock.desktop").collect();
             let used = uninstall::last_used(&list.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
-            let lib = home().join("Library");
+            let lib = uninstall::library();
             let sandbox = full_disk_access();
             let out: Vec<Value> = list.iter().map(|a| {
                 let mt = std::fs::metadata(&a.path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
                 let size = match sizes.get(&a.path) { Some((m, s)) if *m == mt => *s, _ => { let s = uninstall::size(Path::new(&a.path)); sizes.insert(a.path.clone(), (mt, s)); s } };
                 let others: Vec<uninstall::App> = list.iter().filter(|o| o.path != a.path).cloned().collect();
-                let left: Vec<Value> = uninstall::leftovers(&lib, a, &others, sandbox).iter().map(|l| uninstall::left_json(l, uninstall::size(&l.path))).collect();
+                let left: Vec<Value> = lib.as_ref().map(|lib| uninstall::leftovers(lib, a, &others, sandbox)).unwrap_or_default().iter().map(|l| uninstall::left_json(l, uninstall::size(&l.path))).collect();
                 json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size,
                         "used": used.get(&a.path), "left": left })
             }).collect();
@@ -206,21 +206,27 @@ impl Storage {
         let app = app.ok_or_else(|| ApiErr::gone("That app isn't installed any more"))?;
         if open_pid(c, &app.bid).await.is_some() { return Err(ApiErr::bad(format!("Quit {} first", app.name))); }
         let others: Vec<uninstall::App> = others.into_iter().filter(|o| o.path != app.path).collect();
-        let now = uninstall::leftovers(&home().join("Library"), &app, &others, full_disk_access());
-        let size = uninstall::size(Path::new(&app.path));
-        let to = trash(Path::new(&app.path)).map_err(|e| ApiErr::bad(format!("{e}. Drag it to the Trash in Finder instead")))?;
-        log(c, json!({ "do": "uninstall", "path": app.path, "bid": app.bid, "size": size, "to": to }));
-        let (mut moved, mut failed) = (vec![], vec![]);
-        for l in now.iter().filter(|l| picks.iter().any(|x| Path::new(x) == l.path)) {
-            let path = l.path.to_string_lossy().into_owned();
-            let s = uninstall::size(&l.path);
-            match safe(&path, &c.data).and_then(|p| trash(&p)) {
-                Ok(to) => { log(c, json!({ "do": "trash", "path": path, "size": s, "to": to, "of": app.bid })); moved.push(json!({ "path": path, "size": s })); }
-                Err(e) => failed.push(json!({ "path": path, "error": e })),
+        let path = app.path.clone();
+        // walking and moving take seconds for a big app: off the async workers
+        let out = tokio::task::spawn_blocking(move || -> ApiResult<Value> {
+            let c = crate::state::ctx();
+            let now = uninstall::library().map(|lib| uninstall::leftovers(&lib, &app, &others, full_disk_access())).unwrap_or_default();
+            let size = uninstall::size(Path::new(&app.path));
+            let to = trash(Path::new(&app.path)).map_err(|e| ApiErr::bad(format!("{e}. Drag it to the Trash in Finder instead")))?;
+            log(c, json!({ "do": "uninstall", "path": app.path, "bid": app.bid, "size": size, "to": to }));
+            let (mut moved, mut failed) = (vec![], vec![]);
+            for l in now.iter().filter(|l| picks.iter().any(|x| Path::new(x) == l.path)) {
+                let path = l.path.to_string_lossy().into_owned();
+                let s = uninstall::size(&l.path);
+                match safe(&path, &c.data).and_then(|p| trash(&p)) {
+                    Ok(to) => { log(c, json!({ "do": "trash", "path": path, "size": s, "to": to, "of": app.bid })); moved.push(json!({ "path": path, "size": s })); }
+                    Err(e) => failed.push(json!({ "path": path, "error": e })),
+                }
             }
-        }
-        self.apps.lock().unwrap().0.retain(|a| a.path != app.path);
-        Ok(json!({ "size": size, "moved": moved, "failed": failed }))
+            Ok(json!({ "size": size, "moved": moved, "failed": failed }))
+        }).await.map_err(|e| ApiErr::new(500, e.to_string()))??;
+        self.apps.lock().unwrap().0.retain(|a| a.path != path);
+        Ok(out)
     }
 
     fn start(&self) -> ApiResult<Value> {

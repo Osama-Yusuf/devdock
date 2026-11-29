@@ -23,6 +23,13 @@ pub fn app_dirs() -> Vec<PathBuf> {
     }
 }
 
+/// ~/Library, where leftovers are looked for. Under DEVDOCK_STORAGE_ROOT only a home inside that
+/// root counts, so a test can never reach the real Library.
+pub fn library() -> Option<PathBuf> {
+    let h = home();
+    match std::env::var("DEVDOCK_STORAGE_ROOT") { Ok(r) => h.starts_with(&r).then(|| h.join("Library")), Err(_) => Some(h.join("Library")) }
+}
+
 /// .app bundles in these folders and one folder down (vendors group theirs, like Adobe's). Links are skipped.
 pub fn bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let is_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
@@ -92,6 +99,8 @@ const BY_NAME: [&str; 3] = ["Application Support", "Caches", "Logs"];
 /// theirs, or named like one of them too, isn't offered.
 pub fn leftovers(lib: &Path, app: &App, others: &[App], sandbox: bool) -> Vec<Left> {
     let b = app.bid.to_lowercase();
+    // another copy with the same bundle id reads and writes the same data: none of it is this copy's to take
+    if others.iter().any(|o| o.bid.eq_ignore_ascii_case(&app.bid)) { return vec![]; }
     let mut out = vec![];
     for dir in DIRS {
         if !sandbox && dir.contains("Containers") { continue; }
@@ -102,11 +111,13 @@ pub fn leftovers(lib: &Path, app: &App, others: &[App], sandbox: bool) -> Vec<Le
             // a more specific bundle id that's installed owns it (com.foo.app.helper is its own app)
             let theirs = |o: &App| { let ob = o.bid.to_lowercase(); ob != b && ob.starts_with(&b) && by_bid(dir, &n, &ob) };
             if by_bid(dir, &n, &b) && !others.iter().any(theirs) {
-                out.push(Left { path: e.path(), why: format!("Named after its bundle id, {}", app.bid), sure: true });
+                // a group container is shared by design: other apps from the same developer may use it too
+                out.push(if dir == "Group Containers" { Left { path: e.path(), why: "A group container: other apps from the same developer may share it".into(), sure: false } }
+                    else { Left { path: e.path(), why: format!("Named after its bundle id, {}", app.bid), sure: true } });
             } else if BY_NAME.contains(&dir) {
-                let hit = app.names.iter().find(|x| x.len() >= 4 && x.eq_ignore_ascii_case(&name) && !GENERIC.contains(&&*x.to_lowercase()));
+                let Some(x) = app.names.iter().find(|x| x.len() >= 4 && x.eq_ignore_ascii_case(&name) && !GENERIC.contains(&&*x.to_lowercase())) else { continue };
                 let shared = others.iter().any(|o| !o.bid.to_lowercase().starts_with(&b) && (o.names.iter().any(|x| x.eq_ignore_ascii_case(&name)) || o.bid.to_lowercase().split('.').any(|p| p == n)));
-                if let (Some(x), false) = (hit, shared) { out.push(Left { path: e.path(), why: format!("Named like the app, {x}"), sure: false }); }
+                if !shared { out.push(Left { path: e.path(), why: format!("Named like the app, {x}"), sure: false }); }
             }
         }
     }
@@ -166,6 +177,11 @@ mod tests {
         assert!(!names(&leftovers(&lib, &notes, &[other], false)).iter().any(|n| n.ends_with(" ?")));
         // too generic a name
         assert!(leftovers(&lib, &app("com.google.Chrome", &["Google"]), &[], false).is_empty());
+        // a second copy of the same app keeps using all of it
+        assert!(leftovers(&lib, &notes, &[app("com.acme.notes", &["Notes 2"])], true).is_empty());
+        // a group container is offered, never picked for you
+        std::fs::create_dir_all(lib.join("Group Containers/TEAM.com.acme.Notes")).unwrap();
+        assert!(leftovers(&lib, &notes, &[], true).iter().any(|l| l.path.ends_with("TEAM.com.acme.Notes") && !l.sure));
         std::fs::remove_dir_all(&lib).ok();
     }
 

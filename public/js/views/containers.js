@@ -141,6 +141,7 @@
           // Kubernetes owns its containers: hand over the kubectl command instead
           c.k8s ? k8sCtx && `<button onclick="copyText(this.dataset.cmd, 'kubectl command')" data-cmd="${esc(`kubectl --context ${k8sCtx} -n ${c.k8s.namespace} logs ${c.k8s.pod} -c ${c.k8s.container}`)}">${ICON.copy}Copy kubectl logs command</button>`
             : stopped(c) ? item('start', c.id, ICON.play, 'Start') : item('stop', c.id, ICON.stop, 'Stop'),
+          c.k8s && DevDock.sourceData.containers?.k8sStop && `<button class="danger" onclick="DevDockViews.containers.stopK8s()">${ICON.stop}Stop Kubernetes</button>`,
           !stopped(c) && (!c.k8s || k8sCtx) && `<button onclick="DevDockViews.containers.shell(this.dataset.v)" data-v="${esc(c.id)}">${ICON.term}Open a shell</button>`,
           !c.k8s && stopped(c) && `<div class="actions-divider"></div>${item('removeContainer', c.id, ICON.trash, 'Remove', 'danger')}`,
         ])}</td></tr>`), 'No containers here.'),
@@ -416,12 +417,23 @@
       pods.length && ctx && { label: 'Copy restart', icon: ICON.copy, title: 'kubectl delete pod: its Deployment starts a fresh one',
         // one line per pod: a pod's sidecars and old restarts are the same pod, deleted once
         run: () => copyText([...new Set(pods.map(c => `${k(c)} delete pod ${c.k8s.pod}`))].join('\n'), 'kubectl commands') },
+      pods.length && DevDock.sourceData.containers?.k8sStop && { label: 'Stop Kubernetes', icon: ICON.stop, danger: true, title: 'Stops the whole cluster: Kubernetes restarts any single pod you kill', run: stopK8s },
       removable.length && { label: `Remove ${removable.length}`, icon: ICON.trash, danger: true,
         run: () => run('Remove', removable, of('volume').length ? 'Volume data cannot be recovered.' : 'This cannot be undone.') },
     ].filter(Boolean);
   }
 
+  // A pod you kill comes straight back, so the way to stop them is stopping the cluster
+  async function stopK8s() {
+    const n = new Set((DevDock.sourceData.containers?.containers || []).filter(c => c.k8s && !stopped(c)).map(c => `${c.k8s.namespace}/${c.k8s.pod}`)).size; // pods, not their containers
+    if (!await confirmDialog('Stop Kubernetes?', `Stops the cluster and its ${plural(n, 'pod')}. Start it again from OrbStack or with orbctl start k8s.`, 'Stop')) return false;
+    showToast('Stopping Kubernetes\u2026');
+    if (await sourceAction('containers', 'stopK8s')) { showToast('Kubernetes stopped'); }
+    return true;
+  }
+
   DevDockViews.containers = {
+    stopK8s,
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },
     setFilter(f) { state.filter[state.tab] = f; save(); render(); },

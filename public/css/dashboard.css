@@ -2047,7 +2047,7 @@
       transition: color .15s, background .15s, box-shadow .15s; }
     .tp-periods button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
     .tp-periods button:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
-    .tp-periods button[aria-checked=true] { color: var(--text); font-weight: 600;
+    .tp-periods button[aria-checked=true] { color: var(--text);
       background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 30%, var(--bg-card)), color-mix(in srgb, var(--accent) 16%, var(--bg-card)));
       box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 rgb(255 255 255 / .1), 0 2px 6px -2px rgb(0 0 0 / .45); }
     .tp-periods i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: tp-pulse 2s ease-in-out infinite; }

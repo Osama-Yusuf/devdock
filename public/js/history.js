@@ -191,9 +191,9 @@ function renderTable() {
 
   if (!filtered.length) {
     $('emptyState').style.display = 'block';
-    $('emptyState').textContent = filtering
-      ? 'No entries match your filters.'
-      : 'No port history yet. Ports are recorded while DevDock is running.';
+    $('emptyState').innerHTML = filtering
+      ? '<div class="ematch"><span>No entries match your filters.</span></div>'
+      : emptyHero({ tab: 'servers', title: 'No port history yet', text: 'Every port DevDock sees is kept here after it stops, so you can see what ran and start it again.' });
     $('tableContainer').style.display = 'none';
     return;
   }

@@ -257,7 +257,25 @@
             : `Remove ${plural(ctxTotal.count, ctx.label.toLowerCase().replace(/s$/, ''), ctx.label.toLowerCase())} · ${bytes(ctxTotal.size)}`}
         </button>`}
       </div>
-      ${tab === 'build' ? BODIES.build(d) : BODIES[tab](list, d.k8sContext)}`;
+      ${empty(tab, d, list, f, q, pattern) || (tab === 'build' ? BODIES.build(d) : BODIES[tab](list, d.k8sContext))}`;
+  }
+
+  // Nothing to list: a search or filter says so with the way back; a truly empty tab gets the full screen
+  const NOUN = { containers: 'containers', stacks: 'stacks', images: 'images', volumes: 'volumes' };
+  const HEROES = {
+    containers: { title: 'No containers yet', text: 'Run one and it shows up here with its CPU, memory, ports and a shell.', hints: [['Try one', 'docker run -d -p 8080:80 nginx'], ['Or a project', 'docker compose up -d']] },
+    stacks: { title: 'No Compose stacks', text: 'Containers started with docker compose show up here as one stack you can start, stop or tear down together.', hints: [['In a project with a compose file', 'docker compose up -d']] },
+    images: { title: 'No images yet', text: 'Images you pull or build land here, with what uses each one and how much space it takes.', hints: [['Pull one', 'docker pull alpine'], ['Or build', 'docker build -t my-app .']] },
+    volumes: { title: 'No volumes', text: 'Named volumes keep a container\'s data between runs. They show up here with what uses them.', hints: [['Make one', 'docker volume create my-data']] },
+    build: { title: 'Build cache is empty', text: 'docker build keeps layers here so the next build is faster. Nothing to clear.', tone: 'green' },
+  };
+  function empty(tab, d, list, f, q, pattern) {
+    const icon = svg(TABS[tab].icon, 26);
+    if (tab === 'build') return d.buildCache.size ? '' : emptyHero({ icon, ...HEROES.build });
+    if (!list || list.length) return '';
+    if (q) return emptyMatch(NOUN[tab]);
+    if (f !== 'all' || pattern) return emptyMatch(NOUN[tab], 'Show all', `DevDockViews.containers.setFilter('all')`);
+    return emptyHero({ icon, ...HEROES[tab] });
   }
 
   // What a single remove would accept: stopped plain containers, anything nothing uses

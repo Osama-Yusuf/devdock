@@ -56,6 +56,7 @@
 
   // ── data ──
   let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     const at = S().scan?.at;
     loadedAt = at;
@@ -83,12 +84,22 @@
   // ── colors: a hue per top-level slice, lighter outwards ──
   const HUES = [212, 152, 268, 32, 340, 188, 48, 290, 8, 120, 236, 172];
   const dark = () => !document.documentElement.matches('[data-theme="light"]') && (document.documentElement.matches('[data-theme="dark"]') || matchMedia('(prefers-color-scheme: dark)').matches);
-  function color(node, hue, depth) {
-    if (node.v === 'hidden') return dark() ? '#2a313c' : '#cbd2db';
-    if (node.v === 'system' || node.v === 'swap') return dark() ? '#3a4352' : '#aab4c2';
-    if (node.rest != null) return dark() ? '#252c37' : '#dde3ea';
-    const l = dark() ? 52 + depth * 7 : 58 + depth * 6, s = node.d ? 70 - depth * 6 : 30;
-    return `hsl(${hue} ${s}% ${Math.min(l, 82)}%)`;
+  // [hue, saturation, lightness]: kept apart so the map can shade each piece lighter and darker
+  function tone(node, hue, depth) {
+    const dk = dark();
+    if (node.v === 'hidden') return dk ? [216, 14, 22] : [214, 16, 82];
+    if (node.v === 'system' || node.v === 'swap') return dk ? [216, 16, 30] : [214, 16, 72];
+    if (node.rest != null) return dk ? [216, 12, 19] : [214, 14, 88];
+    if (!node.d) return dk ? [hue, 24, 33 - depth * 2] : [hue, 22, 76]; // files: their folder's hue, quietened
+    return dk ? [hue, 74 - depth * 9, 58 - depth * 5] : [hue, 70 - depth * 8, 56 + depth * 6];
+  }
+  const hsl = ([h, s, l], dl = 0, a = 1) => `hsl(${h} ${s}% ${Math.max(4, Math.min(94, l + dl))}% / ${a})`;
+  const color = (node, hue, depth) => hsl(tone(node, hue, depth));
+  // dark text on light fills: by relative luminance, since a yellow at 58% is far brighter than a blue
+  function ink([h, s, l]) {
+    s /= 100; l /= 100;
+    const f = n => { const k = (n + h / 30) % 12, c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; };
+    return .2126 * f(0) + .7152 * f(8) + .0722 * f(4) > .36 ? 'rgba(10,14,20,.86)' : 'rgba(255,255,255,.95)';
   }
 
   // ── layout: a flat list of shapes, each with what it stands for ──
@@ -101,7 +112,7 @@
         const span = (a1 - a0) * (k.s / (n.s || 1));
         const h = depth === 0 ? HUES[i % HUES.length] : hue;
         const kp = k.rest == null && !k.v ? `${path === '/' ? '' : path}/${k.n}` : null;
-        if (span > 0.004) out.push({ a0: a, a1: a + span, depth: depth + 1, node: k, path: kp, fill: color(k, h, depth) });
+        if (span > 0.004) out.push({ a0: a, a1: a + span, depth: depth + 1, node: k, path: kp, tone: tone(k, h, depth), fill: color(k, h, depth) });
         if (k.kids && depth < 3) walk(k, a, a + span, depth + 1, h, kp);
         a += span;
       });
@@ -133,8 +144,8 @@
       squarify(n.kids || [], x, y, w, h).forEach((r, i) => {
         const k = r.k, hh = depth === 0 ? HUES[i % HUES.length] : hue;
         const kp = k.rest == null && !k.v ? `${path === '/' ? '' : path}/${k.n}` : null;
-        out.push({ x: r.x, y: r.y, w: r.w, h: r.h, depth: depth + 1, node: k, path: kp, fill: color(k, hh, depth) });
-        const pad = 3, head = 17;
+        out.push({ x: r.x, y: r.y, w: r.w, h: r.h, depth: depth + 1, node: k, path: kp, tone: tone(k, hh, depth), fill: color(k, hh, depth) });
+        const pad = 3, head = 19;
         if (k.kids && depth < 2 && r.w > 60 && r.h > 44) walk(k, r.x + pad, r.y + head, r.w - pad * 2, r.h - head - pad, depth + 1, hh, kp);
       });
     };
@@ -145,6 +156,7 @@
   // ── drawing ──
   let canvas, ctx, shapes = [], hot = null, anim = null, W = 0, H = 0;
   const ease = t => 1 - Math.pow(1 - t, 3);
+  const inOut = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   function size() {
     const box = canvas.parentElement.getBoundingClientRect(), dpr = devicePixelRatio || 1;
     W = Math.max(200, box.width); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
@@ -157,64 +169,105 @@
     shapes = ui.mode === 'sun' ? sunLayout(tree) : treeLayout(tree, W, H);
     draw();
   }
-  const R = () => Math.min(W, H) / 2 - 6, R0 = () => R() * 0.3, ringW = () => (R() - R0()) / 4;
+  const R = () => Math.min(W, H) / 2 - 8, R0 = () => R() * 0.32;
+  // rings thin out toward the edge, so depth reads at a glance; works for the in-between depths of a zoom
+  const Q = 0.8, ringR = d => R0() + (R() - R0()) * (1 - Math.pow(Q, d)) / (1 - Math.pow(Q, 4));
+  const ringD = r => Math.log(1 - (r - R0()) / (R() - R0()) * (1 - Math.pow(Q, 4))) / Math.log(Q);
+  const css = v => getComputedStyle(view).getPropertyValue(v).trim();
+  const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
+  // what's lit: the piece under the pointer and everything inside it
+  const lit = s => !hot || hot === s || (hot.path && s.path && (s.path === hot.path || s.path.startsWith(hot.path + '/')));
   function draw(tf) {
     ctx.clearRect(0, 0, W, H);
-    const bg = getComputedStyle(view).getPropertyValue('--bg-card').trim() || '#141a23';
+    const bg = css('--bg-card') || '#141a23';
     if (ui.mode === 'sun') {
       const cx = W / 2, cy = H / 2;
       for (const s of shapes) {
         let { a0, a1, depth } = s;
         if (tf) { ({ a0, a1, depth } = tf(s)); a0 = Math.max(0, a0); a1 = Math.min(Math.PI * 2, a1); if (a1 <= a0) continue; }
-        const r0 = R0() + (depth - 1) * ringW(), r1 = r0 + ringW();
+        const r0 = ringR(depth - 1), r1 = ringR(depth);
         if (r1 <= 0 || r0 > R() + 2) continue;
         ctx.beginPath();
         ctx.arc(cx, cy, Math.max(0, r1), a0 - Math.PI / 2, a1 - Math.PI / 2);
         ctx.arc(cx, cy, Math.max(0, r0), a1 - Math.PI / 2, a0 - Math.PI / 2, true);
         ctx.closePath();
-        ctx.fillStyle = s.fill;
-        ctx.globalAlpha = hot && hot !== s && !tf ? 0.55 : 1;
+        // a soft cushion: lighter on the inside edge, deeper on the outside
+        const g = ctx.createRadialGradient(cx, cy, Math.max(0, r0), cx, cy, Math.max(1, r1));
+        g.addColorStop(0, hsl(s.tone, 7)); g.addColorStop(1, hsl(s.tone, -5));
+        ctx.fillStyle = g;
+        ctx.globalAlpha = tf || lit(s) ? 1 : 0.32;
+        if (hot === s && !tf) { ctx.shadowColor = hsl(s.tone, 0, .7); ctx.shadowBlur = 18; }
         ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = 1; ctx.strokeStyle = bg; ctx.stroke();
+        ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+        ctx.lineWidth = 1.5; ctx.strokeStyle = bg; ctx.stroke();
       }
-      // the middle: what you're looking at, or what's under the pointer
-      const n = hot?.node || tree;
-      ctx.fillStyle = getComputedStyle(view).getPropertyValue('--text').trim();
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = '600 22px -apple-system, system-ui, sans-serif';
-      ctx.fillText(fmt(n.s), cx, cy - 6);
-      ctx.font = '12px -apple-system, system-ui, sans-serif';
-      ctx.fillStyle = getComputedStyle(view).getPropertyValue('--text-dim').trim();
+      if (!tf) labels(cx, cy);
+      // the middle: a lens showing what you're looking at, or what's under the pointer
+      const n = hot?.node || tree, r = R0() - 6;
+      const lens = ctx.createRadialGradient(cx, cy - r * .4, 0, cx, cy, r);
+      lens.addColorStop(0, dark() ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.9)'); lens.addColorStop(1, dark() ? 'rgba(255,255,255,.015)' : 'rgba(255,255,255,.4)');
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = lens; ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = dark() ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.08)'; ctx.stroke();
+      const [num, unit] = fmt(n.s).split(' ');
+      ctx.textBaseline = 'alphabetic'; ctx.fillStyle = css('--text');
+      ctx.font = `650 ${Math.round(r * .36)}px ${FONT}`;
+      const nw = ctx.measureText(num).width; ctx.font = `600 ${Math.round(r * .17)}px ${FONT}`;
+      const uw = ctx.measureText(unit || '').width, x0 = cx - (nw + uw + 4) / 2;
+      ctx.textAlign = 'left'; ctx.font = `650 ${Math.round(r * .36)}px ${FONT}`; ctx.fillText(num, x0, cy + r * .08);
+      ctx.fillStyle = css('--text-dim'); ctx.font = `600 ${Math.round(r * .17)}px ${FONT}`; ctx.fillText(unit || '', x0 + nw + 4, cy + r * .08);
+      ctx.textAlign = 'center'; ctx.font = `500 ${Math.max(10, Math.round(r * .13))}px ${FONT}`;
       const label = n.rest != null ? `${n.rest} smaller items` : n.n;
-      ctx.fillText(label.length > 22 ? label.slice(0, 21) + '…' : label, cx, cy + 16);
-      if (!hot && tree.path !== '/') { ctx.font = '11px -apple-system, system-ui, sans-serif'; ctx.fillText('click to go up', cx, cy + 32); }
+      ctx.fillText(label.length > 20 ? label.slice(0, 19) + '…' : label, cx, cy + r * .36);
+      if (!hot && tree.path !== '/') { ctx.font = `500 ${Math.max(9, Math.round(r * .11))}px ${FONT}`; ctx.fillStyle = css('--accent'); ctx.fillText('↑ back', cx, cy + r * .6); }
     } else {
       for (const s of shapes) {
         let { x, y, w, h } = s;
         if (tf) ({ x, y, w, h } = tf(s));
         if (w < 1 || h < 1) continue;
-        ctx.fillStyle = s.fill;
-        ctx.globalAlpha = hot && hot !== s && !tf && s.depth === 1 ? 0.6 : 1;
-        ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, s.depth === 1 ? 6 : 3); ctx.fill();
+        // cushion: light from the top left, as if each box were slightly raised
+        const g = ctx.createLinearGradient(x, y, x + w, y + h);
+        g.addColorStop(0, hsl(s.tone, 8)); g.addColorStop(1, hsl(s.tone, -6));
+        ctx.fillStyle = g;
+        ctx.globalAlpha = tf || lit(s) ? 1 : 0.4;
+        ctx.beginPath(); ctx.roundRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, s.depth === 1 ? 8 : 4); ctx.fill();
         ctx.globalAlpha = 1;
-        if (w > 54 && h > 16 && !tf) {
-          ctx.fillStyle = dark() ? 'rgba(10,14,20,.85)' : 'rgba(15,23,42,.85)';
-          ctx.font = `${s.depth === 1 ? 600 : 500} 11px -apple-system, system-ui, sans-serif`;
+        if (w > 54 && h > 18 && !tf) {
+          ctx.fillStyle = ink(s.tone);
+          ctx.font = `${s.depth === 1 ? 650 : 500} 11px ${FONT}`;
           ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-          const t = `${s.node.rest != null ? `${s.node.rest} smaller` : s.node.n}  ${fmt(s.node.s, true)}`;
-          ctx.save(); ctx.beginPath(); ctx.rect(x, y, w - 4, h); ctx.clip(); ctx.fillText(t, x + 6, y + 4); ctx.restore();
+          const name = s.node.rest != null ? `${s.node.rest} smaller` : s.node.n;
+          ctx.save(); ctx.beginPath(); ctx.rect(x, y, w - 6, h); ctx.clip();
+          ctx.fillText(name, x + 7, y + 5);
+          ctx.globalAlpha = .7; ctx.font = `500 10px ${FONT}`; ctx.fillText(fmt(s.node.s, true), x + 7 + ctx.measureText(name).width * 1.1 + 6, y + 5.5);
+          ctx.restore(); ctx.globalAlpha = 1;
         }
-        if (hot === s) { ctx.lineWidth = 2; ctx.strokeStyle = dark() ? '#fff' : '#0f172a'; ctx.beginPath(); ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 5); ctx.stroke(); }
+        if (hot === s) { ctx.lineWidth = 2; ctx.strokeStyle = dark() ? 'rgba(255,255,255,.9)' : '#0f172a'; ctx.beginPath(); ctx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, s.depth === 1 ? 7 : 4); ctx.stroke(); }
       }
     }
+  }
+  // names on the inner ring where they fit, turned so none read upside down
+  function labels(cx, cy) {
+    ctx.font = `600 10.5px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const s of shapes) {
+      if (s.depth !== 1 || s.node.rest != null || s.node.v) continue;
+      const r = (ringR(0) + ringR(1)) / 2, span = s.a1 - s.a0, w = ringR(1) - ringR(0);
+      let t = s.node.n; const room = r * span - 10;
+      if (ctx.measureText(t).width > room) { while (t.length > 3 && ctx.measureText(t + '…').width > room) t = t.slice(0, -1); t += '…'; }
+      if (t.length < 4 || ctx.measureText(t).width > room || w < 16) continue;
+      const m = (s.a0 + s.a1) / 2 - Math.PI / 2, flip = Math.sin(m) > 0;
+      ctx.save(); ctx.translate(cx + Math.cos(m) * r, cy + Math.sin(m) * r); ctx.rotate(m + (flip ? -Math.PI / 2 : Math.PI / 2));
+      ctx.globalAlpha = lit(s) ? 1 : .35;
+      ctx.fillStyle = ink(s.tone); ctx.fillText(t, 0, 0); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
   }
   function hit(mx, my) {
     if (ui.mode === 'sun') {
       const dx = mx - W / 2, dy = my - H / 2, r = Math.hypot(dx, dy);
       if (r < R0()) return 'center';
+      if (r > R()) return null;
       let a = Math.atan2(dx, -dy); if (a < 0) a += Math.PI * 2;
-      const depth = Math.floor((r - R0()) / ringW()) + 1;
+      const depth = Math.floor(ringD(r)) + 1;
       return shapes.find(s => s.depth === depth && a >= s.a0 && a < s.a1) || null;
     }
     // deepest box under the pointer
@@ -226,10 +279,10 @@
   // zoom: the clicked slice grows to the whole map, then the new level takes its place
   function animate(tf, done) {
     cancelAnimationFrame(anim);
-    const t0 = performance.now(), D = 380;
+    const t0 = performance.now(), D = 460;
     const step = now => {
       const t = Math.min(1, (now - t0) / D);
-      draw(s => tf(s, ease(t)));
+      draw(s => tf(s, inOut(t)));
       if (t < 1) anim = requestAnimationFrame(step); else done();
     };
     anim = requestAnimationFrame(step);
@@ -257,11 +310,18 @@
       else animate((s, e) => ({ x: W / 2 + (s.x - W / 2) * (0.85 + 0.15 * e), y: H / 2 + (s.y - H / 2) * (0.85 + 0.15 * e), w: s.w * (0.85 + 0.15 * e), h: s.h * (0.85 + 0.15 * e) }), () => draw());
     }
   }
+  let swept = false;
   function setTree(t) {
     tree = withVirtual(t);
     if (!tree) return;
     view.querySelector('#stEmpty').hidden = true;
     relayout();
+    // the first map sweeps round once, outer rings a beat behind the inner ones
+    if (!swept && canvas.offsetParent && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      swept = true;
+      if (ui.mode === 'sun') animate((s, e) => { const k = Math.max(0, Math.min(1, e * 1.25 - (s.depth - 1) * .08)); return { a0: s.a0 * k, a1: s.a1 * k, depth: s.depth }; }, () => draw());
+      else animate((s, e) => { const k = .92 + .08 * e; return { x: W / 2 + (s.x - W / 2) * k, y: H / 2 + (s.y - H / 2) * k, w: s.w * k * e, h: s.h * k * e }; }, () => draw());
+    }
     renderCrumbs();
     renderList();
   }
@@ -271,14 +331,14 @@
   function build() {
     view.innerHTML = `
       <div class="st-hero">
-        <div class="st-gauge"><svg viewBox="0 0 120 120" id="stGauge"></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
+        <div class="st-gauge"><svg viewBox="0 0 120 120"><defs><linearGradient id="stGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><g id="stGauge"></g></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
         <div class="st-hero-main">
           <div class="st-legend" id="stLegend"></div>
           <div class="st-scanline" id="stScan"></div>
           <div class="st-notes" id="stNotes"></div>
         </div>
         <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
-          <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review</span>
+          <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review <i>→</i></span>
         </button>
       </div>
       <div class="st-bar">
@@ -321,6 +381,8 @@
       if (id == null) return;
       if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
       renderClean();
+      const box = view.querySelector(`input[data-pick="${CSS.escape(id)}"]`);
+      if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
     });
     view.dataset.built = '1';
   }
@@ -337,7 +399,7 @@
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
     else if (act === 'copy') copyText(path, 'Path');
     else if (act === 'trash') trashOne(path);
-    else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : openGroups.add(v); renderClean(); }
+    else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : (openGroups.add(v), opening = v); renderClean(); opening = null; }
     else if (act === 'allg') {
       // only what the search shows: Pick all never picks something you can't see
       const g = visible().filter(i => i.group === v && !i.blocked), all = g.every(i => picked.has(i.id));
@@ -365,7 +427,7 @@
     const files = scanned ?? d.data, hidden = scanned != null ? Math.max(0, d.data - scanned) : 0;
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],
-      ['Your files', files, 'var(--accent)'],
+      ['Your files', files, 'url(#stGrad)'],
       ['Hidden by macOS', hidden, 'var(--st-hidden)'],
       ['Swap', d.swap, 'var(--st-swap)'],
       ['Free', d.free, 'var(--st-free)'],
@@ -373,12 +435,12 @@
     const C = 2 * Math.PI * 50;
     let off = 0;
     view.querySelector('#stGauge').innerHTML = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
-      const len = Math.max(0, v / d.total * C - 1.5), el = `<circle cx="60" cy="60" r="50" stroke="${c}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
+      const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" class="${n === 'Your files' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
       off += v / d.total * C; return el;
     }).join('');
-    view.querySelector('#stFree').textContent = fmt(d.free);
+    countTo(view.querySelector('#stFree'), d.free, big);
     view.querySelector('#stOf').textContent = `free of ${fmt(d.total, true)}`;
-    view.querySelector('#stLegend').innerHTML = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => `<span><i style="background:${c}"></i>${n}<b>${fmt(v)}</b></span>`).join('')
+    view.querySelector('#stLegend').innerHTML = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => `<span><i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b></span>`).join('')
       + (d.purgeable > 1e9 ? `<span title="macOS frees this by itself when space runs low: Time Machine snapshots, iCloud copies, its own caches"><i class="st-stripe"></i>Purgeable<b>${fmt(d.purgeable)}</b></span>` : '');
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
@@ -392,7 +454,7 @@
     }
     const rc = view.querySelector('#stReclaim');
     rc.hidden = !s.clean;
-    view.querySelector('#stReclaimN').textContent = fmt(s.clean);
+    countTo(view.querySelector('#stReclaimN'), s.clean || 0, big);
     view.querySelector('#stCleanN').textContent = s.clean ? fmt(s.clean, true) : '';
     paintNotes();
     const empty = view.querySelector('#stEmpty');
@@ -411,7 +473,8 @@
     if (!tree) return;
     const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
     let acc = '';
-    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; }).join('');
+    const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
+    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -422,7 +485,7 @@
     const max = Math.max(1, ...top.map(s => s.node.s));
     view.querySelector('#stList').innerHTML = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
-      const sub = n.v === 'hidden' ? 'Folders macOS kept DevDock out of, snapshots, other users' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} files` : 'File';
+      const sub = n.v === 'hidden' ? 'Folders macOS kept DevDock out of, snapshots, other users' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
@@ -447,6 +510,7 @@
   }
 
   // ── Clean ──
+  let opening = null; // the group just opened: only its rows play their entrance
   function renderClean() {
     const box = view.querySelector('#stClean');
     if (!box) return;
@@ -461,25 +525,27 @@
       return `<section class="st-group${open ? ' open' : ''}" style="--g:var(--st-${g})">
         <header data-act="group" data-v="${g}"><span class="st-gicon">${I[g]}</span>
           <div class="st-gtext"><b>${GROUPS[g][0]}</b><span>${GROUPS[g][1]}</span></div>
-          <div class="st-gsize"><b>${fmt(sel)}</b><span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
+          <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
           <span class="st-chev">${I.up}</span></header>
         <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmt(i.size)}"></i>`).join('')}</div>
-        ${open ? `<div class="st-items"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map(row).join('')}</div>` : ''}
+        ${open ? `<div class="st-items${opening === g ? ' enter' : ''}"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map((i, n) => row(i, n)).join('')}</div>` : ''}
       </section>`;
     }).join('') + `</div>`;
     const sel = items.filter(i => picked.has(i.id));
     const foot = view.querySelector('#stFoot');
-    foot.innerHTML = `<span><b>${fmt(sel.reduce((a, i) => a + i.size, 0))}</b> picked · ${sel.length} item${sel.length === 1 ? '' : 's'}</span><button class="hbtn primary" data-act="review">Review…</button>`;
+    if (!foot.firstChild) foot.innerHTML = `<span><b id="stFootN"></b><em id="stFootK"></em></span><button class="st-go" data-act="review">Review ${I.spark}</button>`;
+    countTo(foot.querySelector('#stFootN'), sel.reduce((a, i) => a + i.size, 0), big);
+    foot.querySelector('#stFootK').textContent = `${sel.length} item${sel.length === 1 ? '' : 's'} picked`;
     paint();
   }
   function visible() {
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     return (items || []).filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));
   }
-  function row(i) {
+  function row(i, n = 0) {
     const [label] = HOW[i.how];
     const where = i.how === 'command' ? `<code>${esc(i.cmd)}</code>` : `<span class="st-path">${esc(tilde(i.path || ''))}</span>`;
-    return `<label class="st-item${i.blocked ? ' blocked' : ''}">
+    return `<label class="st-item${i.blocked ? ' blocked' : ''}" style="--i:${Math.min(n, 12)}">
       <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
@@ -506,7 +572,7 @@
           <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns"><button class="hbtn" id="stRvCancel">Cancel</button><button class="hbtn primary" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns"><button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
@@ -529,7 +595,7 @@
         countTo(ov.querySelector('#stRvTotal'), freed);
       }
       ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
-      ov.querySelector('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="hbtn primary" id="stRvDone">Done</button>`;
+      ov.querySelector('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
       ov.querySelector('.st-review').classList.add('celebrate');
       burst(ov.querySelector('.st-review h3'));
       delete ov.dataset.running;
@@ -539,11 +605,14 @@
       const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t);
     };
   }
-  function countTo(el, to) {
-    const from = +(el.dataset.v || 0), t0 = performance.now();
+  function countTo(el, to, as) {
+    if (!el || +el.dataset.v === to && el.dataset.v != null) return;
+    const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };
     el.dataset.v = to;
-    const step = now => { const t = Math.min(1, (now - t0) / 500); el.textContent = fmt(from + (to - from) * ease(t)); if (t < 1) requestAnimationFrame(step); };
-    requestAnimationFrame(step);
+    cancelAnimationFrame(+el.dataset.raf);
+    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
+    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); };
+    el.dataset.raf = requestAnimationFrame(step);
   }
   function burst(at) {
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;

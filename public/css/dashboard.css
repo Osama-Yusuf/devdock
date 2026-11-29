@@ -2613,5 +2613,9 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .un-admin svg { flex: none; margin-top: 2px; color: var(--accent); }
 .un-go:disabled { opacity: .4; cursor: default; pointer-events: auto; }
 .un-row:hover .un-go:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }
-.un-leftonly { margin-left: auto; }
+.un-clean { height: 30px; padding: 0 12px; font-size: .78rem; }
+.un-all { display: inline-flex; align-items: center; gap: 6px; }
+.un-review .st-plan-h .un-ico { width: 18px; height: 18px; }
 .un-note .un-relaunch { font-size: .74rem; padding: 4px 10px; white-space: nowrap; }
+.un-acts { display: inline-flex; gap: 8px; justify-content: flex-end; min-width: 190px; }
+.un-rv-head .un-ico-none svg { width: 22px; height: 22px; }

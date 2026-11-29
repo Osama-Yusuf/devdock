@@ -178,7 +178,7 @@ impl Storage {
                 let size = match sizes.get(&a.path) { Some((m, s)) if *m == mt => *s, _ => { let s = uninstall::size(Path::new(&a.path)); sizes.insert(a.path.clone(), (mt, s)); s } };
                 let others: Vec<uninstall::App> = list.iter().filter(|o| o.path != a.path).cloned().collect();
                 let left: Vec<Value> = lib.as_ref().map(|lib| uninstall::leftovers(lib, a, &others, sandbox)).unwrap_or_default().iter().map(|l| uninstall::left_json(l, uninstall::size(&l.path))).collect();
-                json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size,
+                json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size, "admin": uninstall::needs_admin(Path::new(&a.path)),
                         "used": used.get(&a.path), "left": left })
             }).collect();
             (list, sizes, out)
@@ -212,7 +212,10 @@ impl Storage {
             let c = crate::state::ctx();
             let now = uninstall::library().map(|lib| uninstall::leftovers(&lib, &app, &others, full_disk_access())).unwrap_or_default();
             let size = uninstall::size(Path::new(&app.path));
-            let to = trash(Path::new(&app.path)).map_err(|e| ApiErr::bad(format!("{e}. Drag it to the Trash in Finder instead")))?;
+            // an app owned by another user (App Store, system installs): Finder moves it and asks for your password
+            let to = trash(Path::new(&app.path)).or_else(|e| if uninstall::needs_admin(Path::new(&app.path)) {
+                uninstall::finder_trash(Path::new(&app.path)).map(|_| "Trash, via Finder".to_string())
+            } else { Err(e) }).map_err(|e| ApiErr::bad(if e == "Cancelled" { "Left where it was: the password was cancelled".to_string() } else { format!("{e}. Drag it to the Trash in Finder instead") }))?;
             log(c, json!({ "do": "uninstall", "path": app.path, "bid": app.bid, "size": size, "to": to }));
             let (mut moved, mut failed) = (vec![], vec![]);
             for l in now.iter().filter(|l| picks.iter().any(|x| Path::new(x) == l.path)) {

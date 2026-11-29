@@ -2602,3 +2602,6 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
   background: linear-gradient(180deg, #ef4444, #dc2626); box-shadow: 0 6px 18px -6px rgba(239,68,68,.6); }
 .un-danger:disabled { opacity: .45; cursor: default; box-shadow: none; }
 @media (max-width: 760px) { .un-row { grid-template-columns: 36px minmax(0, 1fr) auto; } .un-used, .un-size span { display: none; } .un-head { flex-wrap: wrap; } }
+.un-admin { display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px; border-radius: 10px; font-size: .76rem; line-height: 1.45; color: var(--text-muted);
+  background: color-mix(in srgb, var(--accent) 7%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.un-admin svg { flex: none; margin-top: 2px; color: var(--accent); }

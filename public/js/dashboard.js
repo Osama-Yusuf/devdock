@@ -817,9 +817,9 @@
 
       if (filtered.length === 0) {
         emptyStateEl.style.display = 'block';
-        emptyStateEl.textContent = (searchInput.value || runtimeFilter.value !== 'all')
-          ? 'No processes match your filters.'
-          : 'No dev processes currently listening. Start a dev server and it will appear here.';
+        emptyStateEl.innerHTML = (searchInput.value || runtimeFilter.value !== 'all') ? emptyMatch('processes')
+          : emptyHero({ tab: 'servers', title: 'Nothing listening yet', text: 'Start a dev server and it shows up here within 2 seconds, with its project, runtime and port.',
+            hints: [['Node', 'npm run dev'], ['Python', 'python3 -m http.server'], ['Rust', 'cargo run']] });
         if (tableBody.children.length > 0) {
           tableBody.innerHTML = '';
           renderedKeys = [];
@@ -1173,6 +1173,20 @@
     };
     window.DevDockViews = {};
     window.DevDock = { sourceData: {}, tab: 'servers' };
+    // One empty screen for every tab: the tab's own icon in soft rings, what goes here, and how to get it there.
+    // hints are [label, command] chips that copy on click; act is [label, onclick JS]
+    window.emptyHero = ({ tab = DevDock.tab, title, text = '', hints = [], act, tone = 'accent' }) => {
+      const icon = (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '').replace(/width="16" height="16"/, 'width="26" height="26"');
+      return `<section class="ehero ehero-${tone}">
+        <div class="ehero-art" aria-hidden="true"><i></i><i></i><i></i><b>${icon}</b></div>
+        <h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
+        ${hints.length ? `<div class="ehero-hints">${hints.map(([l, c]) => `<button class="ehero-hint" data-c="${esc(c)}" onclick="copyText(this.dataset.c, 'Command')" title="Click to copy"><span>${esc(l)}</span><code>${esc(c)}</code></button>`).join('')}</div>` : ''}
+        ${act ? `<button class="btn-primary ehero-act" onclick="${esc(act[1])}">${esc(act[0])}</button>` : ''}
+      </section>`;
+    };
+    // a search or filter hides everything: say so, and offer the way back
+    window.emptyMatch = (what, label = 'Clear search', clear = "document.getElementById('clearBtn')?.click()") =>
+      `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="${esc(clear)}">${esc(label)}</button></div>`;
     function setTab(next) {
       if (!TABS.includes(next)) return;
       DevDock.tab = next;

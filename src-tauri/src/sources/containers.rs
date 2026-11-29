@@ -554,6 +554,7 @@ impl Containers {
             }
             "start" => { let (_, e) = self.not_k8s(c, id).await?; self.call("POST", &format!("/containers/{e}/start"), 30).await?; Ok(json!({})) }
             "stop" => { let (_, e) = self.not_k8s(c, id).await?; self.call("POST", &format!("/containers/{e}/stop"), 60).await?; Ok(json!({})) }
+            "restart" => { let (_, e) = self.not_k8s(c, id).await?; self.call("POST", &format!("/containers/{e}/restart"), 90).await?; Ok(json!({})) }
             // no force: Docker refuses running containers and images or volumes still in use
             "removeContainer" => { let (_, e) = self.not_k8s(c, id).await?; self.call("DELETE", &format!("/containers/{e}"), 30).await?; Ok(json!({})) }
             "removeImage" => { let (_, e) = self.known(c, "images", "id", id).await?; self.call("DELETE", &format!("/images/{e}"), 30).await?; Ok(json!({})) }

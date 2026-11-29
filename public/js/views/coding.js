@@ -92,14 +92,16 @@
     const tools = DevDock.sourceData.limits?.tools || [];
     if (!tools.length) return '';
     const left = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`; };
+    // one slim strip: a ring per window, filled by what's left
+    const ring = l => {
+      const used = Math.min(100, l.used), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '', C = 2 * Math.PI * 10;
+      return `<div class="plimit-row ${lvl}" title="${Math.round(used)}% used${l.resetsAt ? ', resets ' + esc(new Date(l.resetsAt).toLocaleString()) : ''}">
+        <svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="10" stroke-dasharray="${(C * (100 - used) / 100).toFixed(2)} ${C.toFixed(2)}"/></svg>
+        <span><b>${Math.round(100 - used)}%</b><em>${esc(l.label)}${l.resetsAt ? ` · ${left(l.resetsAt - Date.now())}` : ''}</em></span></div>`;
+    };
     return `<div class="plimits">${tools.map(t => `<section class="plimit">
-      <header>${agentHTML(t.tool, t.tool)}<b>${esc(t.tool)}</b>${t.plan ? `<span class="chip">${esc(t.plan)}</span>` : ''}${t.stale ? '<em title="From Codex\'s last session: it updates when Codex runs">last seen</em>' : ''}</header>
-      ${t.error && !t.limits.length ? `<p class="plimit-err">${esc(t.error)}</p>` : t.limits.map(l => {
-        const used = Math.min(100, l.used), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '';
-        return `<div class="plimit-row ${lvl}" title="${Math.round(used)}% used${l.resetsAt ? ', resets ' + esc(new Date(l.resetsAt).toLocaleString()) : ''}">
-          <span>${esc(l.label)}</span><span class="hbar"><i style="width:${used.toFixed(1)}%"></i></span>
-          <em>${Math.round(100 - used)}% left${l.resetsAt ? ` · ${left(l.resetsAt - Date.now())}` : ''}</em></div>`;
-      }).join('')}</section>`).join('')}</div>`;
+      <header>${agentHTML(t.tool, t.tool).includes('<svg') ? agentHTML(t.tool, t.tool) : ''}<b>${esc(t.tool)}</b>${t.plan ? `<span class="chip">${esc(t.plan)}</span>` : ''}${t.stale ? '<em title="From Codex\'s last session: it updates when Codex runs">last seen</em>' : ''}</header>
+      ${t.error && !t.limits.length ? `<p class="plimit-err">${esc(t.error)}</p>` : t.limits.map(ring).join('')}</section>`).join('')}</div>`;
   }
 
   function render() {
@@ -124,7 +126,8 @@
       ${list.length ? `<div class="scroll"><table class="coding-table">
         <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Where', 'where')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
-      </table></div>` : `<div class="empty-view">${DevDock.sourceData.coding ? (q || f !== 'all' ? 'No agents match.' : 'No coding agents running.') : 'Looking for agents…'}</div>`}`;
+      </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q ? emptyMatch('agents') : f !== 'all' ? emptyMatch('agents', 'Show all', "DevDockViews.coding.setFilter('all')")
+        : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`;
   }
 
   const byPid = pid => data().agents.find(a => a.pid === pid);

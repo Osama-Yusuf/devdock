@@ -53,6 +53,15 @@
       if (r) { data = r; if (live()) remember(); render(); }
     }
     timer = setTimeout(poll, live() ? EVERY : EVERY_PAST);
+    keep();
+  }
+  // nettop stops 10 s after the last ask; a past Network view asks often enough to keep it recording
+  let keepT;
+  function keep() {
+    clearTimeout(keepT);
+    if (open !== 'net' || live() || !homeShown() || data?.on === false) return;
+    fetch('/api/sources/home/netKeep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    keepT = setTimeout(keep, 5000);
   }
   // the last minute of each group, for its sparkline
   function remember() {
@@ -161,7 +170,7 @@
     if (!data || data.by !== open) return 'Measuring…';
     if (live()) return `Nothing is using the ${m.label.toLowerCase()} right now.`;
     if (!data.on) return 'App usage isn\'t being recorded. <button class="link-btn" onclick="DevDockViews.vitals.settings()">Turn it on in Settings</button>';
-    if (open === 'net' && !data.netCovered) return 'No per-app traffic recorded yet: it\'s measured only while the Network view is open.';
+    if (open === 'net' && !data.netCovered) return '<span class="tp-rec"><i></i>Recording per-app traffic now.</span> The first minute shows up here in about 2 minutes, and it keeps recording while this view is open. <button class="link-btn" onclick="DevDockViews.vitals.period(\'live\')">Watch it live</button>';
     return data.covered ? `Nothing used the ${m.label.toLowerCase()} in this period.` : 'Nothing recorded yet. DevDock records once a minute: check back in a couple of minutes.';
   }
 
@@ -273,6 +282,7 @@
       if (!slot || !open) return;
       slot.replaceWith(el);
       lit();
+      keep(); // back on Home: recording resumes now, not at the next half-minute poll
     },
     async app(action, pid, name) {
       closeAllMenus();

@@ -379,13 +379,19 @@ impl Home {
         })
     }
 
+    /// The usage history is on: only then is per-app traffic worth measuring for it
+    fn recording(c: &Ctx) -> bool { !c.demo && c.settings.get()["usageHistory"] != json!(false) }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             // what's using the CPU, memory, disk or network, for the panels under Home's vitals
             "top" => Ok(self.top.scan(c, match p.str_of("by") { b @ ("mem" | "disk" | "net") => b, _ => "cpu" }).await),
             "kill" | "reveal" => Self::process(c, name, p).await,
             // the usage history (see usage.rs), for the panels' periods and Settings
+            // per-app traffic is measured only while someone looks: the past view keeps it measuring too
+            "netKeep" => { if Self::recording(c) { self.top.net.start(); } Ok(json!({})) }
             "usage" => {
+                if p.str_of("by") == "net" && Self::recording(c) { self.top.net.start(); }
                 let (by, mins) = (match p.str_of("by") { "mem" => "mem", "disk" => "disk", "net" => "net", _ => "cpu" }, p["mins"].as_i64().unwrap_or(60).clamp(5, 7 * 1440));
                 // a 7-day file is tens of MB: read it off the async threads
                 let s = crate::state::ctx();

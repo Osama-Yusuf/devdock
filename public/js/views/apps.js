@@ -125,7 +125,7 @@
       ${list.length ? `<div class="scroll"><table class="apps-table">
         <thead><tr>${th('name', 'Name')}<th class="col-user">Version</th><th>PIDs</th><th>Ports</th>${th('cpu', 'CPU')}${th('mem', 'Memory')}<th class="col-user">Launched</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
-      </table></div>` : `<div class="empty-view">${DevDock.sourceData.apps ? 'No apps match.' : 'Looking for apps…'}</div>`}`;
+      </table></div>` : DevDock.sourceData.apps ? emptyMatch('apps') : '<div class="empty-view">Looking for apps…</div>'}`;
   }
 
   const byPid = pid => data().apps.find(a => a.pid === pid);

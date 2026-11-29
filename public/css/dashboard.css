@@ -1952,8 +1952,9 @@
     @keyframes taused { 0%, 72% { opacity: 0; } 82%, 96% { opacity: 1; } 100% { opacity: 0; } }
     /* 4: scope */
     .ta-scope { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 340px; }
-    .ta-scope span { font-size: .74rem; padding: 5px 10px; border-radius: 99px; background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim); text-decoration: line-through; opacity: .55; }
-    .ta-scope span.on { color: var(--text); text-decoration: none; opacity: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 55%, transparent); background: color-mix(in srgb, var(--green) 12%, var(--bg-card)); animation: tapop .5s ease both; }
+    /* the tour's 52px tile rule is more specific than a plain .ta-scope span: these are pills, not tiles */
+    .mtour-art .ta-scope span { display: inline-block; width: auto; height: auto; white-space: nowrap; font-size: .74rem; padding: 5px 10px; border-radius: 99px; background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim); text-decoration: line-through; opacity: .55; }
+    .mtour-art .ta-scope span.on { color: var(--text); text-decoration: none; opacity: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 55%, transparent); background: color-mix(in srgb, var(--green) 12%, var(--bg-card)); animation: tapop .5s ease both; }
     .ta-scope span.on:nth-child(2) { animation-delay: .12s; } .ta-scope span.on:nth-child(3) { animation-delay: .24s; } .ta-scope span.on:nth-child(4) { animation-delay: .36s; } .ta-scope span.on:nth-child(5) { animation-delay: .48s; }
     @keyframes tapop { from { transform: scale(.6); opacity: 0; } }
     /* 5: locked down */
@@ -2006,15 +2007,19 @@
     .actions-menu .mtid-hint svg { width: 12px; height: 12px; }
     .hgo { font-size: .78rem; color: var(--text-dim); text-decoration: underline; text-underline-offset: 3px; padding: 4px 6px; width: auto; }
     .sev-limit { --sev: var(--yellow); }
-    .plimits { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .plimit { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
-    .plimit header { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
-    .plimit header em { margin-left: auto; font-style: normal; font-size: .72rem; color: var(--text-dim); }
-    .plimit-row { display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 10px; font-size: .78rem; color: var(--text-dim); }
-    .plimit-row .hbar { height: 6px; }
-    .plimit-row .hbar i { background: var(--accent); }
-    .plimit-row.warn .hbar i { background: var(--yellow); } .plimit-row.bad .hbar i { background: var(--red); }
-    .plimit-row em { font-style: normal; font-variant-numeric: tabular-nums; }
+    .plimits { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .plimit { flex: 1 1 auto; display: flex; align-items: center; gap: 18px; padding: 8px 16px 8px 12px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); }
+    .plimit header { display: flex; align-items: center; gap: 7px; font-size: .82rem; white-space: nowrap; margin-right: auto; }
+    .plimit header .chip { font-size: .68rem; }
+    .plimit header em { font-style: normal; font-size: .7rem; color: var(--text-dim); }
+    .plimit-row { --c: var(--accent); display: flex; align-items: center; gap: 8px; }
+    .plimit-row.warn { --c: var(--yellow); } .plimit-row.bad { --c: var(--red); }
+    .plimit-row svg { transform: rotate(-90deg); flex: none; }
+    .plimit-row circle { fill: none; stroke-width: 3; stroke: var(--border); }
+    .plimit-row circle + circle { stroke: var(--c); stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); }
+    .plimit-row span { display: flex; flex-direction: column; line-height: 1.15; }
+    .plimit-row b { font-size: .86rem; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+    .plimit-row em { font-style: normal; font-size: .68rem; color: var(--text-dim); white-space: nowrap; }
     .plimit-err { margin: 0; font-size: .78rem; color: var(--text-dim); }
 
     /* Home vitals you can open (views/vitals.js) */
@@ -2253,3 +2258,29 @@
     .tp-space-free { margin-left: auto; }
     .tp-space-clean { color: var(--green); font-weight: 600; }
     .tp-space-hint { color: var(--text-dim); flex: 1; }
+    .tp-rec { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 550; }
+    .tp-rec i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: tp-pulse 1.6s ease-in-out infinite; }
+
+    /* the empty screen every tab shares (emptyHero in dashboard.js) */
+    .ehero { --t: var(--accent); max-width: 640px; margin: 64px auto 40px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; animation: ehero-in .45s cubic-bezier(.2,.8,.2,1) both; }
+    .ehero-green { --t: var(--green); } .ehero-yellow { --t: var(--yellow); } .ehero-dim { --t: var(--text-dim); }
+    .ehero-art { position: relative; width: 132px; height: 132px; display: grid; place-items: center; margin-bottom: 10px; }
+    .ehero-art i { position: absolute; inset: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 30%, transparent);
+      animation: ehero-ring 3.6s cubic-bezier(.2,.6,.3,1) infinite; opacity: 0; }
+    .ehero-art i:nth-child(2) { animation-delay: 1.2s; } .ehero-art i:nth-child(3) { animation-delay: 2.4s; }
+    .ehero-art b { position: relative; width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; color: var(--t);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--t) 24%, var(--bg-card)), color-mix(in srgb, var(--t) 6%, var(--bg-card)));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 28%, transparent), 0 14px 36px -14px color-mix(in srgb, var(--t) 60%, transparent); }
+    .ehero h2 { margin: 0; font-size: 1.15rem; font-weight: 650; color: var(--text); letter-spacing: -.01em; }
+    .ehero > p { margin: 0; color: var(--text-muted); font-size: .85rem; line-height: 1.55; max-width: 440px; }
+    .ehero-hints { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+    .ehero-hint { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 12px; border-radius: 10px; border: none; cursor: pointer; font: inherit;
+      background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-row); color: var(--text-dim); font-size: .74rem; transition: box-shadow .15s, transform .15s; }
+    .ehero-hint:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 45%, transparent); transform: translateY(-1px); }
+    .ehero-hint code { font-family: var(--mono, ui-monospace, monospace); font-size: .74rem; color: var(--text); background: var(--bg-deep); padding: 2px 7px; border-radius: 6px; }
+    .ehero-act { margin-top: 14px; }
+    @keyframes ehero-ring { 0% { transform: scale(.5); opacity: 0; } 25% { opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+    @keyframes ehero-in { from { opacity: 0; transform: translateY(8px); } }
+    @media (prefers-reduced-motion: reduce) { .ehero, .ehero-art i { animation: none; } .ehero-art i:first-child { opacity: 1; transform: scale(.8); } }
+    .ematch { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 40px 0; color: var(--text-dim); font-size: .85rem; }
+    .ematch .link-btn { color: var(--accent); width: auto; }

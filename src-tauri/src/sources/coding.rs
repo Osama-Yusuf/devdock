@@ -9,14 +9,19 @@
 use crate::detect::{agent_of, app_from_path, git_branch};
 use crate::state::Ctx;
 use crate::table::Table;
-use crate::util::{basename, find_bin, pid_of, round1, run, secs, ApiErr, ApiResult};
+use crate::util::{basename, find_bin, now_ms, pid_of, round1, run, secs, ApiErr, ApiResult};
+use super::worktrees;
 use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Default)]
-pub struct Coding { last: Mutex<Vec<Value>> }
+pub struct Coding {
+    last: Mutex<Vec<Value>>,
+    /// Worktrees: when listed, the list, and each repo's merged PRs from GitHub
+    wt: tokio::sync::Mutex<(i64, Vec<Value>, HashMap<String, (i64, HashMap<String, String>)>)>,
+}
 
 /// Skip app binaries named like an agent (Claude.app itself, Claude Code's own helper app), but not the
 /// agents desktop apps bundle: Claude's under Application Support/Claude/claude-code/, Codex's in Codex.app's Resources
@@ -73,6 +78,13 @@ pub fn where_of(t: &Table, pid: i32, panes: &HashMap<i32, Value>) -> Value {
 fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 
 impl Coding {
+    /// Folders something is working in now: agents' and dev servers'
+    fn busy(&self, c: &Ctx) -> Vec<String> {
+        let mut v: Vec<String> = self.last().iter().filter_map(|a| a["cwd"].as_str().map(String::from)).collect();
+        v.extend(c.ports().iter().filter_map(|p| p["scriptPath"].as_str().map(String::from)));
+        v
+    }
+
     pub fn last(&self) -> Vec<Value> { self.last.lock().unwrap().clone() }
 
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
@@ -142,6 +154,27 @@ impl Coding {
                 let Some(app) = w["app"].as_str() else { return Err(bad("It isn't running in a terminal app DevDock can find")) };
                 if app == "Ghostty" && focus_ghostty(a["cwd"].as_str(), a["name"].as_str().unwrap_or("")).await { return Ok(json!({})); }
                 if run("/usr/bin/open", &["-a", app], secs(10)).await.code != 0 { return Err(bad(format!("Could not bring {app} to the front"))); }
+                Ok(json!({}))
+            }
+            "worktrees" => {
+                if c.demo { return Ok(json!({ "worktrees": [] })); }
+                let mut wt = self.wt.lock().await;
+                if p["fresh"] == true || now_ms() - wt.0 > 30_000 {
+                    let busy = self.busy(c);
+                    let mut dirs = busy.clone();
+                    dirs.extend(tokio::task::spawn_blocking(worktrees::transcript_dirs).await.unwrap_or_default());
+                    let repos = worktrees::repos(&dirs).await;
+                    let list = worktrees::list(&repos, &busy, &mut wt.2, now_ms()).await;
+                    (wt.0, wt.1) = (now_ms(), list);
+                }
+                Ok(json!({ "worktrees": wt.1 }))
+            }
+            "worktreeRemove" => {
+                if c.demo { return Err(bad("Not in the demo")); }
+                let mut wt = self.wt.lock().await;
+                let w = wt.1.iter().find(|w| w["path"] == p["path"]).cloned().ok_or_else(|| ApiErr::gone("List the worktrees again"))?;
+                worktrees::remove(&w, &self.busy(c)).await.map_err(bad)?;
+                wt.1.retain(|x| x["path"] != w["path"]);
                 Ok(json!({}))
             }
             "stop" => {

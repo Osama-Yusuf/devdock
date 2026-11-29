@@ -65,7 +65,7 @@
             <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
           <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
           <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : 'no leftovers'}</span></span>
-          <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}">${I.trash}<span>Uninstall</span></button>
+          <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}"${a.protected ? ' disabled title="Part of macOS: System Integrity Protection keeps it"' : ''}>${I.trash}<span>Uninstall</span></button>
         </div>`;
       }).join('')}</div>` : emptyMatch('apps')}`;
   }
@@ -84,6 +84,7 @@
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Uninstall ${esc(a.name)}">
       <div class="un-rv-head">${icon(a)}<div><h3>Uninstall ${esc(a.name)}</h3><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span></div><b class="un-rv-total" id="unTotal">${fmt(sum())}</b></div>
       <div class="un-open-bar" id="unOpen" hidden></div>
+      ${a.admin ? `<div class="un-admin">${I.lock}<span>macOS owns this one (installed from the App Store or by the system), so Finder moves it and asks for your password, the same as dragging it to the Trash.</span></div>` : ''}
       <div class="st-plan">
         <div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
           <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>

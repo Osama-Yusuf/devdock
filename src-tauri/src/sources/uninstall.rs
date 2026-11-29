@@ -75,6 +75,33 @@ pub fn info(p: &Path) -> Option<App> {
     Some(App { id: short_hash(&path), path, name: stem, names, bid, version: s("CFBundleShortVersionString"), icon })
 }
 
+/// Owned by another user (App Store and system-installed apps are root's): moving it takes your password
+pub fn needs_admin(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.uid() != unsafe { libc::getuid() })
+}
+
+/// macOS's own, guarded by System Integrity Protection: nobody can remove it, Finder included
+pub fn protected(p: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.st_flags() & SF_RESTRICTED != 0)
+}
+
+/// Finder moves it to the Trash and asks for your password itself, the same as dragging it there
+pub fn finder_trash(p: &Path) -> Result<(), String> {
+    let o = Command::new("/usr/bin/osascript").args(["-e", &finder_script(p)]).output().map_err(|e| e.to_string())?;
+    if o.status.success() { return Ok(()); }
+    let err = String::from_utf8_lossy(&o.stderr);
+    Err(if err.contains("-128") { "Cancelled".into() } else if err.contains("-1712") { "Finder waited too long for the password".into() } else if err.contains("-1743") { "DevDock isn't allowed to ask Finder: allow it in System Settings, Privacy & Security, Automation".into() } else { err.trim().to_string() })
+}
+
+fn finder_script(p: &Path) -> String {
+    let q = p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    // the password prompt may sit a while: wait 10 minutes, not AppleScript's default 2
+    format!("with timeout of 600 seconds\ntell application \"Finder\" to delete (POSIX file \"{q}\" as alias)\nend timeout")
+}
+
 /// Words too common to tie a folder to one app by name
 const GENERIC: [&str; 22] = ["google", "microsoft", "apple", "adobe", "electron", "mozilla", "jetbrains", "crashreporter", "cloudkit", "default",
     "temp", "logs", "cache", "caches", "data", "helper", "update", "updater", "app", "apps", "code helper", "setup"];
@@ -183,6 +210,11 @@ mod tests {
         std::fs::create_dir_all(lib.join("Group Containers/TEAM.com.acme.Notes")).unwrap();
         assert!(leftovers(&lib, &notes, &[], true).iter().any(|l| l.path.ends_with("TEAM.com.acme.Notes") && !l.sure));
         std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn finder_script_quotes_the_path() {
+        assert_eq!(finder_script(Path::new(r#"/Applications/My "App"\x.app"#)), "with timeout of 600 seconds\n".to_string() + r#"tell application "Finder" to delete (POSIX file "/Applications/My \"App\"\\x.app" as alias)"# + "\nend timeout");
     }
 
     #[test]

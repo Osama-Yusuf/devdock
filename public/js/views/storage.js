@@ -351,15 +351,17 @@
   let swept = false;
   // what's in the bin is gone from the map, as it will be: its size off every folder above it
   function minus(t) {
-    const out = window.DevDockBin?.paths() || [];
+    const out = window.DevDockBin?.held() || [];
     if (!t || !out.length) return t;
     const prune = (n, path) => {
       let s = n.s;
       const kids = [];
       for (const k of n.kids || []) {
         const kp = k.rest == null && !k.v ? `${path === '/' ? '' : path}/${k.n}` : null;
-        if (kp && out.includes(kp)) { s -= k.s; continue; }
-        const k2 = kp && k.kids && out.some(o => o.startsWith(kp + '/')) ? prune(k, kp) : k;
+        if (kp && out.some(o => o.path === kp)) { s -= k.s; continue; }
+        const under = kp ? out.filter(o => o.path.startsWith(kp + '/')) : [];
+        // deeper than this view loaded: take what's in the bin off the folder as a whole
+        const k2 = !under.length ? k : k.kids ? prune(k, kp) : { ...k, s: Math.max(0, k.s - under.reduce((a, o) => a + o.size, 0)) };
         s -= k.s - k2.s; kids.push(k2);
       }
       return { ...n, s: Math.max(0, s), kids: kids.sort((a, b) => b.s - a.s) };
@@ -441,7 +443,7 @@
       dragSrc = s;
       window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
     });
-    window.addEventListener('devdock-bin-change', () => { if (raw) setTree(raw); });
+    window.addEventListener('devdock-bin-change', () => { if (!raw) return; tree = minus(withVirtual(raw)); relayout(); renderList(); });
     window.addEventListener('devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
     canvas.addEventListener('mouseleave', () => {
       if (document.body.classList.contains('bin-dragging')) return; // on its way to the bin: stays lit

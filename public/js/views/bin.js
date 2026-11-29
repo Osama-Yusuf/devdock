@@ -29,6 +29,7 @@
     const x0 = e.clientX, y0 = e.clientY;
     let ghost = null;
     const move = ev => {
+      if (ev.buttons === 0) return up(ev, true); // let go outside the window: no drop, nothing left listening
       if (!ghost) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return; // a click stays a click
         ghost = document.createElement('div');
@@ -42,12 +43,15 @@
       ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 14}px)`;
       el.classList.toggle('over', over(ev.clientX, ev.clientY));
     };
-    const up = ev => {
+    const up = (ev, lost) => {
       window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
       if (!ghost) return;
-      // the click that ends a drag isn't a click on whatever is under it
-      window.addEventListener('click', c => { c.stopPropagation(); c.preventDefault(); }, { capture: true, once: true });
-      const hit = over(ev.clientX, ev.clientY);
+      // the click that ends a drag isn't a click on whatever is under it; gone right after, so it
+      // never eats a later one when no click came
+      const eat = c => { c.stopPropagation(); c.preventDefault(); };
+      window.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', eat, { capture: true }), 0);
+      const hit = !lost && over(ev.clientX, ev.clientY);
       el.classList.remove('dragging', 'over');
       document.body.classList.remove('bin-dragging');
       drag = null;
@@ -74,7 +78,9 @@
   }
 
   function review() {
-    if (!items.length || document.querySelector('.st-review-ov')) return;
+    // a drop still being checked would land after the sheet is drawn: wait for it
+    if (!items.length || el.classList.contains('checking') || document.querySelector('.st-review-ov')) return;
+    const plan = [...items]; // only what the sheet shows can move
     const r0 = reviewer();
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';
@@ -100,14 +106,15 @@
       items = items.filter(i => i.path !== out); paint();
       if (!items.length) return close();
       e.target.closest('li').remove();
-      $('#binTotal').textContent = fmt(total()); $('#binGo').textContent = `Move to the Trash · ${fmt(total())}`;
+      const left = plan.filter(p => items.includes(p)).reduce((s, i) => s + i.size, 0);
+      $('#binTotal').textContent = fmt(left); $('#binGo').textContent = `Move to the Trash · ${fmt(left)}`;
     });
     $('#binCancel').onclick = close;
     if ($('#binAsk')) $('#binAsk').onclick = async () => {
       const request = `DevDock is about to move ${items.length === 1 ? 'this' : `these ${items.length}`} to the Trash. Look inside each and tell me if any isn't safe to lose: work that isn't committed, pushed, synced or backed up, files an app or project still needs, or anything that can't be downloaded or rebuilt. Say plainly which are fine.`;
       $('#binAsk').disabled = true;
       const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
-        items: items.slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmt(i.size) } })) });
+        items: plan.filter(p => items.includes(p)).slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmt(i.size) } })) });
       if (!res) { $('#binAsk').disabled = false; return; }
       close();
       window.DevDockAgents?.show(res.id, { agent: r0.id, label: r0.label, request, readOnly: true });
@@ -117,8 +124,9 @@
       ov.querySelectorAll('.bin-x').forEach(b => b.remove());
       $('.st-review-btns').innerHTML = '<span class="st-running">Moving to the Trash…</span>';
       let moved = 0, failed = 0;
-      for (const i of [...items]) {
+      for (const i of plan.filter(p => items.includes(p))) {
         const li = ov.querySelector(`li[data-path="${CSS.escape(i.path)}"]`);
+        if (!li) continue;
         const r = await sourceAction('storage', 'trash', { path: i.path });
         if (r) { li.classList.add('done'); moved += r.size || i.size; items = items.filter(x => x !== i); }
         else { li.classList.add('failed'); failed++; }

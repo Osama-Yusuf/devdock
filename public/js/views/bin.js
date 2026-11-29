@@ -21,8 +21,9 @@
     el.querySelector('.bin-n').textContent = n || '';
   }
 
-  // the pointer is over the bin, with some room to spare
-  const over = (x, y) => { const r = el.querySelector('.bin-can').getBoundingClientRect(), m = 36; return x > r.left - m && x < r.right + m && y > r.top - m && y < r.bottom + m; };
+  // the pointer is over the bin, the whole of it with room to spare: it grows as a drag starts,
+  // so the can alone would slide out from under a pointer aimed at it
+  const over = (x, y) => { const r = el.getBoundingClientRect(), m = 40; return x > r.left - m && x < r.right + m && y > r.top - m && y < r.bottom + m; };
 
   function start(e, item) {
     if (e.button !== 0 || !el) return;
@@ -54,6 +55,7 @@
       const hit = !lost && over(ev.clientX, ev.clientY);
       el.classList.remove('dragging', 'over');
       document.body.classList.remove('bin-dragging');
+      window.dispatchEvent(new Event('devdock-bin-end')); // the map lets go of what it kept lit
       drag = null;
       hit ? drop(item, ghost) : (ghost.classList.add('gone'), setTimeout(() => ghost.remove(), 220));
     };
@@ -62,8 +64,8 @@
 
   async function drop(item, ghost) {
     const can = el.querySelector('.bin-can').getBoundingClientRect();
-    const fly = () => { ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; setTimeout(() => ghost.remove(), 400); };
-    const no = msg => { ghost.classList.add('gone'); setTimeout(() => ghost.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); if (msg) showToast(msg, 'warn'); };
+    const fly = () => { if (!ghost) return; ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; setTimeout(() => ghost.remove(), 400); };
+    const no = msg => { ghost?.classList.add('gone'); setTimeout(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); if (msg) showToast(msg, 'warn'); };
     const parent = items.find(i => inside(item.path, i.path) || i.path === item.path);
     if (parent) return no(parent.path === item.path ? 'Already in the bin' : `Already in the bin, inside ${parent.name}`);
     el.classList.add('checking');
@@ -154,10 +156,12 @@
         <div class="bin-info"></div><button class="st-go bin-review">Review</button><button class="bin-clear" title="Empty the bin: nothing is touched" aria-label="Empty the bin">×</button>`;
       host.appendChild(el);
       el.querySelector('.bin-review').onclick = review;
-      el.querySelector('.bin-can').onclick = () => items.length ? review() : showToast('Drag a ring, a box or a row here to collect it', 'info');
+      el.querySelector('.bin-can').onclick = review;
       el.querySelector('.bin-clear').onclick = () => { items = []; paint(); };
       paint();
     },
     drag: start,
+    // from a menu: into the bin like a drop, so every trash goes through the same review
+    add(item) { if (el) drop(item, null); },
   };
 })();

@@ -1,0 +1,198 @@
+//! Storage → Apps: every installed app with its size, when it was last opened, and what it
+//! left in ~/Library. Uninstalling moves the app and the leftovers you pick to the Trash, so
+//! Put Back undoes it. A leftover is offered only when its name is the app's bundle id
+//! (checked) or exactly the app's name (unchecked: a name can be shared).
+use crate::util::home;
+use crate::walk::{self, Progress};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Debug)]
+pub struct App { pub id: String, pub path: String, pub name: String, pub names: Vec<String>, pub bid: String, pub version: Option<String>, pub icon: Option<String> }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left { pub path: PathBuf, pub why: String, pub sure: bool }
+
+/// Where apps live; tests point DEVDOCK_STORAGE_ROOT at a folder of their own
+pub fn app_dirs() -> Vec<PathBuf> {
+    match std::env::var("DEVDOCK_STORAGE_ROOT") {
+        Ok(r) => vec![PathBuf::from(r).join("Applications")],
+        Err(_) => vec![PathBuf::from("/Applications"), home().join("Applications")],
+    }
+}
+
+/// ~/Library, where leftovers are looked for. Under DEVDOCK_STORAGE_ROOT only a home inside that
+/// root counts, so a test can never reach the real Library.
+pub fn library() -> Option<PathBuf> {
+    let h = home();
+    match std::env::var("DEVDOCK_STORAGE_ROOT") { Ok(r) => (!r.is_empty() && h.starts_with(&r)).then(|| h.join("Library")), Err(_) => Some(h.join("Library")) }
+}
+
+/// .app bundles in these folders and one folder down (vendors group theirs, like Adobe's). Links are skipped.
+pub fn bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let is_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let is_app = |p: &Path| p.extension().is_some_and(|x| x == "app") && is_dir(p);
+    let mut out = vec![];
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for p in rd.flatten().map(|e| e.path()) {
+            if is_app(&p) { out.push(p); } else if is_dir(&p) {
+                if let Ok(rd) = std::fs::read_dir(&p) { out.extend(rd.flatten().map(|e| e.path()).filter(|q| is_app(q))); }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn short_hash(s: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Name, bundle id, version and icon from Info.plist
+pub fn info(p: &Path) -> Option<App> {
+    let plist = p.join("Contents/Info.plist");
+    let out = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(&plist).output().ok()?;
+    let mut d: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    if d.is_null() {
+        // a plist holding dates or data won't convert to JSON: read the keys one by one
+        let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(&plist).output().ok()
+            .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        d = json!({});
+        for k in ["CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleIconFile"] { if let Some(v) = key(k) { d[k] = json!(v); } }
+    }
+    let s = |k: &str| d[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let bid = s("CFBundleIdentifier")?;
+    let stem = p.file_stem()?.to_string_lossy().into_owned();
+    let mut names = vec![stem.clone()];
+    for k in ["CFBundleName", "CFBundleDisplayName"] { if let Some(n) = s(k) { if !names.iter().any(|x| x.eq_ignore_ascii_case(&n)) { names.push(n); } } }
+    let icon = s("CFBundleIconFile").map(|f| p.join("Contents/Resources").join(if f.ends_with(".icns") { f } else { format!("{f}.icns") }))
+        .filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned());
+    let path = p.to_string_lossy().into_owned();
+    Some(App { id: short_hash(&path), path, name: stem, names, bid, version: s("CFBundleShortVersionString"), icon })
+}
+
+/// Words too common to tie a folder to one app by name
+const GENERIC: [&str; 22] = ["google", "microsoft", "apple", "adobe", "electron", "mozilla", "jetbrains", "crashreporter", "cloudkit", "default",
+    "temp", "logs", "cache", "caches", "data", "helper", "update", "updater", "app", "apps", "code helper", "setup"];
+
+/// Each place an app leaves things, and how a name there points at it.
+/// `b` is the bundle id, lowercased. Containers stay out without Full Disk Access: macOS asks first.
+fn by_bid(dir: &str, n: &str, b: &str) -> bool {
+    let sub = |n: &str| n == b || n.starts_with(&format!("{b}."));
+    match dir {
+        "Application Support" | "Caches" | "Logs" | "HTTPStorages" | "WebKit" | "Application Scripts" | "Containers" => sub(n),
+        "Preferences" | "Preferences/ByHost" | "LaunchAgents" => n.ends_with(".plist") && sub(n),
+        "Saved Application State" => n == format!("{b}.savedstate"),
+        "Group Containers" => n.ends_with(&format!(".{b}")),
+        _ => false,
+    }
+}
+const DIRS: [&str; 12] = ["Application Support", "Caches", "Logs", "HTTPStorages", "WebKit", "Application Scripts", "Preferences", "Preferences/ByHost",
+    "LaunchAgents", "Saved Application State", "Containers", "Group Containers"];
+const BY_NAME: [&str; 3] = ["Application Support", "Caches", "Logs"];
+
+/// What one app left in `lib` (~/Library). `others` are the other installed apps: a folder that's
+/// theirs, or named like one of them too, isn't offered.
+pub fn leftovers(lib: &Path, app: &App, others: &[App], sandbox: bool) -> Vec<Left> {
+    let b = app.bid.to_lowercase();
+    // another copy with the same bundle id reads and writes the same data: none of it is this copy's to take
+    if others.iter().any(|o| o.bid.eq_ignore_ascii_case(&app.bid)) { return vec![]; }
+    let mut out = vec![];
+    for dir in DIRS {
+        if !sandbox && dir.contains("Containers") { continue; }
+        let Ok(rd) = std::fs::read_dir(lib.join(dir)) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let n = name.to_lowercase();
+            // a more specific bundle id that's installed owns it (com.foo.app.helper is its own app)
+            let theirs = |o: &App| { let ob = o.bid.to_lowercase(); ob != b && ob.starts_with(&b) && by_bid(dir, &n, &ob) };
+            if by_bid(dir, &n, &b) && !others.iter().any(theirs) {
+                // a group container is shared by design: other apps from the same developer may use it too
+                out.push(if dir == "Group Containers" { Left { path: e.path(), why: "A group container: other apps from the same developer may share it".into(), sure: false } }
+                    else { Left { path: e.path(), why: format!("Named after its bundle id, {}", app.bid), sure: true } });
+            } else if BY_NAME.contains(&dir) {
+                let Some(x) = app.names.iter().find(|x| x.len() >= 4 && x.eq_ignore_ascii_case(&name) && !GENERIC.contains(&&*x.to_lowercase())) else { continue };
+                let shared = others.iter().any(|o| !o.bid.to_lowercase().starts_with(&b) && (o.names.iter().any(|x| x.eq_ignore_ascii_case(&name)) || o.bid.to_lowercase().split('.').any(|p| p == n)));
+                if !shared { out.push(Left { path: e.path(), why: format!("Named like the app, {x}"), sure: false }); }
+            }
+        }
+    }
+    out
+}
+
+/// Bytes on disk: a folder walked, a file's own blocks
+pub fn size(p: &Path) -> u64 {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+    if m.is_dir() { walk::walk(&p.to_string_lossy(), &[], &Progress::default()).nodes[0].size } else { std::os::unix::fs::MetadataExt::blocks(&m) * 512 }
+}
+
+/// When Spotlight last saw each app opened, ms (None: never, or not indexed)
+pub fn last_used(paths: &[String]) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    for chunk in paths.chunks(200) {
+        let Ok(o) = Command::new("/usr/bin/mdls").args(["-name", "kMDItemLastUsedDate", "-raw"]).args(chunk).output() else { continue };
+        // -raw prints the values NUL-separated: "2026-11-28 10:15:02 +0000" or "(null)"
+        for (p, v) in chunk.iter().zip(String::from_utf8_lossy(&o.stdout).split('\0')) {
+            if let Some(t) = v.get(..19).and_then(|d| crate::detect::parse_time(&format!("{}Z", d.replacen(' ', "T", 1)))) { out.insert(p.clone(), t); }
+        }
+    }
+    out
+}
+
+pub fn left_json(l: &Left, size: u64) -> Value {
+    json!({ "path": l.path.to_string_lossy(), "size": size, "why": l.why, "sure": l.sure })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(bid: &str, names: &[&str]) -> App {
+        App { id: String::new(), path: format!("/Applications/{}.app", names[0]), name: names[0].into(), names: names.iter().map(|s| s.to_string()).collect(), bid: bid.into(), version: None, icon: None }
+    }
+
+    #[test]
+    fn leftovers_match_bundle_id_and_exact_name_only() {
+        let lib = std::env::temp_dir().join(format!("devdock-uninst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lib);
+        for p in ["Application Support/com.acme.Notes", "Application Support/Notes", "Application Support/NotesPlus", "Application Support/Google",
+                  "Caches/com.acme.notes", "Caches/com.acme.notes.helper", "Caches/com.acme.notesx", "Containers/com.acme.Notes",
+                  "Saved Application State/com.acme.Notes.savedState", "Logs/Notes"] { std::fs::create_dir_all(lib.join(p)).unwrap(); }
+        std::fs::create_dir_all(lib.join("Preferences/ByHost")).unwrap();
+        for f in ["Preferences/com.acme.Notes.plist", "Preferences/com.acme.NotesX.plist", "Preferences/ByHost/com.acme.Notes.ABC-123.plist"] { std::fs::write(lib.join(f), "x").unwrap(); }
+        let notes = app("com.acme.Notes", &["Notes"]);
+        let helper = app("com.acme.Notes.helper", &["Notes Helper"]);
+        let names = |v: &[Left]| { let mut v: Vec<String> = v.iter().map(|l| format!("{}{}", l.path.strip_prefix(&lib).unwrap().display(), if l.sure { "" } else { " ?" })).collect(); v.sort(); v };
+        let got = leftovers(&lib, &notes, &[helper.clone()], false);
+        assert_eq!(names(&got), ["Application Support/Notes ?", "Application Support/com.acme.Notes", "Caches/com.acme.notes", "Logs/Notes ?",
+            "Preferences/ByHost/com.acme.Notes.ABC-123.plist", "Preferences/com.acme.Notes.plist", "Saved Application State/com.acme.Notes.savedState"]);
+        // with Full Disk Access its sandbox container comes too
+        assert!(names(&leftovers(&lib, &notes, &[helper.clone()], true)).contains(&"Containers/com.acme.Notes".to_string()));
+        // a name another installed app shares isn't offered
+        let other = app("com.other.notes", &["Notes Pro", "Notes"]);
+        assert!(!names(&leftovers(&lib, &notes, &[other], false)).iter().any(|n| n.ends_with(" ?")));
+        // too generic a name
+        assert!(leftovers(&lib, &app("com.google.Chrome", &["Google"]), &[], false).is_empty());
+        // a second copy of the same app keeps using all of it
+        assert!(leftovers(&lib, &notes, &[app("com.acme.notes", &["Notes 2"])], true).is_empty());
+        // a group container is offered, never picked for you
+        std::fs::create_dir_all(lib.join("Group Containers/TEAM.com.acme.Notes")).unwrap();
+        assert!(leftovers(&lib, &notes, &[], true).iter().any(|l| l.path.ends_with("TEAM.com.acme.Notes") && !l.sure));
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn bundles_finds_apps_one_folder_down_and_skips_links() {
+        let root = std::env::temp_dir().join(format!("devdock-bundles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for p in ["A.app/Contents", "Vendor/B.app/Contents", "Vendor/deeper/C.app", "notes"] { std::fs::create_dir_all(root.join(p)).unwrap(); }
+        std::os::unix::fs::symlink(root.join("A.app"), root.join("Link.app")).unwrap();
+        let got: Vec<String> = bundles(&[root.clone()]).iter().map(|p| p.strip_prefix(&root).unwrap().display().to_string()).collect();
+        assert_eq!(got, ["A.app", "Vendor/B.app"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

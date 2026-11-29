@@ -1,0 +1,166 @@
+// Storage → Apps (sources/uninstall.rs): every installed app with its size, when it was last
+// opened and what it left in ~/Library. Uninstall shows each path first; the app and the
+// leftovers you keep picked go to the Trash, so Put Back undoes it.
+(function () {
+  let list = null, loading = false, err = '', sandbox = true, el = null;
+  let sort = 'size';
+  try { sort = localStorage.getItem('devdock:uninstall-sort') || 'size'; } catch {}
+  const DAY = 864e5;
+  const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
+  const tilde = p => window.tildify ? tildify(p) : p;
+  const leftSize = a => a.left.filter(l => l.sure).reduce((s, l) => s + l.size, 0);
+  const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const I = {
+    trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/>'),
+    app: svg('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 12h8M12 8v8"/>', 22),
+    check: svg('<polyline points="20 6 9 17 4 12"/>', 12),
+    lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>', 12),
+  };
+  const SORTS = [['size', 'Size', (a, b) => b.size + leftSize(b) - a.size - leftSize(a)], ['left', 'Leftovers', (a, b) => leftSize(b) - leftSize(a)],
+    ['used', 'Last opened', (a, b) => (a.used || 0) - (b.used || 0)], ['name', 'Name', (a, b) => a.name.localeCompare(b.name)]];
+
+  function used(a) {
+    if (!a.used) return ['Never opened', 'stale', 'Spotlight has no record of it being opened'];
+    const d = Math.floor((Date.now() - a.used) / DAY);
+    const t = new Date(a.used).toLocaleString();
+    if (d < 1) return ['Opened today', '', t];
+    if (d < 60) return [`Opened ${d} day${d > 1 ? 's' : ''} ago`, '', t];
+    const m = Math.round(d / 30);
+    return [m < 24 ? `Not opened in ${m} months` : `Not opened in ${Math.round(d / 365)} years`, 'stale', t];
+  }
+  const icon = a => a.icon ? `<img class="un-ico" src="/api/bundle-icon/${encodeURIComponent(a.id)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'un-ico un-ico-none',innerHTML:this.dataset.f}))" data-f="${esc(I.app)}">` : `<span class="un-ico un-ico-none">${I.app}</span>`;
+
+  async function load(force) {
+    if (loading || (list && !force)) return;
+    loading = true; err = ''; paint();
+    const r = await sourceAction('storage', 'apps');
+    loading = false;
+    if (r) { list = r.apps; sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
+    paint();
+  }
+
+  function paint() {
+    if (!el) return;
+    if (!list) {
+      el.innerHTML = err ? emptyHero({ title: err, text: 'Try again in a moment.', act: ['Try again', 'DevDockUninstall.reload()'] })
+        : `<div class="un-loading"><span class="un-spin"></span><b>Sizing your apps…</b><span>Each app and what it keeps in your Library</span></div>`;
+      return;
+    }
+    const q = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
+    const shown = list.filter(a => !q || `${a.name} ${a.bid}`.toLowerCase().includes(q)).sort(SORTS.find(s => s[0] === sort)[2]);
+    const total = list.reduce((s, a) => s + a.size, 0), left = list.reduce((s, a) => s + leftSize(a), 0);
+    const max = Math.max(1, ...shown.map(a => a.size + leftSize(a)));
+    el.innerHTML = `
+      <div class="un-head">
+        <div class="un-sum"><b>${list.length} apps</b> take ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
+        <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
+        <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
+      </div>
+      ${sandbox ? '' : `<div class="un-note">${I.lock}<span>Sandboxed apps keep most of their data in Containers, which macOS hides from DevDock. Give it Full Disk Access to include those.</span><button class="linkish" data-act="fda">Open Settings</button></div>`}
+      ${shown.length ? `<div class="un-list">${shown.map(a => {
+        const [u, tone, tip] = used(a), ls = leftSize(a);
+        return `<div class="un-row" data-id="${esc(a.id)}">
+          ${icon(a)}
+          <div class="un-name"><b>${esc(a.name)}</b><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span>
+            <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
+          <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
+          <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : 'no leftovers'}</span></span>
+          <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}">${I.trash}<span>Uninstall</span></button>
+        </div>`;
+      }).join('')}</div>` : emptyMatch('apps')}`;
+  }
+
+
+  function review(id) {
+    const a = list?.find(x => x.id === id);
+    if (!a || document.querySelector('.st-review-ov')) return;
+    const picks = new Set(a.left.filter(l => l.sure).map(l => l.path));
+    const ov = document.createElement('div');
+    ov.className = 'st-review-ov';
+    const sum = () => a.size + a.left.filter(l => picks.has(l.path)).reduce((s, l) => s + l.size, 0);
+    const li = l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" ${picks.has(l.path) ? 'checked' : ''} aria-label="Include ${esc(tilde(l.path))}">
+      <span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span>${l.sure ? '' : `<em>${esc(l.why)}</em>`}</span><b>${fmt(l.size)}</b></li>`;
+    const sure = a.left.filter(l => l.sure), maybe = a.left.filter(l => !l.sure);
+    ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Uninstall ${esc(a.name)}">
+      <div class="un-rv-head">${icon(a)}<div><h3>Uninstall ${esc(a.name)}</h3><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span></div><b class="un-rv-total" id="unTotal">${fmt(sum())}</b></div>
+      <div class="un-open-bar" id="unOpen" hidden></div>
+      <div class="st-plan">
+        <div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
+          <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>
+        ${sure.length ? `<div><div class="st-plan-h">${I.trash}<b>What it left behind</b><span>Named after its bundle id</span><em></em></div><ul>${sure.map(li).join('')}</ul></div>` : ''}
+        ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Maybe its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
+        ${a.left.length ? '' : '<p class="st-fine">It left nothing in your Library that DevDock can tie to it.</p>'}
+      </div>
+      <p class="st-fine">Everything goes to the Trash: Put Back undoes it, and the space comes back when you empty it. Only what's listed and picked is touched.</p>
+      <div class="st-review-btns"><button class="hbtn" id="unCancel">Cancel</button><button class="un-danger" id="unGo">Uninstall</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    requestAnimationFrame(() => ov.classList.add('in'));
+    const $ = s => ov.querySelector(s);
+    const busy = () => !!ov.dataset.running;
+    const close = () => { if (busy()) return; ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); el?.querySelector(`.un-go[data-v="${CSS.escape(a.id)}"]`)?.focus(); };
+    const key = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', key);
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    $('#unCancel').onclick = close;
+    const paintGo = () => { $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `Uninstall · ${fmt(sum())}`; };
+    // open right now: macOS can't trash a running app cleanly, so Quit comes first
+    const paintOpen = () => {
+      const bar = $('#unOpen'), open = a.pid != null;
+      bar.hidden = !open;
+      $('#unGo').disabled = open;
+      if (open) { bar.innerHTML = `<span>${esc(a.name)} is open. Quit it first.</span><button class="hbtn" id="unQuit">Quit ${esc(a.name)}</button>`;
+        $('#unQuit').onclick = async () => {
+          $('#unQuit').disabled = true; $('#unQuit').textContent = 'Quitting…';
+          // the pid fresh from the bundle id, so a reused pid never closes some other app
+          a.pid = (await sourceAction('storage', 'appOpen', { id: a.id }))?.pid ?? null;
+          if (a.pid != null) await sourceAction('apps', 'quit', { pid: a.pid });
+          // it may ask to save first: wait for it to go, up to 10s
+          for (let i = 0; i < 20 && a.pid != null; i++) { await new Promise(r => setTimeout(r, 500)); a.pid = (await sourceAction('storage', 'appOpen', { id: a.id }))?.pid ?? null; }
+          paintOpen(); paint();
+        }; }
+    };
+    paintGo(); paintOpen();
+    ov.addEventListener('change', e => { const p = e.target.dataset.unpick; if (p == null) return; e.target.checked ? picks.add(p) : picks.delete(p); paintGo(); });
+    $('#unGo').onclick = async () => {
+      ov.dataset.running = '1';
+      ov.querySelectorAll('input').forEach(i => i.disabled = true);
+      $('.st-review-btns').innerHTML = '<span class="st-running">Moving to the Trash…</span>';
+      const r = await sourceAction('storage', 'uninstall', { id: a.id, picks: [...picks] });
+      delete ov.dataset.running;
+      if (!r) { $('.st-review-btns').innerHTML = '<button class="hbtn" id="unClose">Close</button>'; $('#unClose').onclick = close; paintOpen(); return; }
+      const moved = new Set(r.moved.map(m => m.path)), failed = new Map(r.failed.map(f => [f.path, f.error]));
+      ov.querySelectorAll('li').forEach(x => {
+        const p = x.dataset.path;
+        if (x.classList.contains('un-lock') || moved.has(p)) x.classList.add('done');
+        else if (failed.has(p)) { x.classList.add('failed'); x.title = failed.get(p); }
+        else x.classList.add('kept');
+      });
+      const freed = r.size + r.moved.reduce((s, m) => s + m.size, 0);
+      $('.un-rv-head h3').textContent = `${a.name} is in the Trash`;
+      $('#unTotal').textContent = fmt(freed);
+      $('.st-review-btns').innerHTML = `${r.failed.length ? `<span class="st-fail">${r.failed.length} couldn't be moved</span>` : ''}<button class="st-go" id="unDone">Done</button>`;
+      $('#unDone').onclick = close; $('#unDone').focus();
+      list = list.filter(x => x.id !== a.id); paint();
+    };
+    $('#unGo').focus();
+  }
+
+  function onClick(e) {
+    const b = e.target.closest('[data-un]');
+    if (!b) return;
+    const { un, v } = b.dataset;
+    if (un === 'sort') { sort = v; try { localStorage.setItem('devdock:uninstall-sort', v); } catch {} paint(); }
+    else if (un === 'reload') load(true);
+    else if (un === 'review') review(v);
+  }
+
+  window.DevDockUninstall = {
+    show(host) {
+      if (el !== host) { el = host; el.addEventListener('click', onClick); }
+      list ? paint() : load();
+    },
+    search() { if (list) paint(); },
+    reload() { load(true); },
+  };
+})();

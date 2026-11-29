@@ -283,17 +283,22 @@ impl Apps {
     pub async fn icon(&self, _c: &Ctx, pid: &str) -> Option<PathBuf> {
         let path = self.last.lock().unwrap().iter().find(|a| a["pid"] == json!(pid)).and_then(|a| s(a, "path"))?;
         let src = self.plist.lock().unwrap().get(&path).and_then(|i| i.icon.clone())?;
-        use sha2::Digest;
-        let hash: String = sha2::Sha256::digest(src.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-        let dir = std::env::temp_dir().join("devdock-icons");
-        let out = dir.join(format!("{hash}.png"));
-        if !out.exists() {
-            std::fs::create_dir_all(&dir).ok()?;
-            let o = out.to_string_lossy().into_owned();
-            if run("/usr/bin/sips", &["-s", "format", "png", "-Z", "64", &src, "--out", &o], secs(10)).await.code != 0 { return None; }
-        }
-        Some(out)
+        png_icon(&src).await
     }
+}
+
+/// An app's .icns as a 64px PNG, made once and kept in the temp folder
+pub async fn png_icon(src: &str) -> Option<PathBuf> {
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(src.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join("devdock-icons");
+    let out = dir.join(format!("{hash}.png"));
+    if !out.exists() {
+        std::fs::create_dir_all(&dir).ok()?;
+        let o = out.to_string_lossy().into_owned();
+        if run("/usr/bin/sips", &["-s", "format", "png", "-Z", "64", src, "--out", &o], secs(10)).await.code != 0 { return None; }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

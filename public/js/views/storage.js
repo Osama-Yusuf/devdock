@@ -634,7 +634,7 @@
           <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns">${reviewer() ? `<button class="hbtn st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''} Check with ${esc(reviewer().label.split(' ')[0])}</button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns">${reviewer() ? `<button class="sel-ask ask-${esc(reviewer().id)} st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask ${esc(reviewer().label)}</span></button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });

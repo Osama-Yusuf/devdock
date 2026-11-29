@@ -13,6 +13,8 @@
   const I = {
     copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
     trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/>'),
+    folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+    check: svg('<path d="M12 2l7 3v6c0 5-3.5 8.5-7 11-3.5-2.5-7-6-7-11V5z"/><polyline points="9 12 11 14 15 10"/>'),
     eye: svg('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'),
   };
   const reviewer = () => { const d = DevDock.sourceData.agents, l = d?.enabled ? d.agents.filter(x => x.installed) : []; return l.find(x => x.id === 'claude') || l[0]; };
@@ -53,20 +55,35 @@
       <div class="un-head">
         <div class="un-sum">${st.groups.length ? `<b>${st.groups.length} file${st.groups.length === 1 ? '' : 's'}</b> you have more than once<span> · ${fmt(waste)} in extra copies</span>` : '<b>No duplicates</b><span> · nothing of 1 MB or more you have twice</span>'}</div>
         <button class="hbtn un-refresh" data-dp="find" style="margin-left:auto" title="Compare again, from the map's last scan">Find again</button>
-        ${np ? `<button class="st-go dp-go" data-dp="review">${I.trash}<span>Trash ${np} cop${np === 1 ? 'y' : 'ies'} · ${fmt(n)}</span></button>` : ''}
+        ${np ? `<button class="st-go dp-go" data-dp="review" title="Opens a review first: nothing moves until you confirm there">Review ${np} cop${np === 1 ? 'y' : 'ies'} · ${fmt(n)}</button>` : ''}
       </div>
       ${shown.length ? `<div class="dp-list">${shown.map(g => {
         const left = g.files.filter(f => !picks.has(f.path)).length;
         return `<div class="dp-g" data-g="${esc(g.id)}">
-          <div class="dp-gh">${I.copy}<b>${esc(base(g.files[0].path))}</b><span>${g.files.length} copies of ${fmt(g.size)}</span><em>${fmt(g.size * (g.files.length - 1))} extra</em></div>
+          <div class="dp-gh"><span class="dp-th">${I.copy}<img loading="lazy" alt="" src="/api/dupe-thumb/${encodeURIComponent(g.id)}" onload="this.parentNode.classList.add('img')" onerror="this.remove()"></span>
+            <span class="dp-gt"><b>${esc(base(g.files[0].path))}</b><span>${g.files.length} copies of ${fmt(g.size)} · <i class="dp-ok" title="Same size and the same SHA-256 of every byte. Right before a copy moves, it's compared byte for byte with the one that stays.">${I.check}Same bytes</i></span></span>
+            <button class="hbtn dp-look" data-dp="look" data-v="${esc(g.id)}" title="Every copy in Quick Look: flip between them with the arrows">${I.eye}<span>Preview</span></button>
+            ${reviewer() ? `<button class="hbtn dp-look" data-dp="ask" data-v="${esc(g.id)}" title="${esc(reviewer().label)} opens the copies and says if they match and which to keep. Read-only.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask</span></button>` : ''}
+            <em>${fmt(g.size * (g.files.length - 1))} extra</em></div>
           ${g.files.map(f => {
             const on = picks.has(f.path), last = !on && left === 1;
             return `<label class="dp-f${on ? ' on' : ''}"><input type="checkbox" data-dp-pick="${esc(f.path)}" ${on ? 'checked' : ''} ${last ? 'disabled title="The copy you keep: pick another to keep first"' : ''} aria-label="Trash ${esc(tilde(f.path))}">
               <span class="dp-p"><b>${esc(base(f.path))}</b><span title="${esc(f.path)}">${esc(dir(f.path))}</span></span>
               <span class="dp-d">${on ? '<em class="dp-out">To the Trash</em>' : '<em class="dp-keep">Keeps</em>'}${date(f.mtime)}</span>
-              <button class="dp-eye" data-dp="reveal" data-v="${esc(f.path)}" title="Show in Finder" aria-label="Show in Finder">${I.eye}</button></label>`;
+              <button class="dp-eye" data-dp="reveal" data-v="${esc(f.path)}" title="Show in Finder" aria-label="Show in Finder">${I.folder}</button></label>`;
           }).join('')}</div>`;
       }).join('')}</div>` : st.groups.length ? emptyMatch('duplicates') : ''}`;
+  }
+
+  // the agent opens each copy and the one that stays: are they the same, and is the right one staying?
+  async function ask(rows, picked = true) {
+    const r0 = reviewer(), top = [...rows].sort((a, b) => b.g.size - a.g.size).slice(0, 40); // the agent takes 40 items
+    const request = `DevDock found these files as duplicates (same size, same SHA-256)${picked ? ' and would move each to the Trash' : ', none picked to go yet'}, keeping the copy listed as "kept"${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. For each: open it and the kept copy and confirm they really are the same, then tell me if trashing it could break something: a file an app or project expects at that path, or this copy being the one in the right place while the kept one is the stray. Say plainly which are fine.`;
+    const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
+      items: top.map(({ g, f, keep }) => ({ kind: 'file', name: tilde(f.path), facts: { path: f.path, size: fmt(g.size), kept: keep.path, modified: date(f.mtime), keptModified: date(keep.mtime) } })) });
+    if (!res) return false;
+    window.DevDockAgents?.show(res.id, { agent: r0.id, label: r0.label, request, readOnly: true });
+    return true;
   }
 
   function review() {
@@ -79,7 +96,7 @@
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Trash duplicates">
       <div class="un-rv-head"><span class="un-ico un-ico-none">${I.copy}</span><div><h3>Trash ${rows.length} extra cop${rows.length === 1 ? 'y' : 'ies'}</h3><span>One of each stays where it is</span></div><b class="un-rv-total" id="dpTotal">${fmt(total)}</b></div>
       <div class="st-plan"><ul>${rows.map(({ g, f, keep }) => `<li data-path="${esc(f.path)}"><span class="un-lp"><span class="st-plan-p" title="${esc(f.path)}">${esc(tilde(f.path))}</span><em>Same as ${esc(tilde(keep.path))}, which stays</em></span><b>${fmt(g.size)}</b></li>`).join('')}</ul></div>
-      <p class="st-fine">Each copy is checked again, byte for byte, right before it moves: one that changed since, or whose kept copy is gone, stays. Everything goes to the Trash: Put Back undoes it.</p>
+      <p class="st-fine">Found by size and a SHA-256 of every byte. Right before each copy moves, DevDock compares it byte for byte with the copy that stays: one that differs, or whose kept copy is gone, stays put. Everything goes to the Trash: Put Back undoes it.</p>
       <div class="st-review-btns">${r0 ? `<button class="sel-ask ask-${esc(r0.id)} st-ask" id="dpAsk" title="${esc(r0.label)} looks at each copy and the one that stays, and flags anything that isn't safe to trash. Read-only.">${window.DevDockGlyph?.(r0.id) || ''}<span>Ask ${esc(r0.label)}</span></button>` : ''}<button class="hbtn" id="dpCancel">Cancel</button><button class="st-go" id="dpGo">Move to the Trash · ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
@@ -90,17 +107,7 @@
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     $('#dpCancel').onclick = close;
-    if ($('#dpAsk')) $('#dpAsk').onclick = async () => {
-      const top = [...rows].sort((a, b) => b.g.size - a.g.size).slice(0, 40); // the agent takes 40 items
-      const request = `DevDock is about to move these duplicate files to the Trash. Each has the same bytes as the copy listed as "kept", which stays where it is${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. Check each and tell me if trashing it could break something: a file an app or project expects at that path, or a copy that's the one in the right place while the kept one is the stray. Say plainly which are fine.`;
-      $('#dpAsk').disabled = true;
-      const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
-        items: top.map(({ g, f, keep }) => ({ kind: 'file', name: tilde(f.path), facts: { path: f.path, size: fmt(g.size), kept: keep.path, modified: date(f.mtime) } })) });
-      if ($('#dpAsk')) $('#dpAsk').disabled = false;
-      if (!res) return;
-      close();
-      window.DevDockAgents?.show(res.id, { agent: r0.id, label: r0.label, request, readOnly: true });
-    };
+    if ($('#dpAsk')) $('#dpAsk').onclick = async () => { $('#dpAsk').disabled = true; if (await ask(rows)) close(); else if ($('#dpAsk')) $('#dpAsk').disabled = false; };
     $('#dpGo').onclick = async () => {
       ov.dataset.running = '1';
       $('.st-review-btns').innerHTML = '<span class="st-running">Checking and moving…</span>';
@@ -130,6 +137,14 @@
     if (dp === 'find') poll(true);
     else if (dp === 'review') review();
     else if (dp === 'reveal') sourceAction('storage', 'dupesReveal', { path: v });
+    else if (dp === 'look') sourceAction('storage', 'dupesLook', { id: v });
+    else if (dp === 'ask') {
+      const g = st.groups.find(x => x.id === v); if (!g) return;
+      // as it stands: the picked copies against the one kept, or every copy against the oldest if none is picked
+      const keep = g.files.find(f => !picks.has(f.path)), mine = g.files.filter(f => picks.has(f.path));
+      const k = keep || g.files[0], rows = (mine.length ? mine : g.files.filter(f => f !== k)).map(f => ({ g, f, keep: k }));
+      b.disabled = true; ask(rows, mine.length > 0).finally(() => { b.disabled = false; });
+    }
   }
   function onChange(e) {
     const p = e.target.dataset.dpPick;

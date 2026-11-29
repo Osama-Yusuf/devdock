@@ -78,6 +78,7 @@ pub fn router() -> Router {
         .route("/api/open-terminal", post(open_terminal))
         .route("/api/app-icon/{pid}", get(app_icon))
         .route("/api/bundle-icon/{id}", get(bundle_icon))
+        .route("/api/dupe-thumb/{id}", get(dupe_thumb))
         .route("/api/machines/{id}/picture", get(picture))
         .route("/api/sources/{id}/open-in-terminal", post(open_in_terminal))
         .route("/api/sources/{id}/{action}", post(source_action))
@@ -270,6 +271,14 @@ async fn bundle_icon(Path(id): Path<String>) -> Response {
     let src = ctx().sources.storage.app_icon(&id);
     match match src { Some(s) => crate::sources::apps::png_icon(&s).await, None => None } {
         Some(f) => { let mut r = file(f).await; r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=86400")); r }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn dupe_thumb(Path(id): Path<String>) -> Response {
+    let src = ctx().sources.storage.dupe_file(&id);
+    match match src { Some(s) => crate::sources::dupes::thumb(&s).await, None => None } {
+        Some(f) => file(f).await,
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

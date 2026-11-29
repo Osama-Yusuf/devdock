@@ -40,12 +40,12 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
         under_home[i] = inside || p == home;
         let name = n.name.to_lowercase();
         ok[i] = (p == home || (inside && ok[parent]))
-            && !(i != 0 && (name.starts_with('.') || PACKAGES.iter().any(|x| name.ends_with(x)))) && !project(t, i, home) && !n.folded
+            && !(i != 0 && (name.starts_with('.') || name.contains("cache") || PACKAGES.iter().any(|x| name.ends_with(x)))) && !project(t, i, home) && !n.folded
             && !format!("{p}/").starts_with(&lib);
         if !ok[i] { continue; }
         // the scan keeps a folder's 24 biggest files: a full folder may have more worth a look
         let names: Vec<String> = if n.big.len() >= 24 { list(&p) } else { n.big.iter().map(|b| b.0.to_string()).collect() };
-        out.extend(names.into_iter().filter(|f| !f.starts_with('.')).map(|f| format!("{p}/{f}")));
+        out.extend(names.into_iter().filter(|f| !f.starts_with('.') && !hashed(f)).map(|f| format!("{p}/{f}")));
     }
     out
 }
@@ -59,6 +59,42 @@ fn project(t: &Tree, i: usize, home: &str) -> bool {
     const MAC: [&str; 7] = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"];
     let mine = t.path(n.parent) == home && MAC.iter().any(|m| m.eq_ignore_ascii_case(&n.name));
     n.kids.iter().any(|k| &*t.nodes[*k as usize].name == ".git") || (n.markers != 0 && !mine)
+}
+
+/// Named by its own hash (23c993cc883d900ef1…): a tool's content store, not a file of yours
+fn hashed(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    // all digits is an id (a Discord or tweet id), not a hash
+    stem.len() >= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()) && stem.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// The double check before a copy goes: every byte against the copy that stays, not a hash
+pub fn same_bytes(a: &Path, b: &Path) -> bool {
+    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut ra, mut rb) = (std::io::BufReader::with_capacity(1 << 20, fa), std::io::BufReader::with_capacity(1 << 20, fb));
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = match ra.read(&mut x) { Ok(n) => n, Err(_) => return false };
+        if n == 0 { return rb.read(&mut y[..1]).is_ok_and(|m| m == 0); }
+        if rb.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] { return false; }
+    }
+}
+
+/// Quick Look's own thumbnail (pictures, PDFs, video frames, text), so you can see they match
+pub async fn thumb(path: &str) -> Option<std::path::PathBuf> {
+    // a file changed at the same path is a new picture; one Quick Look can't draw is asked once
+    let m = std::fs::metadata(path).ok()?;
+    let key: String = Sha256::digest(format!("{path}\0{}\0{}", m.len(), m.mtime()).as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join("devdock-thumbs").join(key);
+    let find = |d: &Path| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "png"));
+    if dir.exists() { return find(&dir); }
+    // drawn aside, then moved in whole: a second ask meanwhile draws its own instead of finding an empty folder
+    static N: AtomicU64 = AtomicU64::new(0);
+    let part = dir.with_extension(format!("part{}", N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&part).ok()?;
+    crate::util::run("/usr/bin/qlmanage", &["-t", "-s", "240", "-o", &part.to_string_lossy(), path], std::time::Duration::from_secs(10)).await;
+    if std::fs::rename(&part, &dir).is_err() { let _ = std::fs::remove_dir_all(&part); }
+    find(&dir)
 }
 
 fn list(dir: &str) -> Vec<String> {
@@ -132,15 +168,22 @@ mod tests {
         fs::write(h.join("code/app/package.json"), "{}").unwrap();
         fs::write(h.join("myapp/package.json"), "{}").unwrap();
         fs::write(h.join("myapp/a.mov"), &a).unwrap();
+        fs::create_dir_all(h.join("bench/caches")).unwrap();
+        fs::write(h.join("bench/caches/a.mov"), &a).unwrap();
+        fs::write(h.join("Downloads/23c993cc883d900ef1aa"), &a).unwrap(); // a content store's name
+        assert!(!hashed("1187365328745226240.jpg") && hashed("23c993cc883d900ef1aa") && !hashed("IMG_1.jpg"));
         fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());
-        assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains(".photoslibrary")), "{c:?}");
+        assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains("/caches/") && !p.contains("23c993") && !p.contains(".photoslibrary")), "{c:?}");
         let g = find(c, &Prog::default());
         assert_eq!(g.len(), 1, "{g:?}");
         let names: Vec<&str> = g[0].files.iter().map(|f| f.0.rsplit('/').next().unwrap()).collect();
         assert_eq!(g[0].files.len(), 2, "one of a.mov and its hard link, plus the copy: {names:?}");
         assert!(names.contains(&"a copy.mov") && !names.contains(&"b.mov"));
+        assert!(same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/old/a copy.mov")));
+        assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/b.mov")), "same size and head, one byte apart");
+        assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("code/app/package.json")));
         fs::remove_dir_all(&t).unwrap();
     }
 }

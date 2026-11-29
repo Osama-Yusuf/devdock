@@ -485,8 +485,11 @@ impl Storage {
     /// once a week the package managers' download caches cleaned (a fresh scan first)
     pub async fn auto(&'static self, c: &'static Ctx, notify: fn(&str, &str)) {
         if c.demo || self.auto_busy.swap(true, Ordering::Relaxed) { return; }
+        // let go even if a check panics, or the alert and the clean stop until a restart
+        struct Free(&'static AtomicBool);
+        impl Drop for Free { fn drop(&mut self) { self.0.store(false, Ordering::Relaxed); } }
+        let _free = Free(&self.auto_busy);
         self.auto_inner(c, notify).await;
-        self.auto_busy.store(false, Ordering::Relaxed);
     }
 
     async fn auto_inner(&self, c: &Ctx, notify: fn(&str, &str)) {

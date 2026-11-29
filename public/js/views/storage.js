@@ -458,7 +458,9 @@
     view.querySelector('#stCleanN').textContent = s.clean ? fmt(s.clean, true) : '';
     paintNotes();
     const empty = view.querySelector('#stEmpty');
-    empty.hidden = !!tree;
+    // every scan gets the radar; a rescan shows it over the old map, dimmed
+    empty.hidden = !!tree && !sc.running;
+    empty.classList.toggle('over', !!tree);
     const mode = sc.running ? 'scan' : 'idle';
     if (empty.dataset.mode !== mode) { // rewriting it on every tick restarts the spin
       empty.dataset.mode = mode;
@@ -579,7 +581,7 @@
           <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns">${reviewer() ? `<button class="hbtn st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''} Ask ${esc(reviewer().label)} to check</button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns">${reviewer() ? `<button class="hbtn st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''} Check with ${esc(reviewer().label.split(' ')[0])}</button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });

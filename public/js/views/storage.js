@@ -192,7 +192,7 @@
   }
 
   // ── drawing ──
-  let canvas, ctx, shapes = [], hot = null, anim = null, W = 0, H = 0;
+  let canvas, ctx, shapes = [], hot = null, anim = null, W = 0, H = 0, dragSrc = null;
   const ease = t => 1 - Math.pow(1 - t, 3);
   const inOut = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   function size() {
@@ -401,6 +401,9 @@
       <div class="st-foot" id="stFoot" hidden></div>`;
     canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
     canvas.addEventListener('mousemove', e => {
+      // dragging: what's lit is what you picked up, not what you pass over
+      if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } view.querySelector('#stTip').hidden = true; return; }
+      if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
       canvas.style.cursor = s === 'center' && tree?.path !== '/' || h?.node?.d && h.path ? 'pointer' : 'default';
@@ -414,9 +417,16 @@
     // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
     canvas.addEventListener('mousedown', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
-      if (s && s !== 'center' && s.path && !s.node.v) window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
+      if (!s || s === 'center' || !s.path || s.node.v) return;
+      e.preventDefault(); // no text selection while it's dragged
+      dragSrc = s;
+      window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
     });
-    canvas.addEventListener('mouseleave', () => { hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true; });
+    window.addEventListener('devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
+    canvas.addEventListener('mouseleave', () => {
+      if (document.body.classList.contains('bin-dragging')) return; // on its way to the bin: stays lit
+      hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true;
+    });
     canvas.addEventListener('click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
@@ -449,7 +459,7 @@
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
     else if (act === 'copy') copyText(path, 'Path');
-    else if (act === 'trash') trashOne(path);
+    else if (act === 'bin') { const s = shapes.find(x => x.path === path); if (s) window.DevDockBin?.add({ path, name: s.node.n, size: s.node.s, color: s.fill }); }
     else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : (openGroups.add(v), opening = v); renderClean(); opening = null; }
     else if (act === 'allg') {
       // only what the search shows: Pick all never picks something you can't see
@@ -549,7 +559,7 @@
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
         <button data-act="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-act="copy" data-path="${esc(s.path)}">Copy path</button>
-        <div class="actions-divider"></div><button class="danger" data-act="trash" data-path="${esc(s.path)}">Move to Trash…</button></div>` : '<span></span>';
+        <div class="actions-divider"></div><button class="danger" data-act="bin" data-path="${esc(s.path)}">Add to the bin</button></div>` : '<span></span>';
       return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${i}" ${n.d && can && !n.fold && !n.closed ? `data-act="open" data-path="${esc(s.path)}"` : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
@@ -557,22 +567,15 @@
         <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
     }).join('');
     view.querySelectorAll('.st-row').forEach(r => {
-      r.addEventListener('mouseenter', () => { hot = top[+r.dataset.i]; draw(); });
+      r.addEventListener('mouseenter', () => { if (document.body.classList.contains('bin-dragging')) return; hot = top[+r.dataset.i]; draw(); });
       r.addEventListener('mousedown', e => {
         const s = top[+r.dataset.i];
-        if (s.path && !s.node.v && !e.target.closest('.actions-trigger, .actions-menu')) window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
+        if (s.path && !s.node.v && !e.target.closest('.actions-trigger, .actions-menu')) e.preventDefault(), window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
       });
     });
     view.querySelector('#stList').onmouseleave = () => { hot = null; draw(); };
   }
   function highlight() { view.querySelectorAll('.st-row').forEach(r => r.classList.toggle('hot', !!hot && hot.path != null && r.dataset.path === hot.path)); }
-
-  async function trashOne(path) {
-    const s = shapes.find(x => x.path === path);
-    if (!await confirmDialog(`Move ${path.split('/').pop()} to the Trash?`, `${fmt(s?.node.s)} · ${tilde(path)}\nPut it back from the Trash if you need it. The space comes back when you empty the Trash.`, 'Move to Trash')) return;
-    const r = await sourceAction('storage', 'trash', { path });
-    if (r) { showToast(`Moved to the Trash · ${fmt(r.size)}`); const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t); }
-  }
 
   // ── Clean ──
   let opening = null; // the group just opened: only its rows play their entrance

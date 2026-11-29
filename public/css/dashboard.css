@@ -2542,3 +2542,4 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .search-filter-row .cleanup-btn, .search-filter-row .view-tools > button, .search-filter-row .view-tools .madd {
   height: var(--bar-h); box-sizing: border-box; border-radius: 8px; }
 .search-filter-row .filter-select { padding-top: 0; padding-bottom: 0; font-size: .82rem; }
+.search-filter-row .seg { height: var(--bar-h); box-sizing: border-box; align-items: center; }

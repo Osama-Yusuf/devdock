@@ -2643,3 +2643,5 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .dp-out { color: #fca5a5; background: rgba(239,68,68,.12); }
 .dp-eye { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; }
 .dp-eye:hover { background: var(--bg-hover); color: var(--text); }
+.un-k-data .st-plan-h b { color: #fbbf24; }
+.un-warn { margin: 2px 0 8px; padding: 8px 12px; border-radius: 10px; font-size: .76rem; color: #fcd34d; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.22); }

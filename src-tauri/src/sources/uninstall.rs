@@ -13,7 +13,7 @@ use std::process::Command;
 pub struct App { pub id: String, pub path: String, pub name: String, pub names: Vec<String>, pub bid: String, pub version: Option<String>, pub icon: Option<String> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Left { pub path: PathBuf, pub why: String, pub sure: bool }
+pub struct Left { pub path: PathBuf, pub why: String, pub sure: bool, pub kind: &'static str }
 
 /// Where apps live; tests point DEVDOCK_STORAGE_ROOT at a folder of their own
 pub fn app_dirs() -> Vec<PathBuf> {
@@ -122,6 +122,18 @@ const DIRS: [&str; 12] = ["Application Support", "Caches", "Logs", "HTTPStorages
     "LaunchAgents", "Saved Application State", "Containers", "Group Containers"];
 const BY_NAME: [&str; 3] = ["Application Support", "Caches", "Logs"];
 
+/// What losing it costs. cache: rebuilds by itself. settings: preferences, cookies and window
+/// state, so it starts like new and you sign in again. data: what the app made or keeps for you
+/// (documents, recordings, keys, local databases, a browser profile, a web app's local storage)
+/// that may exist nowhere else.
+pub fn kind(dir: &str) -> &'static str {
+    match dir {
+        "Caches" | "Logs" => "cache",
+        "Preferences" | "Preferences/ByHost" | "LaunchAgents" | "Application Scripts" | "HTTPStorages" | "Saved Application State" => "settings",
+        _ => "data",
+    }
+}
+
 /// What one app left in `lib` (~/Library). `others` are the other installed apps: a folder that's
 /// theirs, or named like one of them too, isn't offered.
 pub fn leftovers(lib: &Path, app: &App, others: &[App], sandbox: bool) -> Vec<Left> {
@@ -139,12 +151,12 @@ pub fn leftovers(lib: &Path, app: &App, others: &[App], sandbox: bool) -> Vec<Le
             let theirs = |o: &App| { let ob = o.bid.to_lowercase(); ob != b && ob.starts_with(&b) && by_bid(dir, &n, &ob) };
             if by_bid(dir, &n, &b) && !others.iter().any(theirs) {
                 // a group container is shared by design: other apps from the same developer may use it too
-                out.push(if dir == "Group Containers" { Left { path: e.path(), why: "A group container: other apps from the same developer may share it".into(), sure: false } }
-                    else { Left { path: e.path(), why: format!("Named after its bundle id, {}", app.bid), sure: true } });
+                out.push(if dir == "Group Containers" { Left { path: e.path(), why: "A group container: other apps from the same developer may share it".into(), sure: false, kind: kind(dir) } }
+                    else { Left { path: e.path(), why: format!("Named after its bundle id, {}", app.bid), sure: true, kind: kind(dir) } });
             } else if BY_NAME.contains(&dir) {
                 let Some(x) = app.names.iter().find(|x| x.len() >= 4 && x.eq_ignore_ascii_case(&name) && !GENERIC.contains(&&*x.to_lowercase())) else { continue };
                 let shared = others.iter().any(|o| !o.bid.to_lowercase().starts_with(&b) && (o.names.iter().any(|x| x.eq_ignore_ascii_case(&name)) || o.bid.to_lowercase().split('.').any(|p| p == n)));
-                if !shared { out.push(Left { path: e.path(), why: format!("Named like the app, {x}"), sure: false }); }
+                if !shared { out.push(Left { path: e.path(), why: format!("Named like the app, {x}"), sure: false, kind: kind(dir) }); }
             }
         }
     }
@@ -171,7 +183,7 @@ pub fn last_used(paths: &[String]) -> HashMap<String, i64> {
 }
 
 pub fn left_json(l: &Left, size: u64) -> Value {
-    json!({ "path": l.path.to_string_lossy(), "size": size, "why": l.why, "sure": l.sure })
+    json!({ "path": l.path.to_string_lossy(), "size": size, "why": l.why, "sure": l.sure, "kind": l.kind })
 }
 
 #[cfg(test)]
@@ -204,6 +216,10 @@ mod tests {
         assert!(!names(&leftovers(&lib, &notes, &[other], false)).iter().any(|n| n.ends_with(" ?")));
         // too generic a name
         assert!(leftovers(&lib, &app("com.google.Chrome", &["Google"]), &[], false).is_empty());
+        // what losing each costs
+        let k = |end: &str| got.iter().find(|l| l.path.ends_with(end)).unwrap().kind;
+        assert_eq!((k("Caches/com.acme.notes"), k("Preferences/com.acme.Notes.plist"), k("Application Support/com.acme.Notes"), k("Logs/Notes")), ("cache", "settings", "data", "cache"));
+        assert_eq!((kind("HTTPStorages"), kind("Saved Application State"), kind("WebKit"), kind("Containers"), kind("Group Containers")), ("settings", "settings", "data", "data", "data"));
         // a second copy of the same app keeps using all of it
         assert!(leftovers(&lib, &notes, &[app("com.acme.notes", &["Notes 2"])], true).is_empty());
         // a group container is offered, never picked for you

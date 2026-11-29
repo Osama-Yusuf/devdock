@@ -178,7 +178,7 @@ impl Storage {
                 let size = match sizes.get(&a.path) { Some((m, s)) if *m == mt => *s, _ => { let s = uninstall::size(Path::new(&a.path)); sizes.insert(a.path.clone(), (mt, s)); s } };
                 let others: Vec<uninstall::App> = list.iter().filter(|o| o.path != a.path).cloned().collect();
                 let left: Vec<Value> = lib.as_ref().map(|lib| uninstall::leftovers(lib, a, &others, sandbox)).unwrap_or_default().iter().map(|l| uninstall::left_json(l, uninstall::size(&l.path))).collect();
-                json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size, "admin": uninstall::needs_admin(Path::new(&a.path)),
+                json!({ "id": a.id, "path": a.path, "name": a.name, "bid": a.bid, "version": a.version, "icon": a.icon.is_some(), "size": size, "admin": uninstall::needs_admin(Path::new(&a.path)), "protected": uninstall::protected(Path::new(&a.path)),
                         "used": used.get(&a.path), "left": left })
             }).collect();
             (list, sizes, out)
@@ -204,6 +204,7 @@ impl Storage {
             (app, list)
         }).await.map_err(|e| ApiErr::new(500, e.to_string()))?;
         let app = app.ok_or_else(|| ApiErr::gone("That app isn't installed any more"))?;
+        if uninstall::protected(Path::new(&app.path)) { return Err(ApiErr::bad(format!("macOS protects {}: it can't be removed", app.name))); }
         if open_pid(c, &app.bid).await.is_some() { return Err(ApiErr::bad(format!("Quit {} first", app.name))); }
         let others: Vec<uninstall::App> = others.into_iter().filter(|o| o.path != app.path).collect();
         let path = app.path.clone();

@@ -65,7 +65,7 @@
             <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
           <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
           <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : 'no leftovers'}</span></span>
-          <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}">${I.trash}<span>Uninstall</span></button>
+          <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}"${a.protected ? ' disabled title="Part of macOS: System Integrity Protection keeps it"' : ''}>${I.trash}<span>Uninstall</span></button>
         </div>`;
       }).join('')}</div>` : emptyMatch('apps')}`;
   }

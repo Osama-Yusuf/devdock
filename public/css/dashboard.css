@@ -2605,3 +2605,5 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .un-admin { display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px; border-radius: 10px; font-size: .76rem; line-height: 1.45; color: var(--text-muted);
   background: color-mix(in srgb, var(--accent) 7%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
 .un-admin svg { flex: none; margin-top: 2px; color: var(--accent); }
+.un-go:disabled { opacity: .4; cursor: default; pointer-events: auto; }
+.un-row:hover .un-go:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }

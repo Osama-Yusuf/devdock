@@ -1132,9 +1132,10 @@
     function fillAgentEffort() {
       const id = $('agentSelect').value, o = agentModelData?.[id] || { models: [], efforts: [] };
       const m = o.models.find(x => x.id === $('agentModel').value);
-      const list = m?.efforts?.length ? m.efforts : o.efforts;
       const saved = currentSettings.agentEffort?.[id] || '';
-      $('agentEffort').innerHTML = '<option value="">Default</option>' + list.map(e => `<option value="${e}">${EFFORT[e] || e}</option>`).join('');
+      // until the lists arrive (or if they never do), keep what's saved so another setting's save can't blank it
+      const list = !agentModelData ? (saved ? [saved] : []) : m?.efforts?.length ? m.efforts : o.efforts;
+      $('agentEffort').innerHTML = '<option value="">Default</option>' + list.map(e => `<option value="${esc(e)}">${esc(EFFORT[e] || e)}</option>`).join('');
       $('agentEffort').value = list.includes(saved) ? saved : '';
     }
 

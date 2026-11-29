@@ -51,7 +51,8 @@ fn read_json(f: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to
 /// What each agent can run on, for Settings: Claude's aliases, Codex's own model list (each with
 /// the efforts it takes), and whatever `opencode models` prints. Plus each one's own default.
 async fn models() -> Value {
-    static OPENCODE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+    // a failed or empty `opencode models` is retried after 5 minutes, not on every Settings open
+    static OPENCODE: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);
     let claude_default = read_json(&home().join(".claude/settings.json")).and_then(|v| v["model"].as_str().map(String::from));
     let claude = json!({ "default": claude_default, "efforts": crate::runner::adapters::efforts("claude"), "models": [
         { "id": "fable", "label": "Fable", "desc": "The most capable" },
@@ -69,15 +70,15 @@ async fn models() -> Value {
         .collect();
     let codex = json!({ "default": key("model").map(|m| format!("{m}{}", key("model_reasoning_effort").map(|e| format!(" · {e}")).unwrap_or_default())),
         "efforts": crate::runner::adapters::efforts("codex"), "models": codex_models });
-    let cached = OPENCODE.lock().unwrap().clone();
+    let cached = OPENCODE.lock().unwrap().clone().filter(|(at, l)| !l.is_empty() || at.elapsed().as_secs() < 300);
     let oc = match cached {
-        Some(l) => l,
+        Some((_, l)) => l,
         None => {
             let l: Vec<String> = match find_bin("opencode") {
-                Some(b) => run(&b, &["models"], secs(20)).await.stdout.lines().map(str::trim).filter(|l| crate::runner::adapters::model_ok(l) && l.contains('/')).map(String::from).collect(),
+                Some(b) => run(&b, &["models"], secs(10)).await.stdout.lines().map(str::trim).filter(|l| crate::runner::adapters::model_ok(l) && l.contains('/')).map(String::from).collect(),
                 None => vec![],
             };
-            if !l.is_empty() { *OPENCODE.lock().unwrap() = Some(l.clone()); }
+            *OPENCODE.lock().unwrap() = Some((std::time::Instant::now(), l.clone()));
             l
         }
     };

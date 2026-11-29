@@ -392,20 +392,29 @@
   function bulk(items) {
     const of = k => items.filter(i => i.kind === k).map(i => i.raw);
     const running = of('container').filter(c => !stopped(c) && !c.k8s);
+    const idle = of('container').filter(c => stopped(c) && !c.k8s);
+    // Kubernetes owns its pods: DevDock hands over the kubectl commands instead of changing them
+    const pods = of('container').filter(c => c.k8s), ctx = DevDock.sourceData.containers?.k8sContext;
     const removable = [
       ...of('container').filter(REMOVABLE.containers).map(REMOVE.containers),
       ...of('image').filter(REMOVABLE.images).map(REMOVE.images),
       ...of('volume').filter(REMOVABLE.volumes).map(REMOVE.volumes),
     ];
     const run = async (verb, list, detail) => {
-      if (!await confirmDialog(`${verb} ${plural(list.length, 'item')}?`, list.map(x => x[2]).join(', ') + (detail ? `\n${detail}` : ''), verb)) return false;
+      if (verb !== 'Start' && !await confirmDialog(`${verb} ${plural(list.length, 'item')}?`, list.map(x => x[2]).join(', ') + (detail ? `\n${detail}` : ''), verb)) return false;
       let done = 0;
       for (const [action, params] of list) if (await sourceAction('containers', action, params)) done++;
-      showToast(`${verb === 'Stop' ? 'Stopped' : 'Removed'} ${plural(done, 'item')}`);
+      showToast(`${{ Start: 'Started', Stop: 'Stopped', Restart: 'Restarted' }[verb] || 'Removed'} ${plural(done, 'item')}`);
       return true;
     };
+    const k = c => `kubectl --context ${ctx} -n ${c.k8s.namespace}`;
     return [
+      idle.length && { label: `Start ${idle.length}`, icon: ICON.play, run: () => run('Start', idle.map(c => ['start', { id: c.id }, c.name])) },
+      running.length && { label: `Restart ${running.length}`, icon: ICON.restart, run: () => run('Restart', running.map(c => ['restart', { id: c.id }, c.name])) },
       running.length && { label: `Stop ${running.length}`, icon: ICON.stop, run: () => run('Stop', running.map(c => ['stop', { id: c.id }, c.name])) },
+      pods.length && ctx && { label: 'Copy kubectl logs', icon: ICON.copy, run: () => copyText(pods.map(c => `${k(c)} logs ${c.k8s.pod} -c ${c.k8s.container}`).join('\n'), 'kubectl commands') },
+      pods.length && ctx && { label: 'Copy restart', icon: ICON.copy, title: 'kubectl delete pod: its Deployment starts a fresh one',
+        run: () => copyText(pods.map(c => `${k(c)} delete pod ${c.k8s.pod}`).join('\n'), 'kubectl commands') },
       removable.length && { label: `Remove ${removable.length}`, icon: ICON.trash, danger: true,
         run: () => run('Remove', removable, of('volume').length ? 'Volume data cannot be recovered.' : 'This cannot be undone.') },
     ].filter(Boolean);

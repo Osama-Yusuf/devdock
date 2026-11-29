@@ -137,7 +137,10 @@
   function renderBar() {
     const its = items();
     if (!its.length) { if (barSig) { dock.className = ''; barSig = ''; setTimeout(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
-    actions = view()?.bulk?.(its) || [];
+    // every tab can copy what's selected, whatever else it offers
+    actions = [...(view()?.bulk?.(its) || []), { label: 'Copy', title: 'Copy their names, one per line',
+      icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      run: () => copyText([...new Set(its.map(i => i.name))].join('\n'), its.length > 1 ? 'Names' : 'Name') }];
     const shown = new Set(rows().map(r => r.dataset.key));
     const hidden = [...sel].filter(k => !shown.has(k)).length;
     const agent = currentAgent();
@@ -150,7 +153,7 @@
       <span class="sel-count"><b>${its.length}</b> selected${hidden ? `<span class="sel-hidden" title="Selected, but the search hides them">${hidden} hidden</span>` : ''}</span>
       <button class="sel-x" data-act="clear" title="Clear selection  Esc" aria-label="Clear selection"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       ${actions.length ? '<span class="sel-sep"></span>' : ''}
-      ${actions.map((a, i) => `<button class="sel-act ${a.danger ? 'danger' : ''}" data-act="${i}">${a.icon || ''}${esc(a.label)}</button>`).join('')}
+      ${actions.map((a, i) => `<button class="sel-act ${a.danger ? 'danger' : ''}" data-act="${i}" ${a.title ? `title="${esc(a.title)}"` : ''}>${a.icon || ''}${esc(a.label)}</button>`).join('')}
       ${agentsOn() ? `<span class="sel-sep"></span><button class="sel-ask ask-${esc(agent.id)} ${composerOpen ? 'open' : ''}" data-act="ask" title="Hand these to ${esc(agent.label)} with a prompt  ⌘↵">${glyph(agent.id)}<span>Ask ${esc(agent.label)}</span></button>` : ''}
     </div>`;
     const cmp = dock.querySelector('.composer');

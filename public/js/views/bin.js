@@ -19,6 +19,7 @@
     el.classList.toggle('has', n > 0);
     el.querySelector('.bin-info').innerHTML = n ? `<b>${n} item${n === 1 ? '' : 's'}</b><span>${fmt(total())}</span>` : '<b>Drop to collect</b><span>Nothing moves until you review</span>';
     el.querySelector('.bin-n').textContent = n || '';
+    window.dispatchEvent(new Event('devdock-bin-change')); // the map leaves out what's in here
   }
 
   // the pointer is over the bin, the whole of it with room to spare: it grows as a drag starts,
@@ -162,5 +163,6 @@
     drag: start,
     // from a menu: into the bin like a drop, so every trash goes through the same review
     add(item) { if (el) drop(item, null); },
+    paths: () => items.map(i => i.path),
   };
 })();

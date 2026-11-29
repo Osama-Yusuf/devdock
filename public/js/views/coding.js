@@ -92,14 +92,16 @@
     const tools = DevDock.sourceData.limits?.tools || [];
     if (!tools.length) return '';
     const left = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`; };
+    // one slim strip: a ring per window, filled by what's left
+    const ring = l => {
+      const used = Math.min(100, l.used), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '', C = 2 * Math.PI * 10;
+      return `<div class="plimit-row ${lvl}" title="${Math.round(used)}% used${l.resetsAt ? ', resets ' + esc(new Date(l.resetsAt).toLocaleString()) : ''}">
+        <svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="10" stroke-dasharray="${(C * (100 - used) / 100).toFixed(2)} ${C.toFixed(2)}"/></svg>
+        <span><b>${Math.round(100 - used)}%</b><em>${esc(l.label)}${l.resetsAt ? ` · ${left(l.resetsAt - Date.now())}` : ''}</em></span></div>`;
+    };
     return `<div class="plimits">${tools.map(t => `<section class="plimit">
-      <header>${agentHTML(t.tool, t.tool)}<b>${esc(t.tool)}</b>${t.plan ? `<span class="chip">${esc(t.plan)}</span>` : ''}${t.stale ? '<em title="From Codex\'s last session: it updates when Codex runs">last seen</em>' : ''}</header>
-      ${t.error && !t.limits.length ? `<p class="plimit-err">${esc(t.error)}</p>` : t.limits.map(l => {
-        const used = Math.min(100, l.used), lvl = used >= 95 ? 'bad' : used >= 80 ? 'warn' : '';
-        return `<div class="plimit-row ${lvl}" title="${Math.round(used)}% used${l.resetsAt ? ', resets ' + esc(new Date(l.resetsAt).toLocaleString()) : ''}">
-          <span>${esc(l.label)}</span><span class="hbar"><i style="width:${used.toFixed(1)}%"></i></span>
-          <em>${Math.round(100 - used)}% left${l.resetsAt ? ` · ${left(l.resetsAt - Date.now())}` : ''}</em></div>`;
-      }).join('')}</section>`).join('')}</div>`;
+      <header>${agentHTML(t.tool, t.tool).includes('<svg') ? agentHTML(t.tool, t.tool) : ''}<b>${esc(t.tool)}</b>${t.plan ? `<span class="chip">${esc(t.plan)}</span>` : ''}${t.stale ? '<em title="From Codex\'s last session: it updates when Codex runs">last seen</em>' : ''}</header>
+      ${t.error && !t.limits.length ? `<p class="plimit-err">${esc(t.error)}</p>` : t.limits.map(ring).join('')}</section>`).join('')}</div>`;
   }
 
   function render() {

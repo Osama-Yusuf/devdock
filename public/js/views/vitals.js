@@ -59,7 +59,7 @@
   let keepT;
   function keep() {
     clearTimeout(keepT);
-    if (open !== 'net' || live() || !homeShown()) return;
+    if (open !== 'net' || live() || !homeShown() || data?.on === false) return;
     fetch('/api/sources/home/netKeep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
     keepT = setTimeout(keep, 5000);
   }
@@ -282,6 +282,7 @@
       if (!slot || !open) return;
       slot.replaceWith(el);
       lit();
+      keep(); // back on Home: recording resumes now, not at the next half-minute poll
     },
     async app(action, pid, name) {
       closeAllMenus();

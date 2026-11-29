@@ -1179,13 +1179,14 @@
       const icon = (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '').replace(/width="16" height="16"/, 'width="26" height="26"');
       return `<section class="ehero ehero-${tone}">
         <div class="ehero-art" aria-hidden="true"><i></i><i></i><i></i><b>${icon}</b></div>
-        <h2>${esc(title)}</h2>${text ? `<p>${text}</p>` : ''}
+        <h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
         ${hints.length ? `<div class="ehero-hints">${hints.map(([l, c]) => `<button class="ehero-hint" data-c="${esc(c)}" onclick="copyText(this.dataset.c, 'Command')" title="Click to copy"><span>${esc(l)}</span><code>${esc(c)}</code></button>`).join('')}</div>` : ''}
         ${act ? `<button class="btn-primary ehero-act" onclick="${esc(act[1])}">${esc(act[0])}</button>` : ''}
       </section>`;
     };
     // a search or filter hides everything: say so, and offer the way back
-    window.emptyMatch = what => `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="document.getElementById('clearBtn')?.click()">Clear search</button></div>`;
+    window.emptyMatch = (what, label = 'Clear search', clear = "document.getElementById('clearBtn')?.click()") =>
+      `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="${esc(clear)}">${esc(label)}</button></div>`;
     function setTab(next) {
       if (!TABS.includes(next)) return;
       DevDock.tab = next;

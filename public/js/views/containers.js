@@ -412,9 +412,10 @@
       idle.length && { label: `Start ${idle.length}`, icon: ICON.play, run: () => run('Start', idle.map(c => ['start', { id: c.id }, c.name])) },
       running.length && { label: `Restart ${running.length}`, icon: ICON.restart, run: () => run('Restart', running.map(c => ['restart', { id: c.id }, c.name])) },
       running.length && { label: `Stop ${running.length}`, icon: ICON.stop, run: () => run('Stop', running.map(c => ['stop', { id: c.id }, c.name])) },
-      pods.length && ctx && { label: 'Copy kubectl logs', icon: ICON.copy, run: () => copyText(pods.map(c => `${k(c)} logs ${c.k8s.pod} -c ${c.k8s.container}`).join('\n'), 'kubectl commands') },
+      pods.length && ctx && { label: 'Copy kubectl logs', icon: ICON.copy, run: () => copyText([...new Set(pods.map(c => `${k(c)} logs ${c.k8s.pod} -c ${c.k8s.container}`))].join('\n'), 'kubectl commands') },
       pods.length && ctx && { label: 'Copy restart', icon: ICON.copy, title: 'kubectl delete pod: its Deployment starts a fresh one',
-        run: () => copyText(pods.map(c => `${k(c)} delete pod ${c.k8s.pod}`).join('\n'), 'kubectl commands') },
+        // one line per pod: a pod's sidecars and old restarts are the same pod, deleted once
+        run: () => copyText([...new Set(pods.map(c => `${k(c)} delete pod ${c.k8s.pod}`))].join('\n'), 'kubectl commands') },
       removable.length && { label: `Remove ${removable.length}`, icon: ICON.trash, danger: true,
         run: () => run('Remove', removable, of('volume').length ? 'Volume data cannot be recovered.' : 'This cannot be undone.') },
     ].filter(Boolean);

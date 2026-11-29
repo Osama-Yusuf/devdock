@@ -67,7 +67,7 @@
             <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
           <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
           <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : a.left.length ? 'maybe some leftovers' : 'no leftovers'}</span></span>
-          <span class="un-acts">${a.left.length ? `<button class="hbtn un-clean" data-un="clean" data-v="${esc(a.id)}" aria-label="Clean what ${esc(a.name)} left" title="Keeps the app: it starts fresh, like the first time you opened it">Clean</button>` : ''}
+          <span class="un-acts">${a.left.length && !a.protected ? `<button class="hbtn un-clean" data-un="clean" data-v="${esc(a.id)}" aria-label="Clean what ${esc(a.name)} left" title="Keeps the app: it starts fresh, like the first time you opened it">Clean</button>` : ''}
           <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}"${a.protected ? ' disabled title="Part of macOS: System Integrity Protection keeps it"' : ''}>${I.trash}<span>Uninstall</span></button></span>
         </div>`;
       }).join('')}</div>` : emptyMatch('apps')}`;
@@ -125,6 +125,7 @@
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     $('#unCancel').onclick = close;
     const paintGo = () => {
+      if (!$('#unGo')) return; // a run ended: Close/Done replaced the buttons
       $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `${only ? 'Clean' : 'Uninstall'} · ${fmt(sum())}`;
       $('#unGo').disabled = a.pid != null || (only && !picks.size);
     };
@@ -152,7 +153,11 @@
       $('.st-review-btns').innerHTML = '<span class="st-running">Moving to the Trash…</span>';
       const r = await sourceAction('storage', 'uninstall', { id: a.id, picks: [...picks], keepApp: keep });
       delete ov.dataset.running;
-      if (!r) { $('.st-review-btns').innerHTML = '<button class="hbtn" id="unClose">Close</button>'; $('#unClose').onclick = close; paintOpen(); return; }
+      if (!r) {
+        $('.st-review-btns').innerHTML = '<button class="hbtn" id="unClose">Close</button>'; $('#unClose').onclick = close;
+        a.pid = (await sourceAction('storage', 'appOpen', { id: a.id }))?.pid ?? null; // "Quit X first": it opened since the list
+        paintOpen(); return;
+      }
       const moved = new Set(r.moved.map(m => m.path)), failed = new Map(r.failed.map(f => [f.path, f.error]));
       ov.querySelectorAll('li').forEach(x => {
         const p = x.dataset.path;
@@ -195,7 +200,7 @@
   // Every app's sure leftovers at once; open apps wait (macOS rewrites them while running)
   function cleanAll() {
     if (!list || document.querySelector('.st-review-ov')) return;
-    const apps = list.filter(a => a.left.some(l => l.sure)).sort((x, y) => leftSize(y) - leftSize(x));
+    const apps = list.filter(a => !a.protected && a.left.some(l => l.sure)).sort((x, y) => leftSize(y) - leftSize(x));
     const ready = apps.filter(a => a.pid == null), open = apps.filter(a => a.pid != null);
     if (!ready.length) return showToast(open.length ? `Quit ${open.map(a => a.name).join(', ')} first` : 'Nothing left behind', 'warn');
     const picks = new Set(ready.flatMap(a => a.left.filter(l => l.sure).map(l => l.path)));
@@ -235,7 +240,7 @@
         g.querySelectorAll('li').forEach(x => {
           const p = x.dataset.path;
           if (moved.has(p)) x.classList.add('done');
-          else if (!r || bad.has(p)) { x.classList.add('failed'); failed++; if (bad.has(p)) x.title = bad.get(p); }
+          else if (bad.has(p) || (!r && picks.has(p))) { x.classList.add('failed'); failed++; if (bad.has(p)) x.title = bad.get(p); }
           else x.classList.add('kept');
         });
         freed += r ? r.moved.reduce((s, m) => s + m.size, 0) : 0;

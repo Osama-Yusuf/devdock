@@ -75,9 +75,9 @@
   }
 
   // the agent opens each copy and the one that stays: are they the same, and is the right one staying?
-  async function ask(rows, picked = true) {
+  async function ask(rows) {
     const r0 = reviewer(), top = [...rows].sort((a, b) => b.g.size - a.g.size).slice(0, 40); // the agent takes 40 items
-    const request = `DevDock found these files as duplicates (same size, same SHA-256)${picked ? ' and would move each to the Trash' : ', none picked to go yet'}, keeping the copy listed as "kept"${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. For each: open it and the kept copy and confirm they really are the same, then tell me if trashing it could break something: a file an app or project expects at that path, or this copy being the one in the right place while the kept one is the stray. Say plainly which are fine.`;
+    const request = `DevDock found these files as duplicates (same size, same SHA-256) and would move each to the Trash, keeping the copy listed as "kept"${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. For each: open it and the kept copy and confirm they really are the same, then tell me if trashing it could break something: a file an app or project expects at that path, or this copy being the one in the right place while the kept one is the stray. Say plainly which are fine.`;
     const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
       items: top.map(({ g, f, keep }) => ({ kind: 'file', name: tilde(f.path), facts: { path: f.path, size: fmt(g.size), kept: keep.path, modified: date(f.mtime), keptModified: date(keep.mtime) } })) });
     if (!res) return false;

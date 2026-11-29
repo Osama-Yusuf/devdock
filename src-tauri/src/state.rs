@@ -198,7 +198,7 @@ impl Ctx {
             tokio::time::sleep(Duration::from_secs(10)).await;
             tick += 1;
             self.scanner.reprobe(&self.live(), self.hub.clients() > 0); // a probe GETs the dev server's page
-            if tick % 6 == 0 { self.reap_idle(); self.usage.record(self).await; }
+            if tick % 6 == 0 { self.reap_idle(); self.usage.record(self).await; tokio::spawn(self.sources.storage.auto(self, notify)); }
         }
     }
 

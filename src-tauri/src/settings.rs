@@ -77,6 +77,10 @@ pub fn defaults() -> Value {
         "usageHistory": true,
         "usageDays": 1,
         "netAlways": false,
+        "diskLowAlert": false,
+        "diskLowGB": 15,
+        "weeklyClean": false,
+        "weeklyCleanAt": 0,
     })
 }
 

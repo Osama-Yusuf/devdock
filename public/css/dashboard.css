@@ -2488,3 +2488,40 @@
 .st-pill-t b small { font-size: .65rem; margin-left: 2px; font-weight: 500; }
 .st-pill.done { border-color: color-mix(in srgb, var(--green) 45%, transparent); }
 @media (prefers-reduced-motion: reduce) { .st-pill, .st-pill-ico svg { animation: none !important; } }
+
+/* Just finished: logo with a tick, name and time, where it ran as chips, quiet actions on hover */
+.hrow.hdone { gap: 14px; padding: 12px 16px; position: relative; transition: background .2s; }
+.hrow.hdone:hover { background: color-mix(in srgb, var(--text) 2.5%, transparent); }
+.hrow.hdone.fresh::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--green); box-shadow: 0 0 12px var(--green); }
+.hdone-ico { position: relative; flex-shrink: 0; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--text) 5%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent) inset; }
+.hdone-ico .agent-ico { width: 18px; height: 18px; }
+.hdone-ico > i { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; background: var(--green); box-shadow: 0 0 0 2.5px var(--bg-card); }
+.hdone-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.hdone-top { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.hdone-top b { font-size: .92rem; }
+.hdone-top time { font-size: .74rem; color: var(--text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hrow.hdone.fresh time { color: var(--green); }
+.hdone-meta { display: flex; gap: 6px; min-width: 0; }
+.hchip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 22px; padding: 0 8px; border-radius: 7px;
+  font: 500 .72rem/1 var(--mono); color: var(--text-muted); background: color-mix(in srgb, var(--text) 5%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 7%, transparent) inset; white-space: nowrap; }
+.hchip svg { flex-shrink: 0; opacity: .7; }
+.hchip.br { color: #c4b5fd; background: color-mix(in srgb, #a78bfa 10%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, #a78bfa 22%, transparent) inset; }
+.hdone-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.hdone-quiet { display: flex; gap: 2px; opacity: 0; transform: translateX(6px); transition: opacity .18s, transform .18s cubic-bezier(.23,1,.32,1); }
+.hrow.hdone:hover .hdone-quiet, .hrow.hdone:focus-within .hdone-quiet { opacity: 1; transform: none; }
+@media (hover: none) { .hdone-quiet { opacity: 1; transform: none; } }
+.hibtn { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; cursor: pointer; color: var(--text-muted); background: none; border: 0; transition: color .15s, background .15s; }
+.hibtn:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
+.hjump { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 14px; border-radius: 9px; cursor: pointer; font: inherit; font-size: .8rem; font-weight: 600;
+  color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 35%, transparent); background: color-mix(in srgb, var(--green) 10%, transparent);
+  transition: background .15s, transform .12s, border-color .15s; }
+.hjump:hover { background: color-mix(in srgb, var(--green) 18%, transparent); border-color: color-mix(in srgb, var(--green) 55%, transparent); }
+.hjump:active { transform: scale(.97); }
+.hjump svg { transition: transform .18s cubic-bezier(.23,1,.32,1); }
+.hjump:hover svg { transform: translate(1px, -1px); }
+@media (prefers-reduced-motion: reduce) { .hdone-quiet, .hjump svg { transition: none; } }
+html[data-theme="light"] .hchip.br { color: #6d28d9; }
+.hdone-meta { overflow: hidden; } .hchip { overflow: hidden; flex-shrink: 1; } .hchip > .trunc { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

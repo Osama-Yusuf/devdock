@@ -202,18 +202,31 @@ impl Bg {
 
 /// Reads what the transcript added since the last call (whole lines only)
 fn bg_update(bg: &mut Bg, file: &Path, since: i64) {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{BufRead, Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(file) else { return };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     // rewritten, or a new process resumed it (what the old one left out never reports back): start over
     if size < bg.offset || bg.since != since { *bg = Bg { since, ..Bg::default() }; }
-    if size == bg.offset || f.seek(SeekFrom::Start(bg.offset)).is_err() { return; }
-    let mut buf = Vec::new();
-    if f.take(size - bg.offset).read_to_end(&mut buf).is_err() { return; }
-    let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return };
-    bg.feed(&String::from_utf8_lossy(&buf[..=end]), since);
-    bg.offset += end as u64 + 1;
+    // ponytail: the first look takes only the tail; a task launched further back than that and
+    // still running goes uncounted. Transcripts run to hundreds of MB, and there's one per session.
+    let skip = bg.offset == 0 && size > FIRST_LOOK;
+    let start = if skip { size - FIRST_LOOK } else { bg.offset };
+    if size == start || f.seek(SeekFrom::Start(start)).is_err() { return; }
+    // a line at a time, so memory is one line however much is new
+    let mut r = std::io::BufReader::with_capacity(1 << 16, f.take(size - start));
+    let mut line = Vec::new();
+    // the cut line at the start of the tail is dropped; till it ends, the next look starts over
+    if skip { match r.read_until(b'\n', &mut line) { Ok(n) if line.ends_with(b"\n") => bg.offset = start + n as u64, _ => return } }
+    loop {
+        line.clear();
+        match r.read_until(b'\n', &mut line) {
+            // a line still being written waits for the next look
+            Ok(n) if n > 0 && line.ends_with(b"\n") => { bg.feed(&String::from_utf8_lossy(&line), since); bg.offset += n as u64; }
+            _ => break,
+        }
+    }
 }
+const FIRST_LOOK: u64 = 32 << 20;
 
 /// Caches each session's status file and transcript tail by mtime and size
 #[derive(Default)]
@@ -361,6 +374,22 @@ mod tests {
         bg.feed(&l("2026-01-01T00:00:08.000Z", r#""content":"Command running in background with ID: dev1. Output""#), 0);
         bg.feed(r#"{"message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"dev1"}}]}}"#, 0);
         assert_eq!(bg.counts(), (0, 0));
+    }
+
+    #[test]
+    fn bg_reads_whole_lines_only() {
+        let dir = std::env::temp_dir().join(format!("devdock-bgl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("s.jsonl");
+        let launch = |id: &str| format!("{{\"tool_result\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"content\":\"Command running in background with ID: {id}. x\"}}");
+        std::fs::write(&t, format!("{}\n{}", launch("one"), &launch("two")[..40])).unwrap(); // second still being written
+        let mut bg = Bg::default();
+        bg_update(&mut bg, &t, 1);
+        assert_eq!(bg.counts(), (0, 1));
+        std::fs::write(&t, format!("{}\n{}\n", launch("one"), launch("two"))).unwrap();
+        bg_update(&mut bg, &t, 1);
+        assert_eq!(bg.counts(), (0, 2));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

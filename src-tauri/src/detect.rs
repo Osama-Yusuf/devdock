@@ -150,13 +150,78 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
 #[derive(Default)]
 struct Cached { mtime: i64, d: Value, sid: Option<String>, key: String, state: Value }
 
+/// Background work a session started and hasn't heard back from: subagents and shells it ran
+/// in the background. Read from the transcript as it grows: a launch's tool result, then the
+/// task notification that ends it. Only launches since this process started count, so a resumed
+/// session doesn't carry tasks its last process lost.
+#[derive(Default, Clone)]
+pub struct Bg { offset: u64, since: i64, live: Vec<(String, &'static str)> }
+
+impl Bg {
+    pub fn feed(&mut self, text: &str, since: i64) {
+        // plain substring search: transcripts run to tens of MB and this runs on every change
+        fn ids<'a>(line: &'a str, marker: &str) -> Vec<&'a str> {
+            line.match_indices(marker).map(|(i, _)| {
+                let rest = &line[i + marker.len()..];
+                &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len())]
+            }).filter(|id| !id.is_empty()).collect()
+        }
+        // a byte cap that never splits a character
+        fn cap(s: &str, n: usize) -> &str { let mut n = n.min(s.len()); while !s.is_char_boundary(n) { n -= 1; } &s[..n] }
+        for line in text.lines() {
+            if line.contains("<task-notification>") {
+                // each notice: its id, then whether it's a final status
+                for (i, _) in line.match_indices("<task-id>") {
+                    let rest = &line[i + 9..];
+                    let Some(end) = rest.find("</task-id>") else { continue };
+                    let id = &rest[..end];
+                    let tail = cap(&rest[end..], 4000);
+                    if ["<status>completed<", "<status>failed<", "<status>killed<"].iter().any(|s| tail.contains(s)) { self.live.retain(|(x, _)| x != id); }
+                }
+                continue;
+            }
+            // stopping one by hand doesn't always leave a notice
+            for m in ["\"name\":\"TaskStop\",\"input\":{\"task_id\":\"", "\"name\":\"KillShell\",\"input\":{\"shell_id\":\""] {
+                for id in ids(line, m) { self.live.retain(|(x, _)| x != id); }
+            }
+            if !line.contains("\"tool_result\"") { continue; }
+            let at = line.split("\"timestamp\":\"").nth(1).and_then(|t| t.split('"').next()).and_then(parse_ts).unwrap_or(0);
+            if at < since { continue; }
+            let mut add = |id: &str, kind| if !self.live.iter().any(|(x, _)| x == id) { self.live.push((id.to_string(), kind)); };
+            for (i, _) in line.match_indices("\"text\":\"Async agent launched successfully") {
+                let rest = cap(&line[i..], 2000);
+                if let Some(id) = rest.find("\\nagentId: ").and_then(|k| ids(&rest[k..], "\\nagentId: ").first().copied()) { add(id, "agent"); }
+            }
+            for id in ids(line, "\"content\":\"Command running in background with ID: ") { add(id, "shell"); }
+        }
+    }
+    pub fn counts(&self) -> (usize, usize) {
+        (self.live.iter().filter(|x| x.1 == "agent").count(), self.live.iter().filter(|x| x.1 == "shell").count())
+    }
+}
+
+/// Reads what the transcript added since the last call (whole lines only)
+fn bg_update(bg: &mut Bg, file: &Path, since: i64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(file) else { return };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // rewritten, or a new process resumed it (what the old one left out never reports back): start over
+    if size < bg.offset || bg.since != since { *bg = Bg { since, ..Bg::default() }; }
+    if size == bg.offset || f.seek(SeekFrom::Start(bg.offset)).is_err() { return; }
+    let mut buf = Vec::new();
+    if f.take(size - bg.offset).read_to_end(&mut buf).is_err() { return; }
+    let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return };
+    bg.feed(&String::from_utf8_lossy(&buf[..=end]), since);
+    bg.offset += end as u64 + 1;
+}
+
 /// Caches each session's status file and transcript tail by mtime and size
 #[derive(Default)]
-pub struct ClaudeStates { cache: Mutex<HashMap<i32, Cached>>, root: Option<PathBuf> }
+pub struct ClaudeStates { cache: Mutex<HashMap<i32, Cached>>, root: Option<PathBuf>, bg: Mutex<HashMap<PathBuf, Bg>> }
 
 impl ClaudeStates {
     #[cfg(test)]
-    pub fn at(root: PathBuf) -> Self { ClaudeStates { cache: Default::default(), root: Some(root) } }
+    pub fn at(root: PathBuf) -> Self { ClaudeStates { cache: Default::default(), root: Some(root), bg: Default::default() } }
 
     /// { status: working | needs-you | idle, since, bgShell, name } or Null
     pub fn state(&self, pid: i32) -> Value {
@@ -200,6 +265,18 @@ impl ClaudeStates {
             _ => Value::Null,
         };
         if state.is_object() { state["name"] = d.get("name").filter(|v| v.is_string() && v.as_str() != Some("")).cloned().unwrap_or(Value::Null); }
+        // subagents and background shells still out, so "idle" can say it isn't quite done
+        if let (true, Some(dir), Some(s)) = (state.is_object(), &dir, &sid) {
+            let t = dir.join(format!("{s}.jsonl"));
+            let mut all = self.bg.lock().unwrap();
+            all.retain(|k, _| k.exists());
+            let bg = all.entry(t.clone()).or_default();
+            bg_update(bg, &t, d["startedAt"].as_i64().unwrap_or(0));
+            let (agents, shells) = bg.counts();
+            // Claude Code says itself whether a shell is still out once it's idle; trust that over the transcript
+            let shells = if status == "idle" { 0 } else { shells.max(usize::from(state["bgShell"] == true)) };
+            if agents + shells > 0 { state["bg"] = json!({ "agents": agents, "shells": shells }); }
+        }
         cache.insert(pid, Cached { mtime, d, sid, key, state: state.clone() });
         state
     }
@@ -263,6 +340,41 @@ mod tests {
         assert_eq!(parse_ts("2026-11-24T08:13:40.605Z"), Some(1795508020605));
         assert_eq!(parse_ts("2026-11-24T10:13:40.605+02:00"), Some(1795508020605));
         assert_eq!(parse_ts("nope"), None);
+    }
+
+    #[test]
+    fn bg_counts_launches_until_their_notice() {
+        let mut bg = Bg::default();
+        let l = |at: &str, body: &str| format!("{{\"type\":\"user\",\"timestamp\":\"{at}\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",{body}}}]}}}}\n");
+        let t = l("2026-01-01T00:00:05.000Z", r#""content":[{"type":"text","text":"Async agent launched successfully. (meta)\nagentId: a1b2 (internal)"}]"#)
+            + &l("2026-01-01T00:00:06.000Z", r#""content":"Command running in background with ID: bx9. Output""#)
+            + &l("2026-01-01T00:00:07.000Z", r#""content":"grep says: Command running in background with ID: zz""#) // quoted, not a launch
+            + &l("2026-01-01T00:00:01.000Z", r#""content":"Command running in background with ID: old1""#); // before this process
+        bg.feed("{\"tool_result\",\"timestamp\":\"2026-01-01T00:00:09.000Z\",\"text\":\"Async agent launched successfully"/*cut*/, 0); // no id: ignored
+        bg.feed(&format!("\"tool_result\" \"text\":\"Async agent launched successfully x{}", "—".repeat(1000)), 0); // multibyte past the cap
+        bg.feed(&t, crate::detect::parse_time("2026-01-01T00:00:02.000Z").unwrap());
+        assert_eq!(bg.counts(), (1, 1));
+        bg.feed(r#"{"type":"queue-operation","content":"<task-notification>\n<task-id>bx9</task-id>\n<status>completed</status>"}"#, 0);
+        assert_eq!(bg.counts(), (1, 0));
+        bg.feed(r#"{"content":"<task-notification>\n<task-id>a1b2</task-id>\n<status>killed</status>"}"#, 0);
+        assert_eq!(bg.counts(), (0, 0));
+        bg.feed(&l("2026-01-01T00:00:08.000Z", r#""content":"Command running in background with ID: dev1. Output""#), 0);
+        bg.feed(r#"{"message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"dev1"}}]}}"#, 0);
+        assert_eq!(bg.counts(), (0, 0));
+    }
+
+    #[test]
+    fn bg_starts_over_when_a_new_process_resumes_the_session() {
+        let dir = std::env::temp_dir().join(format!("devdock-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("s.jsonl");
+        std::fs::write(&t, "{\"tool_result\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"text\":\"Async agent launched successfully. x\\nagentId: a1 y\"}\n").unwrap();
+        let mut bg = Bg::default();
+        bg_update(&mut bg, &t, 1);
+        assert_eq!(bg.counts(), (1, 0));
+        bg_update(&mut bg, &t, parse_ts("2026-01-01T00:00:10.000Z").unwrap()); // resumed later
+        assert_eq!(bg.counts(), (0, 0));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -1480,13 +1480,14 @@
 
     /* ── Agents tab ───────────────────────────────────────────────── */
     .coding-table th:nth-child(1) { width: 220px; }
-    .coding-table th:nth-child(2) { width: 130px; }
+    .coding-table th:nth-child(2) { width: 210px; }
     .coding-table th:nth-child(3) { width: auto; }
-    .coding-table th:nth-child(4) { width: 220px; }
-    .coding-table th:nth-child(5) { width: 90px; }
-    .coding-table th:nth-child(6) { width: 90px; }
-    .coding-table th:nth-child(7) { width: 90px; }
-    .coding-table th:nth-child(8) { width: 56px; }
+    .coding-table th:nth-child(4) { width: 90px; }
+    .coding-table th:nth-child(5) { width: 100px; }
+    .coding-table th:nth-child(6) { width: 110px; }
+    .coding-table th:nth-child(7) { width: 56px; }
+    .ast-bg { display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: .7rem; font-weight: 500;
+      color: #93c5fd; background: rgba(96,165,250,.12); border: 1px solid rgba(96,165,250,.28); white-space: nowrap; vertical-align: middle; }
     .coding-table .ast { margin-left: 0; }
     .coding-table .agent-ico { margin-right: 6px; }
 

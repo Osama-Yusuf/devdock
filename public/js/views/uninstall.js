@@ -13,8 +13,8 @@
   const cache = l => l.sure && l.kind === 'cache';
   const cacheSize = a => a.left.filter(cache).reduce((s, l) => s + l.size, 0);
   const KIND = {
-    cache: ['Rebuilds itself', 'Caches, logs and window state: the app makes them again'],
-    settings: ['Settings and sign-ins', "Preferences, cookies and website storage: it starts like new and you sign in again"],
+    cache: ['Rebuilds itself', 'Caches and logs: the app makes them again'],
+    settings: ['Settings and sign-ins', 'Preferences, cookies and open windows: it starts like new and you sign in again'],
     data: ['Its data', 'What it made or keeps for you: documents, recordings, keys, databases, profiles. It may exist nowhere else'],
   };
   const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -63,7 +63,7 @@
       <div class="un-head">
         <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
-        ${list.some(a => !a.protected && cacheSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's caches and logs, in one go: they rebuild themselves. Settings and data are never in it, and the apps stay.">${I.broom}<span>Clean all caches</span></button>` : ''}
+        ${list.some(a => !a.protected && cacheSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's caches and logs, in one go: they rebuild themselves. Settings, open windows and data are never in it, and the apps stay.">${I.broom}<span>Clean all caches</span></button>` : ''}
         <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
       </div>
       ${sandbox ? '' : fdaNote()}
@@ -75,7 +75,7 @@
             <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
           <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
           <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : a.left.length ? 'maybe some leftovers' : 'no leftovers'}</span></span>
-          <span class="un-acts">${a.left.length && !a.protected ? `<button class="hbtn un-clean" data-un="clean" data-v="${esc(a.id)}" aria-label="Clean what ${esc(a.name)} left" title="Keeps the app: it starts fresh, like the first time you opened it">Clean</button>` : ''}
+          <span class="un-acts">${a.left.length && !a.protected ? `<button class="hbtn un-clean" data-un="clean" data-v="${esc(a.id)}" aria-label="Clean what ${esc(a.name)} left" title="Its caches and logs, picked for you; settings and data only if you pick them. The app stays.">Clean</button>` : ''}
           <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}"${a.protected ? ' disabled title="Part of macOS: System Integrity Protection keeps it"' : ''}>${I.trash}<span>Uninstall</span></button></span>
         </div>`;
       }).join('')}</div>` : emptyMatch('apps')}`;
@@ -102,7 +102,7 @@
     const a = list?.find(x => x.id === id);
     if (!a || document.querySelector('.st-review-ov')) return;
     // data is never picked for you: an app's own files may be the only copy (an uninstall takes its settings too)
-    const picks = new Set(a.left.filter(l => only ? cache(l) : l.sure && l.kind !== 'data').map(l => l.path));
+    const picks = new Set(a.left.filter(l => only ? cache(l) : l.sure && ['cache', 'settings'].includes(l.kind)).map(l => l.path));
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';
     const leftSum = () => a.left.filter(l => picks.has(l.path)).reduce((s, l) => s + l.size, 0);
@@ -221,7 +221,7 @@
       ${open.length ? `<div class="un-admin">${I.lock}<span>Skipped while open: ${esc(open.map(a => a.name).join(', '))}. Quit ${open.length === 1 ? 'it' : 'them'} to include ${open.length === 1 ? 'it' : 'them'}.</span></div>` : ''}
       <div class="st-plan">${ready.map(a => `<div data-app="${esc(a.id)}"><div class="st-plan-h">${icon(a)}<b>${esc(a.name)}</b><span>${esc(a.bid)}</span><em>${fmt(cacheSize(a))}</em></div>
         <ul>${a.left.filter(cache).map(l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" checked aria-label="Include ${esc(tilde(l.path))}"><span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span></span><b>${fmt(l.size)}</b></li>`).join('')}</ul></div>`).join('')}</div>
-      <p class="st-fine">Only caches, logs and window state named after each app's bundle id: apps make them again. Settings, sign-ins and data are never in this list; use an app's own Clean for those. Everything goes to the Trash: Put Back undoes it.</p>
+      <p class="st-fine">Only caches and logs named after each app's bundle id: apps make them again. Settings, sign-ins and data are never in this list; use an app's own Clean for those. Everything goes to the Trash: Put Back undoes it.</p>
       <div class="st-review-btns">${askBtn()}<button class="hbtn" id="unCancel">Cancel</button><button class="st-go" id="unGo"></button></div>
     </div>`;
     document.body.appendChild(ov);

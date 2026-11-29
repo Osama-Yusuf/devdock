@@ -122,13 +122,14 @@ const DIRS: [&str; 12] = ["Application Support", "Caches", "Logs", "HTTPStorages
     "LaunchAgents", "Saved Application State", "Containers", "Group Containers"];
 const BY_NAME: [&str; 3] = ["Application Support", "Caches", "Logs"];
 
-/// What losing it costs. cache: rebuilds by itself. settings: preferences, cookies and website
-/// storage, so it starts like new and you sign in again. data: what the app made or keeps for
-/// you (documents, recordings, keys, local databases, a browser profile) that may exist nowhere else.
+/// What losing it costs. cache: rebuilds by itself. settings: preferences, cookies and window
+/// state, so it starts like new and you sign in again. data: what the app made or keeps for you
+/// (documents, recordings, keys, local databases, a browser profile, a web app's local storage)
+/// that may exist nowhere else.
 pub fn kind(dir: &str) -> &'static str {
     match dir {
-        "Caches" | "Logs" | "Saved Application State" => "cache",
-        "Preferences" | "Preferences/ByHost" | "LaunchAgents" | "Application Scripts" | "HTTPStorages" | "WebKit" => "settings",
+        "Caches" | "Logs" => "cache",
+        "Preferences" | "Preferences/ByHost" | "LaunchAgents" | "Application Scripts" | "HTTPStorages" | "Saved Application State" => "settings",
         _ => "data",
     }
 }
@@ -218,7 +219,7 @@ mod tests {
         // what losing each costs
         let k = |end: &str| got.iter().find(|l| l.path.ends_with(end)).unwrap().kind;
         assert_eq!((k("Caches/com.acme.notes"), k("Preferences/com.acme.Notes.plist"), k("Application Support/com.acme.Notes"), k("Logs/Notes")), ("cache", "settings", "data", "cache"));
-        assert_eq!((kind("HTTPStorages"), kind("WebKit"), kind("Containers"), kind("Group Containers")), ("settings", "settings", "data", "data"));
+        assert_eq!((kind("HTTPStorages"), kind("Saved Application State"), kind("WebKit"), kind("Containers"), kind("Group Containers")), ("settings", "settings", "data", "data", "data"));
         // a second copy of the same app keeps using all of it
         assert!(leftovers(&lib, &notes, &[app("com.acme.notes", &["Notes 2"])], true).is_empty());
         // a group container is offered, never picked for you

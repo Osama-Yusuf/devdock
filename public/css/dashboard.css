@@ -2533,3 +2533,13 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .hchip.path-chip { cursor: pointer; transition: color .15s, box-shadow .15s; }
 .hchip.path-chip:hover { color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset; }
 .hchip > .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* The search row: every control the search's height, and nothing empty taking a gap at the end */
+.search-filter-row { --bar-h: 36px; }
+.search-filter-row > :empty, .search-filter-row > .view-tools:not(:has(*)) { display: none; }
+.search-filter-row .search-input { height: var(--bar-h); }
+.search-filter-row .filter-select, .search-filter-row .clear-btn, .search-filter-row > .kill-all-btn,
+.search-filter-row .cleanup-btn, .search-filter-row .view-tools > button, .search-filter-row .view-tools .madd {
+  height: var(--bar-h); box-sizing: border-box; border-radius: 8px; }
+.search-filter-row .filter-select { padding-top: 0; padding-bottom: 0; font-size: .82rem; }
+.search-filter-row .seg { height: var(--bar-h); box-sizing: border-box; align-items: center; }

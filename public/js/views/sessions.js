@@ -104,7 +104,17 @@
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>
       <div class="view-foot">${errors.map(esc).join('<br>')}${missing.length ? `Not installed: ${esc(missing.join(', '))}` : ''}</div>`
-      : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHero({ title: 'No terminal sessions yet', text: 'tmux, Zellij and screen sessions show up here, attached or not, with what runs inside them.', hints: [['tmux', 'tmux new -s dev'], ['Zellij', 'zellij -s dev']] }) : '<div class="empty-view">Looking for sessions…</div>');
+      : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHint(d) : '<div class="empty-view">Looking for sessions…</div>');
+  }
+
+  // the start command for each multiplexer that's installed; if none is, how to get one
+  const START = { tmux: 'tmux new -s dev', zellij: 'zellij -s dev', screen: 'screen -S dev' };
+  function emptyHint(d) {
+    const have = d.muxes.filter(m => m.available && START[m.mux]);
+    const hints = have.length ? have.map(m => [`Start a ${m.label} session`, START[m.mux]]) : [['Get tmux', 'brew install tmux'], ['Or Zellij', 'brew install zellij']];
+    return emptyHero({ title: 'No terminal sessions yet', text: have.length
+      ? 'Sessions show up here, attached or not, with their folder, branch, ports and any agent inside.'
+      : 'Install a terminal multiplexer and its sessions show up here, attached or not.', hints });
   }
 
   async function kill(key) {

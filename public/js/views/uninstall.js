@@ -55,7 +55,7 @@
       <div class="un-head">
         <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
-        ${left ? `<button class="hbtn un-all" data-un="all" title="Every app's leftovers named after its bundle id, in one go. The apps stay.">${I.broom}<span>Clean all leftovers</span></button>` : ''}
+        ${list.some(a => !a.protected && leftSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's leftovers named after its bundle id, in one go. The apps stay.">${I.broom}<span>Clean all leftovers</span></button>` : ''}
         <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
       </div>
       ${sandbox ? '' : fdaNote()}

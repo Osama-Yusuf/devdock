@@ -2144,6 +2144,9 @@
     .st-tip span { display: block; margin-top: 2px; color: var(--text-dim); font-family: var(--mono); font-size: .66rem; word-break: break-all; }
     .st-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--text-dim); font-size: .84rem; }
     .st-empty[hidden] { display: none; }
+    .st-empty.over { z-index: 2; }
+    .st-canvas:has(.st-empty.over:not([hidden])) canvas { opacity: .08; filter: blur(6px); }
+    .st-canvas canvas { transition: opacity .5s var(--ease-out, ease), filter .5s var(--ease-out, ease); }
     .st-radar { width: 120px; height: 120px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); position: relative; overflow: hidden;
       background: radial-gradient(circle, color-mix(in srgb, var(--accent) 12%, transparent) 0 30%, transparent 31%); }
     .st-radar::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 75%, color-mix(in srgb, var(--accent) 55%, transparent)); animation: st-spin 1.6s linear infinite; }

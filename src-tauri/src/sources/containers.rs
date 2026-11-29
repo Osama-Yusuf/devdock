@@ -346,6 +346,8 @@ impl Containers {
         // kubectl context of the cluster these k8s containers belong to, so commands never hit
         // whatever context is current. ponytail: OrbStack and Docker Desktop only, by socket path.
         out["k8sContext"] = if conn.socket.contains("/.orbstack/") { json!("orbstack") } else if conn.socket.contains("/.docker/") { json!("docker-desktop") } else { Value::Null };
+        // the whole cluster can be stopped only where its runtime has a CLI for it: OrbStack's orbctl
+        out["k8sStop"] = json!(out["k8sContext"] == "orbstack" && containers.iter().any(|c| !c["k8s"].is_null()) && find_bin("orbctl").is_some());
         out["containers"] = json!(containers);
         *self.last.lock().unwrap() = Some(out.clone());
         Ok(out)
@@ -551,6 +553,14 @@ impl Containers {
                 let item = self.running(c, id).await?;
                 let r = run(&docker()?, &["-H", &format!("unix://{}", self.socket()), "exec", item.str_of("id"), "sh", "-c", "exit 0"], secs(8)).await;
                 Ok(json!({ "ok": r.code == 0 }))
+            }
+            // stops OrbStack's Kubernetes, all of its pods with it; `orbctl start k8s` or OrbStack brings it back
+            "stopK8s" => {
+                if self.last().map_or(true, |l| l["k8sStop"] != true) { return Err(err(400, "No Kubernetes cluster DevDock can stop")); }
+                let bin = find_bin("orbctl").ok_or_else(|| err(500, "orbctl isn't on PATH"))?;
+                let o = run(&bin, &["stop", "k8s"], secs(90)).await;
+                if o.code != 0 { return Err(err(500, format!("orbctl stop k8s failed: {}", o.stderr.trim()))); }
+                Ok(json!({}))
             }
             "start" => { let (_, e) = self.not_k8s(c, id).await?; self.call("POST", &format!("/containers/{e}/start"), 30).await?; Ok(json!({})) }
             "stop" => { let (_, e) = self.not_k8s(c, id).await?; self.call("POST", &format!("/containers/{e}/stop"), 60).await?; Ok(json!({})) }

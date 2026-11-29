@@ -5,7 +5,7 @@
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
-use super::uninstall;
+use super::{dupes, uninstall};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,9 @@ pub struct Storage {
     since: std::sync::OnceLock<i64>,
     /// the Apps pane's last listing, and each bundle's size by its mtime
     apps: Mutex<(Vec<uninstall::App>, std::collections::HashMap<String, (i64, u64)>)>,
+    /// Duplicates: running, when the last search ended, what it found
+    dupes: Mutex<(bool, i64, Vec<dupes::Group>)>,
+    dprog: Arc<dupes::Prog>,
 }
 
 #[derive(Default)]
@@ -155,6 +158,20 @@ impl Storage {
                 Ok(json!({ "pid": open_pid(c, &bid).await }))
             }
             "uninstall" => self.uninstall(c, p).await,
+            "dupes" => {
+                if p["start"] == true { self.find_dupes()?; }
+                let (running, at, groups) = &*self.dupes.lock().unwrap();
+                Ok(json!({ "running": running, "at": at, "done": self.dprog.done.load(Ordering::Relaxed), "total": self.dprog.total.load(Ordering::Relaxed),
+                    "groups": groups.iter().map(|g| json!({ "id": g.id, "size": g.size, "files": g.files.iter().map(|f| json!({ "path": f.0, "mtime": f.1 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
+            }
+            "dupesReveal" => {
+                let path = p.str_of("path");
+                if !self.dupes.lock().unwrap().2.iter().any(|g| g.files.iter().any(|f| f.0 == path)) { return Err(ApiErr::gone("Find duplicates again")); }
+                if !Path::new(path).exists() { return Err(ApiErr::gone("It's gone")); }
+                run("/usr/bin/open", &["-R", path], Duration::from_secs(10)).await;
+                Ok(json!({}))
+            }
+            "dupesTrash" => self.trash_dupes(c, p).await,
             "fda" => {
                 run("/usr/bin/open", &["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], Duration::from_secs(10)).await;
                 Ok(json!({}))
@@ -275,6 +292,59 @@ impl Storage {
             me.save(c).await;
         });
         Ok(json!({}))
+    }
+
+    /// Off the async workers: reads every candidate's bytes
+    fn find_dupes(&self) -> ApiResult<()> {
+        let tree = self.st.lock().unwrap().tree.clone().ok_or_else(|| ApiErr::gone("Scan the map first"))?;
+        if std::mem::replace(&mut self.dupes.lock().unwrap().0, true) { return Ok(()); }
+        self.dprog.done.store(0, Ordering::Relaxed);
+        self.dprog.total.store(0, Ordering::Relaxed);
+        let prog = self.dprog.clone();
+        tokio::task::spawn_blocking(move || {
+            // a panic still ends the run, so "Comparing" never sticks
+            let groups = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dupes::find(dupes::candidates(&tree, &home().to_string_lossy()), &prog))).unwrap_or_default();
+            let c = crate::state::ctx();
+            *c.sources.storage.dupes.lock().unwrap() = (false, now_ms(), groups);
+        });
+        Ok(())
+    }
+
+    /// Picked copies to the Trash. Never a group's last copy, and only while the copy kept and the
+    /// one going still hold the bytes the search found (a file edited since isn't a duplicate)
+    async fn trash_dupes(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        let picks: Vec<String> = p["paths"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let groups = self.dupes.lock().unwrap().2.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            // one run at a time: two at once could each count the other's pick as the copy kept
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let c = crate::state::ctx();
+            let same = |f: &str, g: &dupes::Group| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file() && m.len() == g.size)
+                && dupes::hash(Path::new(f), u64::MAX).is_some_and(|h| h[..8].iter().map(|b| format!("{b:02x}")).collect::<String>() == g.id);
+            let (mut moved, mut failed) = (vec![], vec![]);
+            for path in &picks {
+                let Some(g) = groups.iter().find(|g| g.files.iter().any(|f| &f.0 == path)) else { failed.push(json!({ "path": path, "error": "Not in the last search" })); continue };
+                let keep = g.files.iter().find(|f| !picks.contains(&f.0) && same(&f.0, g));
+                let r = if keep.is_none() { Err("Its other copies are gone or changed: this is the last one".to_string()) }
+                    else if !same(path, g) { Err("It changed since the search".to_string()) }
+                    else { safe(path, &c.data).and_then(|p| trash(&p)) };
+                match r {
+                    Ok(to) => { log(c, json!({ "do": "trash", "path": path, "size": g.size, "to": to, "of": "duplicate", "kept": keep.map(|k| &k.0) })); moved.push(json!({ "path": path, "size": g.size })); }
+                    Err(e) => failed.push(json!({ "path": path, "error": e })),
+                }
+            }
+            (moved, failed)
+        }).await.map_err(|e| ApiErr::new(500, e.to_string()))?;
+        let gone: Vec<&str> = out.0.iter().filter_map(|m| m["path"].as_str()).collect();
+        {
+            let mut d = self.dupes.lock().unwrap();
+            for g in d.2.iter_mut() { g.files.retain(|f| !gone.contains(&f.0.as_str())); }
+            d.2.retain(|g| g.files.len() > 1);
+        }
+        for m in &out.0 { self.forget(m["path"].as_str().unwrap_or_default(), m["size"].as_u64().unwrap_or(0)); }
+        Ok(json!({ "moved": out.0, "failed": out.1 }))
     }
 
     fn size_of(&self, path: &str) -> u64 {

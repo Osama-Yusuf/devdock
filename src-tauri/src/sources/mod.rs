@@ -18,6 +18,7 @@ pub mod limits;
 pub mod machines;
 pub mod sessions;
 pub mod storage;
+pub mod dupes;
 pub mod uninstall;
 
 pub const IDS: [&str; 9] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage"];

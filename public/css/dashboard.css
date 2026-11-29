@@ -2619,3 +2619,27 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .un-note .un-relaunch { font-size: .74rem; padding: 4px 10px; white-space: nowrap; }
 .un-acts { display: inline-flex; gap: 8px; justify-content: flex-end; min-width: 190px; }
 .un-rv-head .un-ico-none svg { width: 22px; height: 22px; }
+/* Storage → Duplicates */
+.dp-go { display: inline-flex; align-items: center; gap: 6px; }
+.dp-prog { display: block; width: 240px; height: 4px; margin-top: 10px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.dp-prog > i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.dp-list { display: flex; flex-direction: column; gap: 10px; }
+.dp-g { border: 1px solid var(--border); border-radius: 14px; background: var(--st-surface, var(--bg-card)); overflow: hidden; }
+.dp-gh { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border-row); color: var(--text-muted); font-size: .8rem; }
+.dp-gh b { color: var(--text); font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-gh em { margin-left: auto; font-style: normal; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.dp-f { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 28px; gap: 12px; align-items: center; padding: 8px 14px; cursor: pointer; transition: background .15s; }
+.dp-f + .dp-f { border-top: 1px solid var(--border-row); }
+.dp-f:hover { background: var(--bg-hover); }
+.dp-f input { accent-color: #ef4444; }
+.dp-f input:disabled { cursor: default; }
+.dp-p { display: flex; flex-direction: column; min-width: 0; }
+.dp-p b { font-size: .82rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-p span { font: .72rem var(--mono, ui-monospace, monospace); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-f.on .dp-p b { color: var(--text-muted); }
+.dp-d { display: flex; align-items: center; gap: 10px; font-size: .74rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.dp-d em { font-style: normal; font-size: .68rem; font-weight: 650; padding: 2px 8px; border-radius: 999px; }
+.dp-keep { color: #4ade80; background: rgba(74,222,128,.12); }
+.dp-out { color: #fca5a5; background: rgba(239,68,68,.12); }
+.dp-eye { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.dp-eye:hover { background: var(--bg-hover); color: var(--text); }

@@ -64,7 +64,8 @@ fn project(t: &Tree, i: usize, home: &str) -> bool {
 /// Named by its own hash (23c993cc883d900ef1…): a tool's content store, not a file of yours
 fn hashed(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
-    stem.len() >= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+    // all digits is an id (a Discord or tweet id), not a hash
+    stem.len() >= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()) && stem.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// The double check before a copy goes: every byte against the copy that stays, not a hash
@@ -81,10 +82,12 @@ pub fn same_bytes(a: &Path, b: &Path) -> bool {
 
 /// Quick Look's own thumbnail (pictures, PDFs, video frames, text), so you can see they match
 pub async fn thumb(path: &str) -> Option<std::path::PathBuf> {
-    let key: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    // a file changed at the same path is a new picture; one Quick Look can't draw is asked once
+    let m = std::fs::metadata(path).ok()?;
+    let key: String = Sha256::digest(format!("{path}\0{}\0{}", m.len(), m.mtime()).as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let dir = std::env::temp_dir().join("devdock-thumbs").join(key);
     let find = |d: &Path| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "png"));
-    if let Some(p) = find(&dir) { return Some(p); }
+    if dir.exists() { return find(&dir); }
     std::fs::create_dir_all(&dir).ok()?;
     crate::util::run("/usr/bin/qlmanage", &["-t", "-s", "240", "-o", &dir.to_string_lossy(), path], std::time::Duration::from_secs(10)).await;
     find(&dir)
@@ -164,6 +167,7 @@ mod tests {
         fs::create_dir_all(h.join("bench/caches")).unwrap();
         fs::write(h.join("bench/caches/a.mov"), &a).unwrap();
         fs::write(h.join("Downloads/23c993cc883d900ef1aa"), &a).unwrap(); // a content store's name
+        assert!(!hashed("1187365328745226240.jpg") && hashed("23c993cc883d900ef1aa") && !hashed("IMG_1.jpg"));
         fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());

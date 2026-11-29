@@ -76,9 +76,9 @@
   }
 
   // the agent opens each copy and the one that stays: are they the same, and is the right one staying?
-  async function ask(rows) {
+  async function ask(rows, picked = true) {
     const r0 = reviewer(), top = [...rows].sort((a, b) => b.g.size - a.g.size).slice(0, 40); // the agent takes 40 items
-    const request = `DevDock found these files as duplicates (same size, same SHA-256) and would move each to the Trash, keeping the copy listed as "kept"${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. For each: open it and the kept copy and confirm they really are the same, then tell me if trashing it could break something: a file an app or project expects at that path, or this copy being the one in the right place while the kept one is the stray. Say plainly which are fine.`;
+    const request = `DevDock found these files as duplicates (same size, same SHA-256)${picked ? ' and would move each to the Trash' : ', none picked to go yet'}, keeping the copy listed as "kept"${rows.length > top.length ? ` (the ${top.length} biggest of ${rows.length} shown)` : ''}. For each: open it and the kept copy and confirm they really are the same, then tell me if trashing it could break something: a file an app or project expects at that path, or this copy being the one in the right place while the kept one is the stray. Say plainly which are fine.`;
     const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
       items: top.map(({ g, f, keep }) => ({ kind: 'file', name: tilde(f.path), facts: { path: f.path, size: fmt(g.size), kept: keep.path, modified: date(f.mtime), keptModified: date(keep.mtime) } })) });
     if (!res) return false;
@@ -141,8 +141,9 @@
     else if (dp === 'ask') {
       const g = st.groups.find(x => x.id === v); if (!g) return;
       // as it stands: the picked copies against the one kept, or every copy against the oldest if none is picked
-      const keep = g.files.find(f => !picks.has(f.path)) || g.files[0];
-      b.disabled = true; ask(g.files.filter(f => f !== keep).map(f => ({ g, f, keep }))).finally(() => { b.disabled = false; });
+      const keep = g.files.find(f => !picks.has(f.path)), mine = g.files.filter(f => picks.has(f.path));
+      const k = keep || g.files[0], rows = (mine.length ? mine : g.files.filter(f => f !== k)).map(f => ({ g, f, keep: k }));
+      b.disabled = true; ask(rows, mine.length > 0).finally(() => { b.disabled = false; });
     }
   }
   function onChange(e) {

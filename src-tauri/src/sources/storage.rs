@@ -175,11 +175,13 @@ impl Storage {
             // every copy side by side in Quick Look (arrows or the grid button flip between them)
             "dupesLook" => {
                 let paths: Vec<String> = self.dupes.lock().unwrap().2.iter().find(|g| g.id == p.str_of("id")).map(|g| g.files.iter().map(|f| f.0.clone()).filter(|f| Path::new(f).exists()).collect()).ok_or_else(|| ApiErr::gone("Find duplicates again"))?;
-                static LOOK: Mutex<Option<std::process::Child>> = Mutex::new(None);
-                let mut l = LOOK.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(mut old) = l.take() { let _ = old.kill(); let _ = old.wait(); }
-                *l = std::process::Command::new("/usr/bin/qlmanage").arg("-p").args(&paths)
-                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+                // one panel at a time: a new Preview closes the last; each is reaped when it closes
+                static LOOK: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
+                let mut child = tokio::process::Command::new("/usr/bin/qlmanage").arg("-p").args(&paths)
+                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| ApiErr::new(500, e.to_string()))?;
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                drop(LOOK.lock().unwrap_or_else(|e| e.into_inner()).replace(tx)); // the last one's rx fires: it closes
+                tokio::spawn(async move { tokio::select! { _ = child.wait() => {}, _ = rx => { let _ = child.kill().await; } } });
                 Ok(json!({}))
             }
             "fda" => {

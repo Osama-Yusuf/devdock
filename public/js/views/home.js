@@ -134,7 +134,7 @@
           <span class="hdone-ico">${subjectIcon(s) || ICON.finished}<i>${ICON.tick}</i></span>
           <div class="hdone-main">
             <div class="hdone-top"><b>${esc(s.name)}</b><time title="Finished at ${at}">${ago < 60000 ? 'just now' : `${dur(ago)} ago`}</time></div>
-            <div class="hdone-meta">${folder ? `<span class="hchip" title="${esc(s.cwd)}">${ICON.folder}${esc(folder)}</span>` : ''}${s.branch ? `<span class="hchip br" title="Branch ${esc(s.branch)}">${ICON.branch}<span class="trunc">${esc(s.branch)}</span></span>` : ''}</div>
+            <div class="hdone-meta">${folder ? `<span class="hchip" title="${esc(s.cwd)}">${ICON.folder}<span class="trunc">${esc(folder)}</span></span>` : ''}${s.branch ? `<span class="hchip br" title="Branch ${esc(s.branch)}">${ICON.branch}<span class="trunc">${esc(s.branch)}</span></span>` : ''}</div>
           </div>
           <div class="hdone-actions">
             <span class="hdone-quiet">

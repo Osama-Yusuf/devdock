@@ -1603,8 +1603,8 @@
 
     /* ── Machines ── */
     .madd { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; padding: 6px 12px; }
-    .view-tools:has(.madd-icon) { align-self: stretch; }
-    .madd-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; height: 100%; aspect-ratio: 1; }
+    .view-tools:has(.madd-icon) { align-self: stretch; align-items: stretch; }
+    .madd-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 36px; flex: none; }
     .mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; padding: 4px 0 24px; }
     .mcard { position: relative; background: radial-gradient(140% 90% at 0 0, color-mix(in srgb, var(--mc) 8%, transparent), transparent 55%), var(--bg-card); border: 1px solid var(--border-row); border-radius: 14px; padding: 14px 16px 12px; cursor: pointer;
       display: flex; flex-direction: column; gap: 12px; overflow: hidden; transition: border-color .15s, transform .15s; }

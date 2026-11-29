@@ -55,11 +55,11 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     const at = S().scan?.at;
-    loadedAt = at;
+    loadedAt = at; loads++;
     const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path: focus, depth: 4 }), sourceAction('storage', 'clean')]);
     if (!t && focus !== '/') { focus = '/'; return load(); }
     setTree(t);
@@ -583,19 +583,19 @@
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
-    const close = () => { ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const close = () => { if (ov.dataset.running) return; ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
     const key = e => { if (e.key === 'Escape' && !ov.dataset.running) close(); };
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
-    const ask = ov.querySelector('#stRvAsk');
+    const ask = ov.querySelector('#stRvAsk'), go = ov.querySelector('#stRvGo');
     if (ask) ask.onclick = async () => {
       const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
-      ask.disabled = true;
+      ask.disabled = go.disabled = true;
       const request = `DevDock is about to free disk space by cleaning the ${sel.length === 1 ? "item" : `${sel.length} items`} below${sel.length > top.length ? ` (the ${top.length} biggest shown)` : ''}. Check each one and tell me if any isn't safe to lose: uncommitted or unpushed work, files that can't be rebuilt or downloaded again, something a running app or project still needs. Say plainly which are fine.`;
       const res = await sourceAction('agents', 'start', { agent: a.id, request, readOnly: true, cwd: '',
         items: top.map(i => ({ kind: 'folder', name: i.title, facts: { path: i.path, size: fmt(i.size), how: HOW[i.how]?.[0], command: i.cmd, after: i.after, untouched: i.age ? ago(i.age) : '' } })) });
-      ask.disabled = false;
+      ask.disabled = go.disabled = false;
       if (!res) return;
       close();
       window.DevDockAgents?.show(res.id, { agent: a.id, label: a.label, request, readOnly: true });
@@ -627,7 +627,8 @@
   // an app quit or opened since the scan: "Quit X first" follows it while the Clean list is up
   async function recheck() {
     if (DevDock.tab !== 'storage' || ui.pane !== 'clean' || !items || document.hidden || document.querySelector('.st-review-ov')) return;
-    const c = await sourceAction('storage', 'clean');
+    const n = loads, c = await sourceAction('storage', 'clean');
+    if (n !== loads) return; // a rescan landed meanwhile
     const key = l => l.map(i => i.id + (i.blocked || '')).join();
     if (!c?.items || key(c.items) === key(items)) return;
     items = c.items;

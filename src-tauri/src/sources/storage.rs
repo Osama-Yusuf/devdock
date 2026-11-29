@@ -408,13 +408,17 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
 /// Folders in ~/Library/Caches that hold things a cache shouldn't: Poetry's environments, Cypress's app
 const NOT_CACHES: [&str; 3] = ["pypoetry", "Cypress", "ms-playwright"];
 
+/// Frameworks that show up in other apps' bundle ids
+const RUNTIMES: [&str; 3] = ["electron", "tauri", "nwjs"];
+
 /// The open app that owns a cache folder, as "Quit Slack first"
 fn open_app(folder: &str, running: &[(String, String)]) -> Option<String> {
     let key = folder.to_lowercase();
     running.iter().find(|(name, bid)| {
         let (name, bid) = (name.to_lowercase(), bid.to_lowercase());
-        // the bundle id's last part, not any part: Ollama is com.electron.ollama, and ~/Library/Caches/electron isn't its
-        bid == key || (key.len() > 3 && bid.rsplit('.').next() == Some(&*key)) || (key.len() > 3 && name.starts_with(&key))
+        // any part of the bundle id (Android Studio is com.google.…, so it holds Caches/Google too), except the
+        // runtime an app is built on: Ollama is com.electron.ollama, and Caches/electron isn't its
+        bid == key || (key.len() > 3 && !RUNTIMES.contains(&&*key) && bid.contains(&key)) || (key.len() > 3 && name.starts_with(&key))
     }).map(|(n, _)| format!("Quit {n} first"))
 }
 
@@ -688,6 +692,8 @@ mod tests {
         assert_eq!(open_app("electron", &running), None, "Ollama's bundle id names electron, its cache isn't Ollama's");
         assert_eq!(open_app("Google", &running).as_deref(), Some("Quit Google Chrome first"));
         assert_eq!(open_app("com.google.Chrome", &running).as_deref(), Some("Quit Google Chrome first"));
+        let studio = vec![("Android Studio".to_string(), "com.google.android.studio".to_string())];
+        assert_eq!(open_app("Google", &studio).as_deref(), Some("Quit Android Studio first"), "a vendor folder is held by any of its apps");
     }
 
     #[test]

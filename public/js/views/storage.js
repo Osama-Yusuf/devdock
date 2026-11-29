@@ -1,0 +1,560 @@
+// Storage tab: what fills the disk and what can go (sources/storage.rs).
+// Map: every folder as rings (sunburst) or boxes (treemap), click to zoom in, center to zoom out.
+// Clean: what can go, grouped, each with its exact path or command and what happens after.
+// Nothing runs until Review shows the whole plan and you press Clean.
+(function () {
+  const view = document.getElementById('storageView');
+  const S = () => DevDock.sourceData.storage || {};
+  const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const I = {
+    sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
+    tree: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M12 12h9M3 9h9"/>'),
+    scan: svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>'),
+    stop: svg('<rect x="6" y="6" width="12" height="12" rx="2"/>'),
+    spark: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>'),
+    lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+    clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    builds: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>'),
+    caches: svg('<path d="M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>'),
+    apps: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'),
+    xcode: svg('<path d="m18 16 4-4-4-4M6 8l-4 4 4 4M14.5 4l-5 16"/>'),
+    docker: svg('<path d="M22 12.5c-.6-.4-2-.6-3-.3-.2-1.2-.9-2.2-1.8-2.9l-.4-.3-.3.4c-.6.8-.8 2.1-.7 3.1H2.5c-.3 2.5.6 5.5 3.5 6.9 2.5 1.2 6.6 1 9.8-1.2 1.8-1.3 3-3.2 3.6-5 1.4 0 2.3-.4 2.6-.7z"/><path d="M5 9h3v3H5zM8 9h3v3H8zM11 9h3v3h-3zM8 6h3v3H8z"/>'),
+    trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/>'),
+    term: svg('<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'),
+    gone: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/><path d="m10 11 4 4m0-4-4 4"/>'),
+    check: svg('<polyline points="20 6 9 17 4 12"/>', 14),
+    up: svg('<polyline points="15 18 9 12 15 6"/>', 14),
+  };
+  const GROUPS = {
+    builds: ['Project build folders', 'node_modules, target and other folders a project rebuilds'],
+    caches: ['Package caches', 'What npm, Homebrew, pip and friends downloaded once'],
+    xcode: ['Xcode', 'Build data, old device support and simulator leftovers'],
+    apps: ['App caches', 'Caches apps refill as they need them'],
+    docker: ['Docker', 'Images no container uses and the build cache'],
+  };
+  const HOW = {
+    delete: ['Deleted', 'They come back on their own when needed', I.gone],
+    command: ['Cleaned by its own tool', 'DevDock runs exactly these commands', I.term],
+    trash: ['Moved to the Trash', 'Put Back from the Trash if you change your mind', I.trash],
+  };
+
+  let ui = { mode: 'sun', pane: 'map' };
+  try { ui = { ...ui, ...JSON.parse(localStorage.getItem('devdock:storage')) }; } catch {}
+  const save = () => { try { localStorage.setItem('devdock:storage', JSON.stringify(ui)); } catch {} };
+
+  const GB = 1e9;
+  function fmt(b, short) {
+    if (!b) return '0 KB';
+    const u = b >= 1e12 ? [1e12, 'TB'] : b >= GB ? [GB, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
+    const n = b / u[0];
+    return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
+  }
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
+  const tail = (s, n = 46) => s.length > n ? '…' + s.slice(-n + 1) : s;
+  const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
+
+  // ── data ──
+  let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set();
+  async function load() {
+    const at = S().scan?.at;
+    loadedAt = at;
+    const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path: focus, depth: 4 }), sourceAction('storage', 'clean')]);
+    if (!t && focus !== '/') { focus = '/'; return load(); }
+    setTree(t);
+    items = c?.items || [];
+    picked = new Set(items.filter(i => i.pick && !unpicked.has(i.id)).map(i => i.id));
+    renderClean();
+  }
+
+  // the root gets what a scan can't see as slices of its own, so the rings add up to the disk
+  function withVirtual(t) {
+    if (!t || t.path !== '/') return t;
+    const d = S().disk || {}, scanned = t.s;
+    const extra = [
+      { n: 'Hidden by macOS', s: Math.max(0, (d.data || 0) - scanned), v: 'hidden' },
+      { n: 'macOS', s: d.system || 0, v: 'system' },
+      { n: 'Swap', s: d.swap || 0, v: 'swap' },
+    ].filter(x => x.s > (d.total || 1) / 400);
+    return { ...t, n: 'Macintosh HD', s: scanned + extra.reduce((a, x) => a + x.s, 0), kids: [...t.kids, ...extra].sort((a, b) => b.s - a.s) };
+  }
+
+  // ── colors: a hue per top-level slice, lighter outwards ──
+  const HUES = [212, 152, 268, 32, 340, 188, 48, 290, 8, 120, 236, 172];
+  const dark = () => !document.documentElement.matches('[data-theme="light"]') && (document.documentElement.matches('[data-theme="dark"]') || matchMedia('(prefers-color-scheme: dark)').matches);
+  function color(node, hue, depth) {
+    if (node.v === 'hidden') return dark() ? '#2a313c' : '#cbd2db';
+    if (node.v === 'system' || node.v === 'swap') return dark() ? '#3a4352' : '#aab4c2';
+    if (node.rest != null) return dark() ? '#252c37' : '#dde3ea';
+    const l = dark() ? 52 + depth * 7 : 58 + depth * 6, s = node.d ? 70 - depth * 6 : 30;
+    return `hsl(${hue} ${s}% ${Math.min(l, 82)}%)`;
+  }
+
+  // ── layout: a flat list of shapes, each with what it stands for ──
+  function sunLayout(root) {
+    const out = [];
+    const walk = (n, a0, a1, depth, hue, path) => {
+      const kids = n.kids || [];
+      let a = a0;
+      kids.forEach((k, i) => {
+        const span = (a1 - a0) * (k.s / (n.s || 1));
+        const h = depth === 0 ? HUES[i % HUES.length] : hue;
+        const kp = k.rest == null && !k.v ? `${path === '/' ? '' : path}/${k.n}` : null;
+        if (span > 0.004) out.push({ a0: a, a1: a + span, depth: depth + 1, node: k, path: kp, fill: color(k, h, depth) });
+        if (k.kids && depth < 3) walk(k, a, a + span, depth + 1, h, kp);
+        a += span;
+      });
+    };
+    walk(root, 0, Math.PI * 2, 0, 0, root.path);
+    return out;
+  }
+
+  function squarify(kids, x, y, w, h) {
+    const total = kids.reduce((a, k) => a + k.s, 0) || 1, area = w * h, out = [];
+    let row = [], rest = kids.filter(k => k.s > 0).map(k => ({ k, a: k.s / total * area }));
+    const worst = (r, side) => { const s = r.reduce((a, x) => a + x.a, 0), mx = Math.max(...r.map(x => x.a)), mn = Math.min(...r.map(x => x.a)); return Math.max(side * side * mx / (s * s), s * s / (side * side * mn)); };
+    const lay = r => {
+      const s = r.reduce((a, x) => a + x.a, 0);
+      if (w >= h) { const cw = s / h; let cy = y; r.forEach(q => { const ch = q.a / cw; out.push({ k: q.k, x, y: cy, w: cw, h: ch }); cy += ch; }); x += cw; w -= cw; }
+      else { const ch = s / w; let cx = x; r.forEach(q => { const cw = q.a / ch; out.push({ k: q.k, x: cx, y, w: cw, h: ch }); cx += cw; }); y += ch; h -= ch; }
+    };
+    while (rest.length) {
+      const side = Math.min(w, h), next = rest[0];
+      if (!row.length || worst([...row, next], side) <= worst(row, side)) { row.push(next); rest.shift(); }
+      else { lay(row); row = []; }
+    }
+    if (row.length) lay(row);
+    return out;
+  }
+  function treeLayout(root, W, H) {
+    const out = [];
+    const walk = (n, x, y, w, h, depth, hue, path) => {
+      squarify(n.kids || [], x, y, w, h).forEach((r, i) => {
+        const k = r.k, hh = depth === 0 ? HUES[i % HUES.length] : hue;
+        const kp = k.rest == null && !k.v ? `${path === '/' ? '' : path}/${k.n}` : null;
+        out.push({ x: r.x, y: r.y, w: r.w, h: r.h, depth: depth + 1, node: k, path: kp, fill: color(k, hh, depth) });
+        const pad = 3, head = 17;
+        if (k.kids && depth < 2 && r.w > 60 && r.h > 44) walk(k, r.x + pad, r.y + head, r.w - pad * 2, r.h - head - pad, depth + 1, hh, kp);
+      });
+    };
+    walk(root, 0, 0, W, H, 0, 0, root.path);
+    return out;
+  }
+
+  // ── drawing ──
+  let canvas, ctx, shapes = [], hot = null, anim = null, W = 0, H = 0;
+  const ease = t => 1 - Math.pow(1 - t, 3);
+  function size() {
+    const box = canvas.parentElement.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    W = Math.max(200, box.width); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
+    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function relayout() {
+    if (!canvas || !tree) return;
+    size();
+    shapes = ui.mode === 'sun' ? sunLayout(tree) : treeLayout(tree, W, H);
+    draw();
+  }
+  const R = () => Math.min(W, H) / 2 - 6, R0 = () => R() * 0.3, ringW = () => (R() - R0()) / 4;
+  function draw(tf) {
+    ctx.clearRect(0, 0, W, H);
+    const bg = getComputedStyle(view).getPropertyValue('--bg-card').trim() || '#141a23';
+    if (ui.mode === 'sun') {
+      const cx = W / 2, cy = H / 2;
+      for (const s of shapes) {
+        let { a0, a1, depth } = s;
+        if (tf) { ({ a0, a1, depth } = tf(s)); a0 = Math.max(0, a0); a1 = Math.min(Math.PI * 2, a1); if (a1 <= a0) continue; }
+        const r0 = R0() + (depth - 1) * ringW(), r1 = r0 + ringW();
+        if (r1 <= 0 || r0 > R() + 2) continue;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(0, r1), a0 - Math.PI / 2, a1 - Math.PI / 2);
+        ctx.arc(cx, cy, Math.max(0, r0), a1 - Math.PI / 2, a0 - Math.PI / 2, true);
+        ctx.closePath();
+        ctx.fillStyle = s.fill;
+        ctx.globalAlpha = hot && hot !== s && !tf ? 0.55 : 1;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1; ctx.strokeStyle = bg; ctx.stroke();
+      }
+      // the middle: what you're looking at, or what's under the pointer
+      const n = hot?.node || tree;
+      ctx.fillStyle = getComputedStyle(view).getPropertyValue('--text').trim();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '600 22px -apple-system, system-ui, sans-serif';
+      ctx.fillText(fmt(n.s), cx, cy - 6);
+      ctx.font = '12px -apple-system, system-ui, sans-serif';
+      ctx.fillStyle = getComputedStyle(view).getPropertyValue('--text-dim').trim();
+      const label = n.rest != null ? `${n.rest} smaller items` : n.n;
+      ctx.fillText(label.length > 22 ? label.slice(0, 21) + '…' : label, cx, cy + 16);
+      if (!hot && tree.path !== '/') { ctx.font = '11px -apple-system, system-ui, sans-serif'; ctx.fillText('click to go up', cx, cy + 32); }
+    } else {
+      for (const s of shapes) {
+        let { x, y, w, h } = s;
+        if (tf) ({ x, y, w, h } = tf(s));
+        if (w < 1 || h < 1) continue;
+        ctx.fillStyle = s.fill;
+        ctx.globalAlpha = hot && hot !== s && !tf && s.depth === 1 ? 0.6 : 1;
+        ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, s.depth === 1 ? 6 : 3); ctx.fill();
+        ctx.globalAlpha = 1;
+        if (w > 54 && h > 16 && !tf) {
+          ctx.fillStyle = dark() ? 'rgba(10,14,20,.85)' : 'rgba(15,23,42,.85)';
+          ctx.font = `${s.depth === 1 ? 600 : 500} 11px -apple-system, system-ui, sans-serif`;
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          const t = `${s.node.rest != null ? `${s.node.rest} smaller` : s.node.n}  ${fmt(s.node.s, true)}`;
+          ctx.save(); ctx.beginPath(); ctx.rect(x, y, w - 4, h); ctx.clip(); ctx.fillText(t, x + 6, y + 4); ctx.restore();
+        }
+        if (hot === s) { ctx.lineWidth = 2; ctx.strokeStyle = dark() ? '#fff' : '#0f172a'; ctx.beginPath(); ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 5); ctx.stroke(); }
+      }
+    }
+  }
+  function hit(mx, my) {
+    if (ui.mode === 'sun') {
+      const dx = mx - W / 2, dy = my - H / 2, r = Math.hypot(dx, dy);
+      if (r < R0()) return 'center';
+      let a = Math.atan2(dx, -dy); if (a < 0) a += Math.PI * 2;
+      const depth = Math.floor((r - R0()) / ringW()) + 1;
+      return shapes.find(s => s.depth === depth && a >= s.a0 && a < s.a1) || null;
+    }
+    // deepest box under the pointer
+    let best = null;
+    for (const s of shapes) if (mx >= s.x && mx < s.x + s.w && my >= s.y && my < s.y + s.h && (!best || s.depth > best.depth)) best = s;
+    return best;
+  }
+
+  // zoom: the clicked slice grows to the whole map, then the new level takes its place
+  function animate(tf, done) {
+    cancelAnimationFrame(anim);
+    const t0 = performance.now(), D = 380;
+    const step = now => {
+      const t = Math.min(1, (now - t0) / D);
+      draw(s => tf(s, ease(t)));
+      if (t < 1) anim = requestAnimationFrame(step); else done();
+    };
+    anim = requestAnimationFrame(step);
+  }
+  async function zoomTo(path, from) {
+    const next = sourceAction('storage', 'tree', { path, depth: 4 });
+    if (from && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      await new Promise(res => {
+        if (ui.mode === 'sun') {
+          const { a0, a1, depth: d0 } = from, span = a1 - a0;
+          animate((s, e) => ({ a0: s.a0 + e * ((s.a0 - a0) / span * Math.PI * 2 - s.a0), a1: s.a1 + e * ((s.a1 - a0) / span * Math.PI * 2 - s.a1), depth: s.depth - e * d0 }), res);
+        } else {
+          const { x: fx, y: fy, w: fw, h: fh } = from;
+          animate((s, e) => ({ x: s.x + e * ((s.x - fx) * W / fw - s.x), y: s.y + e * ((s.y - fy) * H / fh - s.y), w: s.w + e * (s.w * W / fw - s.w), h: s.h + e * (s.h * H / fh - s.h) }), res);
+        }
+      });
+    }
+    const t = await next;
+    if (!t) return;
+    focus = path; hot = null;
+    setTree(t);
+    if (!from && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      // going up: the new level opens out from the middle
+      if (ui.mode === 'sun') animate((s, e) => ({ a0: s.a0 * e, a1: s.a1 * e, depth: s.depth }), () => draw());
+      else animate((s, e) => ({ x: W / 2 + (s.x - W / 2) * (0.85 + 0.15 * e), y: H / 2 + (s.y - H / 2) * (0.85 + 0.15 * e), w: s.w * (0.85 + 0.15 * e), h: s.h * (0.85 + 0.15 * e) }), () => draw());
+    }
+  }
+  function setTree(t) {
+    tree = withVirtual(t);
+    if (!tree) return;
+    view.querySelector('#stEmpty').hidden = true;
+    relayout();
+    renderCrumbs();
+    renderList();
+  }
+  const parentOf = p => p === '/' ? null : (p.slice(0, p.lastIndexOf('/')) || '/');
+
+  // ── page ──
+  function build() {
+    view.innerHTML = `
+      <div class="st-hero">
+        <div class="st-gauge"><svg viewBox="0 0 120 120" id="stGauge"></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
+        <div class="st-hero-main">
+          <div class="st-legend" id="stLegend"></div>
+          <div class="st-scanline" id="stScan"></div>
+          <div class="st-notes" id="stNotes"></div>
+        </div>
+        <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
+          <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review</span>
+        </button>
+      </div>
+      <div class="st-bar">
+        <div class="tp-periods" role="tablist" id="stPanes">
+          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button>
+        </div>
+        <div class="st-crumbs" id="stCrumbs"></div>
+        <div class="tp-periods st-modes" id="stModes">
+          <button data-act="mode" data-v="sun" title="Rings">${I.sun}</button><button data-act="mode" data-v="tree" title="Boxes">${I.tree}</button>
+        </div>
+      </div>
+      <div class="st-pane" data-pane="map">
+        <div class="st-map"><div class="st-canvas"><canvas id="stCanvas"></canvas><div class="st-tip" id="stTip" hidden></div><div class="st-empty" id="stEmpty"></div></div>
+          <div class="st-list" id="stList"></div></div>
+      </div>
+      <div class="st-pane" data-pane="clean"><div id="stClean"></div></div>
+      <div class="st-foot" id="stFoot" hidden></div>`;
+    canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
+    canvas.addEventListener('mousemove', e => {
+      const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
+      const h = s === 'center' ? null : s;
+      canvas.style.cursor = s === 'center' && tree?.path !== '/' || h?.node?.d && h.path ? 'pointer' : 'default';
+      if (h !== hot) { hot = h; draw(); highlight(); }
+      const tip = view.querySelector('#stTip');
+      if (h && ui.mode === 'tree') {
+        tip.hidden = false; tip.innerHTML = `<b>${esc(h.node.rest != null ? `${h.node.rest} smaller items` : h.node.n)}</b> ${fmt(h.node.s)}${h.path ? `<span>${esc(tilde(h.path))}</span>` : ''}`;
+        tip.style.left = Math.min(e.clientX - r.left + 14, W - 220) + 'px'; tip.style.top = (e.clientY - r.top + 14) + 'px';
+      } else tip.hidden = true;
+    });
+    canvas.addEventListener('mouseleave', () => { hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true; });
+    canvas.addEventListener('click', e => {
+      const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
+      if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
+      if (s?.node?.d && s.path && !s.node.closed && !s.node.fold) zoomTo(s.path, s);
+    });
+    new ResizeObserver(() => relayout()).observe(view.querySelector('.st-canvas'));
+    view.addEventListener('click', onClick);
+    view.addEventListener('change', e => {
+      const id = e.target.dataset.pick;
+      if (id == null) return;
+      if (e.target.checked) { picked.add(id); unpicked.delete(id); } else { picked.delete(id); unpicked.add(id); }
+      renderClean();
+    });
+    view.dataset.built = '1';
+  }
+
+  function onClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const { act, v, path } = b.dataset;
+    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); }
+    else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
+    else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
+    else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
+    else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
+    else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
+    else if (act === 'copy') copyText(path, 'Path');
+    else if (act === 'trash') trashOne(path);
+    else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : openGroups.add(v); renderClean(); }
+    else if (act === 'allg') { const g = items.filter(i => i.group === v && !i.blocked), all = g.every(i => picked.has(i.id)); g.forEach(i => { all ? (picked.delete(i.id), unpicked.add(i.id)) : (picked.add(i.id), unpicked.delete(i.id)); }); renderClean(); }
+    else if (act === 'review') review();
+    else if (act === 'fda') { sourceAction('storage', 'fda'); try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
+    else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
+  }
+
+  function paint() {
+    view.querySelectorAll('#stPanes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.pane));
+    view.querySelectorAll('#stModes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.mode));
+    view.querySelectorAll('.st-pane').forEach(p => { p.hidden = p.dataset.pane !== ui.pane; });
+    view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
+    view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size;
+  }
+
+  // the disk as one ring: macOS, your files, swap, purgeable, free
+  function paintHero() {
+    const s = S(), d = s.disk;
+    if (!d?.total) return;
+    const scanned = s.scan?.scanned;
+    const files = scanned ?? d.data, hidden = scanned != null ? Math.max(0, d.data - scanned) : 0;
+    const parts = [
+      ['macOS', d.system, 'var(--st-sys)'],
+      ['Your files', files, 'var(--accent)'],
+      ['Hidden by macOS', hidden, 'var(--st-hidden)'],
+      ['Swap', d.swap, 'var(--st-swap)'],
+      ['Free', d.free, 'var(--st-free)'],
+    ];
+    const C = 2 * Math.PI * 50;
+    let off = 0;
+    view.querySelector('#stGauge').innerHTML = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
+      const len = Math.max(0, v / d.total * C - 1.5), el = `<circle cx="60" cy="60" r="50" stroke="${c}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
+      off += v / d.total * C; return el;
+    }).join('');
+    view.querySelector('#stFree').textContent = fmt(d.free);
+    view.querySelector('#stOf').textContent = `free of ${fmt(d.total, true)}`;
+    view.querySelector('#stLegend').innerHTML = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => `<span><i style="background:${c}"></i>${n}<b>${fmt(v)}</b></span>`).join('')
+      + (d.purgeable > 1e9 ? `<span title="macOS frees this by itself when space runs low: Time Machine snapshots, iCloud copies, its own caches"><i class="st-stripe"></i>Purgeable<b>${fmt(d.purgeable)}</b></span>` : '');
+    const sc = s.scan || {};
+    const line = view.querySelector('#stScan');
+    if (sc.running) {
+      const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
+      line.innerHTML = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmt(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
+        <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
+    } else {
+      line.innerHTML = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
+        : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
+    }
+    const rc = view.querySelector('#stReclaim');
+    rc.hidden = !s.clean;
+    view.querySelector('#stReclaimN').textContent = fmt(s.clean);
+    view.querySelector('#stCleanN').textContent = s.clean ? fmt(s.clean, true) : '';
+    paintNotes();
+    const empty = view.querySelector('#stEmpty');
+    empty.hidden = !!tree;
+    empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+  }
+  function paintNotes() {
+    const s = S(), notes = [];
+    let asked = false; try { asked = !!localStorage.getItem('devdock:storage-fda'); } catch {}
+    if (s.fda === false && !asked && s.scan?.at) notes.push(`<div class="st-note">${I.lock}<span><b>Desktop, Documents, Downloads and app containers aren't counted.</b> macOS asks before an app reads them; DevDock skipped them so you got no prompts.</span><button class="hbtn" data-act="fda">Allow Full Disk Access</button><button class="hbtn ghost" data-act="fdaNo">Not now</button></div>`);
+    if (s.snapshots) notes.push(`<div class="st-note">${I.clock}<span><b>${s.snapshots} Time Machine snapshot${s.snapshots > 1 ? 's' : ''}</b> on this disk. They're part of Hidden and Purgeable: macOS deletes them by itself when space runs low.</span></div>`);
+    view.querySelector('#stNotes').innerHTML = notes.join('');
+  }
+
+  function renderCrumbs() {
+    if (!tree) return;
+    const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
+    let acc = '';
+    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; }).join('');
+  }
+
+  // the list beside the map: this level's items, biggest first
+  function renderList() {
+    if (!tree) return;
+    const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
+    const top = shapes.filter(s => s.depth === 1 && (!q || s.node.n.toLowerCase().includes(q)));
+    const max = Math.max(1, ...top.map(s => s.node.s));
+    view.querySelector('#stList').innerHTML = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
+      const n = s.node, can = s.path && !n.v;
+      const sub = n.v === 'hidden' ? 'Folders macOS kept DevDock out of, snapshots, other users' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} files` : 'File';
+      const id = 'st-' + i;
+      const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
+        ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
+        <button data-act="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-act="copy" data-path="${esc(s.path)}">Copy path</button>
+        <div class="actions-divider"></div><button class="danger" data-act="trash" data-path="${esc(s.path)}">Move to Trash…</button></div>` : '<span></span>';
+      return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${i}" ${n.d && can && !n.fold && !n.closed ? `data-act="open" data-path="${esc(s.path)}"` : ''}>
+        <i class="st-sw" style="background:${s.fill}"></i>
+        <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
+          <div class="st-row-bar"><i style="width:${n.s / max * 100}%;background:${s.fill}"></i></div></div>
+        <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
+    }).join('');
+    view.querySelectorAll('.st-row').forEach(r => r.addEventListener('mouseenter', () => { hot = top[+r.dataset.i]; draw(); }));
+    view.querySelector('#stList').onmouseleave = () => { hot = null; draw(); };
+  }
+  function highlight() { view.querySelectorAll('.st-row').forEach(r => r.classList.toggle('hot', !!hot && hot.path != null && r.dataset.path === hot.path)); }
+
+  async function trashOne(path) {
+    const s = shapes.find(x => x.path === path);
+    if (!await confirmDialog(`Move ${path.split('/').pop()} to the Trash?`, `${fmt(s?.node.s)} · ${tilde(path)}\nPut it back from the Trash if you need it. The space comes back when you empty the Trash.`, 'Move to Trash')) return;
+    const r = await sourceAction('storage', 'trash', { path });
+    if (r) { showToast(`Moved to the Trash · ${fmt(r.size)}`); const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t); }
+  }
+
+  // ── Clean ──
+  function renderClean() {
+    const box = view.querySelector('#stClean');
+    if (!box) return;
+    if (!items) { box.innerHTML = `<div class="st-clean-empty">${S().scan?.running ? 'Looking for what can go…' : 'Scan to see what can go.'}</div>`; return; }
+    const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
+    const shown = items.filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));
+    if (!shown.length) { box.innerHTML = `<div class="st-clean-empty">${items.length ? 'Nothing matches.' : 'Nothing worth cleaning. Nice.'}</div>`; paint(); return; }
+    box.innerHTML = `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
+      const list = shown.filter(i => i.group === g);
+      if (!list.length) return '';
+      const total = list.reduce((a, i) => a + i.size, 0), sel = list.filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0);
+      const open = openGroups.has(g), all = list.filter(i => !i.blocked).every(i => picked.has(i.id));
+      return `<section class="st-group${open ? ' open' : ''}" style="--g:var(--st-${g})">
+        <header data-act="group" data-v="${g}"><span class="st-gicon">${I[g]}</span>
+          <div class="st-gtext"><b>${GROUPS[g][0]}</b><span>${GROUPS[g][1]}</span></div>
+          <div class="st-gsize"><b>${fmt(sel)}</b><span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
+          <span class="st-chev">${I.up}</span></header>
+        <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmt(i.size)}"></i>`).join('')}</div>
+        ${open ? `<div class="st-items"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map(row).join('')}</div>` : ''}
+      </section>`;
+    }).join('') + `</div>`;
+    const sel = items.filter(i => picked.has(i.id));
+    const foot = view.querySelector('#stFoot');
+    foot.innerHTML = `<span><b>${fmt(sel.reduce((a, i) => a + i.size, 0))}</b> picked · ${sel.length} item${sel.length === 1 ? '' : 's'}</span><button class="hbtn primary" data-act="review">Review…</button>`;
+    paint();
+  }
+  function row(i) {
+    const [label] = HOW[i.how];
+    const where = i.how === 'command' ? `<code>${esc(i.cmd)}</code>` : `<span class="st-path">${esc(tilde(i.path || ''))}</span>`;
+    return `<label class="st-item${i.blocked ? ' blocked' : ''}">
+      <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
+      <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
+        <div class="st-item-sub">${where}</div>
+        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}</div></div>
+      <b class="st-item-size">${i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
+  }
+
+  // ── Review: the whole plan, then each item one at a time with the disk filling back up ──
+  async function review() {
+    const sel = items.filter(i => picked.has(i.id));
+    if (!sel.length) return;
+    const d = S().disk, total = sel.reduce((a, i) => a + i.size, 0);
+    const by = h => sel.filter(i => i.how === h);
+    const ov = document.createElement('div');
+    ov.className = 'st-review-ov';
+    const C = d?.total || 1;
+    ov.innerHTML = `<div class="st-review" role="dialog" aria-modal="true">
+      <h3>Clean <span id="stRvTotal">${fmt(total)}</span></h3>
+      <div class="st-diskbar"><i class="used" style="width:${(1 - d.free / C) * 100}%"></i><i class="gain" id="stGain" style="width:0%"></i></div>
+      <div class="st-diskline"><span>${fmt(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter">${fmt(d.free + total)} free after</b></div>
+      <div class="st-plan">${['delete', 'command', 'trash'].map(h => {
+        const l = by(h); if (!l.length) return '';
+        return `<div class="st-plan-g"><div class="st-plan-h">${HOW[h][2]}<b>${HOW[h][0]}</b><span>${HOW[h][1]}</span><em>${fmt(l.reduce((a, i) => a + i.size, 0))}</em></div>
+          <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
+      }).join('')}</div>
+      <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
+      <div class="st-review-btns"><button class="hbtn" id="stRvCancel">Cancel</button><button class="hbtn primary" id="stRvGo">Clean ${fmt(total)}</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
+    const close = () => { ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const key = e => { if (e.key === 'Escape' && !ov.dataset.running) close(); };
+    document.addEventListener('keydown', key);
+    ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
+    ov.querySelector('#stRvCancel').onclick = close;
+    ov.querySelector('#stRvGo').onclick = async () => {
+      ov.dataset.running = '1';
+      ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span>`;
+      let freed = 0, failed = 0;
+      for (const i of sel) {
+        const li = ov.querySelector(`li[data-id="${CSS.escape(i.id)}"]`);
+        li.classList.add('doing'); li.scrollIntoView({ block: 'nearest' });
+        const r = await sourceAction('storage', 'run', { id: i.id });
+        li.classList.remove('doing');
+        if (r) { li.classList.add('done'); li.querySelector('.st-st').innerHTML = I.check; freed += Math.max(r.freed || 0, i.how === 'trash' ? 0 : r.size || 0); picked.delete(i.id); }
+        else { li.classList.add('failed'); failed++; }
+        countTo(ov.querySelector('#stRvTotal'), freed);
+      }
+      ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
+      ov.querySelector('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="hbtn primary" id="stRvDone">Done</button>`;
+      ov.querySelector('.st-review').classList.add('celebrate');
+      burst(ov.querySelector('.st-review h3'));
+      delete ov.dataset.running;
+      ov.querySelector('#stRvDone').onclick = close;
+      const c = await sourceAction('storage', 'clean');
+      items = c?.items || items; renderClean();
+      const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t);
+    };
+  }
+  function countTo(el, to) {
+    const from = +(el.dataset.v || 0), t0 = performance.now();
+    el.dataset.v = to;
+    const step = now => { const t = Math.min(1, (now - t0) / 500); el.textContent = fmt(from + (to - from) * ease(t)); if (t < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  }
+  function burst(at) {
+    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+    const box = document.createElement('div'); box.className = 'st-burst';
+    for (let k = 0; k < 18; k++) { const p = document.createElement('i'); p.style.setProperty('--a', `${k * 20}deg`); p.style.setProperty('--d', `${40 + (k % 3) * 18}px`); p.style.background = `hsl(${HUES[k % HUES.length]} 75% 62%)`; box.appendChild(p); }
+    at.appendChild(box); setTimeout(() => box.remove(), 900);
+  }
+
+  let lastQ = '';
+  DevDockViews.storage = {
+    render() {
+      if (!view.dataset.built) build();
+      paint();
+      paintHero();
+      const at = S().scan?.at;
+      if (at && at !== loadedAt) load();
+      else if (!at && !items) renderClean();
+      const q = document.getElementById('searchInput')?.value || '';
+      if (q !== lastQ) { lastQ = q; renderList(); renderClean(); }
+    },
+    exportRows: () => null,
+  };
+})();

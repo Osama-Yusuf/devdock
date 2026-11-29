@@ -1,0 +1,294 @@
+//! The Storage map: every folder on the Data volume with its size on disk, read with
+//! getattrlistbulk (names and sizes of a whole folder in one call) on a thread per core.
+//! Files aren't kept, only each folder's biggest ones and a total for the rest, so a
+//! million-file disk stays a few tens of MB.
+use std::collections::HashSet;
+use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+
+/// Files at least this big are kept by name; the rest of a folder is one "smaller files" total
+const BIG: u64 = 1 << 20;
+const KEEP_FILES: usize = 24;
+
+/// A file that makes its folder a project, so build folders inside it can be told apart
+pub const MARKERS: [&str; 15] = [
+    "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt", "Package.swift", "pubspec.yaml",
+    "build.gradle", "build.gradle.kts", "pom.xml", "mix.exs", "Gemfile", "composer.json", ".git", "Podfile",
+];
+
+#[derive(Debug, Default, Clone)]
+pub struct Node {
+    pub name: Box<str>,
+    pub parent: u32,
+    /// size on disk of everything under it, filled in once the walk ends
+    pub size: u64,
+    pub files: u64,
+    pub kids: Vec<u32>,
+    pub big: Vec<(Box<str>, u64)>,
+    /// bit i set: MARKERS[i] is in this folder
+    pub markers: u16,
+    pub mtime: i64,
+    /// couldn't be read (permission) or skipped on purpose
+    pub closed: bool,
+    /// counted as one: its folders aren't kept (node_modules, .git, apps)
+    pub folded: bool,
+}
+
+#[derive(Default)]
+pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: AtomicBool }
+
+/// `show` is how paths read: the Data volume's /System/Volumes/Data/Users is plain /Users
+#[derive(Clone)]
+pub struct Tree { pub nodes: Vec<Node>, pub show: String }
+
+impl Tree {
+    pub fn path(&self, mut i: u32) -> String {
+        let mut parts = vec![];
+        while i != 0 { parts.push(&*self.nodes[i as usize].name); i = self.nodes[i as usize].parent; }
+        parts.reverse();
+        let mut p = self.show.clone();
+        for s in parts { p.push('/'); p.push_str(s); }
+        if p.is_empty() { p.push('/'); }
+        p
+    }
+    /// A folder's size, or a big file's (files are kept only under their folder)
+    pub fn size(&self, path: &str) -> Option<u64> {
+        if let Some(i) = self.find(path) { return Some(self.nodes[i as usize].size); }
+        let (dir, name) = path.rsplit_once('/')?;
+        self.nodes[self.find(dir)? as usize].big.iter().find(|(n, _)| &**n == name).map(|b| b.1)
+    }
+    /// The node at a path, by walking names
+    pub fn find(&self, path: &str) -> Option<u32> {
+        let rest = path.strip_prefix(&self.show)?;
+        if !rest.is_empty() && !rest.starts_with('/') { return None; }
+        let mut i = 0u32;
+        for part in rest.split('/').filter(|s| !s.is_empty()) {
+            i = *self.nodes[i as usize].kids.iter().find(|k| &*self.nodes[**k as usize].name == part)?;
+        }
+        Some(i)
+    }
+}
+
+struct Shared {
+    nodes: Mutex<Vec<Node>>,
+    queue: Mutex<(Vec<(u32, String, bool)>, usize)>, // folders to read (into node, path, folded), workers busy
+    wake: Condvar,
+    links: Mutex<HashSet<(i32, u64)>>,
+    clones: Mutex<HashSet<u64>>,
+}
+
+/// Walk `root`, staying on its volume and leaving out `skip` (absolute paths)
+pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
+    let dev = std::fs::metadata(root).map(|m| std::os::unix::fs::MetadataExt::dev(&m) as i32).unwrap_or(0);
+    let sh = Shared {
+        nodes: Mutex::new(vec![Node::default()]),
+        queue: Mutex::new((vec![(0, root.to_string(), false)], 0)),
+        wake: Condvar::new(),
+        links: Mutex::new(HashSet::new()),
+        clones: Mutex::new(HashSet::new()),
+    };
+    let skip: HashSet<&str> = skip.iter().map(|s| s.as_str()).collect();
+    // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12);
+    std::thread::scope(|s| {
+        for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, prog)); }
+    });
+    let mut nodes = sh.nodes.into_inner().unwrap();
+    // children are always added after their parent, so one backwards pass totals every folder
+    for i in (1..nodes.len()).rev() {
+        let (size, files, p) = (nodes[i].size, nodes[i].files, nodes[i].parent as usize);
+        nodes[p].size += size;
+        nodes[p].files += files;
+    }
+    Tree { nodes, show: root.trim_end_matches('/').to_string() }
+}
+
+fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        let (id, path, folded) = {
+            let mut q = sh.queue.lock().unwrap();
+            loop {
+                if prog.stop.load(Ordering::Relaxed) { q.0.clear(); }
+                if let Some(t) = q.0.pop() { q.1 += 1; break t; }
+                if q.1 == 0 { sh.wake.notify_all(); return; }
+                q = sh.wake.wait(q).unwrap();
+            }
+        };
+        let r = read_dir(&path, dev, &mut buf, sh, prog);
+        let mut nodes = sh.nodes.lock().unwrap();
+        let mut more = vec![];
+        match r {
+            None => nodes[id as usize].closed = true,
+            Some(d) => {
+                let me = &mut nodes[id as usize];
+                me.size += d.size;
+                me.files += d.files;
+                if folded {
+                    more.extend(d.dirs.into_iter().filter(|x| x.2).map(|(name, ..)| (id, format!("{path}/{name}"), true)));
+                } else {
+                    (me.big, me.markers) = (d.big, d.markers);
+                    for (name, mtime, open) in d.dirs {
+                        let child = nodes.len() as u32;
+                        let full = format!("{}/{}", path.trim_end_matches('/'), name);
+                        let closed = !open || skip.contains(full.as_str());
+                        let fold = fold(&name);
+                        nodes.push(Node { name: name.into(), parent: id, mtime, closed, folded: fold, ..Default::default() });
+                        nodes[id as usize].kids.push(child);
+                        if !closed { more.push((child, full, fold)); }
+                    }
+                }
+            }
+        }
+        drop(nodes);
+        let mut q = sh.queue.lock().unwrap();
+        q.0.extend(more);
+        q.1 -= 1;
+        sh.wake.notify_all();
+    }
+}
+
+/// Folders with thousands of small parts that nobody browses: sized whole, not itemized,
+/// which keeps the map to a fraction of the folders on a developer's disk
+fn fold(name: &str) -> bool {
+    matches!(name, "node_modules" | ".git" | ".venv" | "venv" | "__pycache__" | ".next" | ".nuxt" | ".turbo" | ".gradle" | "Pods" | ".build" | "site-packages")
+        || [".app", ".framework", ".xcarchive", ".simruntime", ".photoslibrary", ".bundle", ".plugin"].iter().any(|e| name.ends_with(e))
+}
+
+#[derive(Default)]
+struct Dir { size: u64, files: u64, big: Vec<(Box<str>, u64)>, dirs: Vec<(String, i64, bool)>, markers: u16 }
+
+// what getattrlistbulk returns per entry, in this order (FSOPT_PACK_INVAL_ATTRS keeps it fixed)
+const CMN: u32 = libc::ATTR_CMN_RETURNED_ATTRS | libc::ATTR_CMN_NAME | libc::ATTR_CMN_DEVID | libc::ATTR_CMN_OBJTYPE
+    | libc::ATTR_CMN_MODTIME | libc::ATTR_CMN_FLAGS | libc::ATTR_CMN_FILEID;
+const FILE: u32 = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE;
+/// APFS copies made with clonefile share their blocks: counting each would add the same space twice
+const EXT: u32 = libc::ATTR_CMNEXT_CLONEID | libc::ATTR_CMNEXT_EXT_FLAGS;
+const EF_SHARES_ALL_BLOCKS: u64 = 0x40;
+const VREG: u32 = 1;
+const VDIR: u32 = 2;
+/// an iCloud or File Provider folder whose contents aren't on this Mac: reading it would download them
+const SF_DATALESS: u32 = 0x40000000;
+
+fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) -> Option<Dir> {
+    let c = CString::new(path).ok()?;
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 { return None; }
+    let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
+    al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    al.commonattr = CMN;
+    al.fileattr = FILE;
+    al.forkattr = EXT;
+    let mut d = Dir::default();
+    loop {
+        let n = unsafe {
+            libc::getattrlistbulk(fd, &mut al as *mut _ as *mut _, buf.as_mut_ptr() as *mut _, buf.len(), (libc::FSOPT_PACK_INVAL_ATTRS | libc::FSOPT_ATTR_CMN_EXTENDED) as u64)
+        };
+        if n <= 0 { break; }
+        let mut at = 0usize;
+        for _ in 0..n {
+            let e = &buf[at..];
+            let len = u32_at(e, 0) as usize;
+            parse(e, dev, &mut d, sh);
+            at += len;
+        }
+    }
+    unsafe { libc::close(fd) };
+    prog.files.fetch_add(d.files, Ordering::Relaxed);
+    prog.bytes.fetch_add(d.size, Ordering::Relaxed);
+    d.big.sort_by(|a, b| b.1.cmp(&a.1));
+    d.big.truncate(KEEP_FILES);
+    Some(d)
+}
+
+fn u32_at(b: &[u8], i: usize) -> u32 { u32::from_ne_bytes(b[i..i + 4].try_into().unwrap()) }
+fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_ne_bytes(b[i..i + 8].try_into().unwrap()) }
+
+fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared) {
+    // length 4, returned attrs 20, name ref 8, devid 4, objtype 4, modtime 16, flags 4, fileid 8, linkcount 4, allocsize 8,
+    // clone id 8, extended flags 8
+    let name_ref = 24;
+    let name_off = name_ref as i64 + u32_at(e, name_ref) as i32 as i64;
+    let name_len = u32_at(e, name_ref + 4) as usize;
+    let Some(raw) = e.get(name_off as usize..name_off as usize + name_len) else { return };
+    let raw = CStr::from_bytes_until_nul(raw).map(|s| s.to_bytes()).unwrap_or_default();
+    let edev = u32_at(e, 32) as i32;
+    let kind = u32_at(e, 36);
+    let mtime = u64_at(e, 40) as i64;
+    let flags = u32_at(e, 56);
+    let ino = u64_at(e, 60);
+    let links = u32_at(e, 68);
+    let alloc = u64_at(e, 72);
+    let (clone, ext) = (u64_at(e, 80), u64_at(e, 88));
+    if let Some(i) = MARKERS.iter().position(|m| m.as_bytes() == raw) { d.markers |= 1 << i; }
+    let name = || String::from_utf8_lossy(raw).into_owned();
+    match kind {
+        VDIR => d.dirs.push((name(), mtime, edev == dev && flags & SF_DATALESS == 0)),
+        VREG => {
+            if links > 1 && !sh.links.lock().unwrap().insert((edev, ino)) { return; }
+            d.files += 1;
+            if ext & EF_SHARES_ALL_BLOCKS != 0 && !sh.clones.lock().unwrap().insert(clone) { return; }
+            d.size += alloc;
+            if alloc >= BIG { d.big.push((name().into(), alloc)); }
+        }
+        _ => d.size += alloc,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn sizes_add_up_and_hard_links_count_once() {
+        let t = std::env::temp_dir().join(format!("devdock-walk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("app/node_modules/x")).unwrap();
+        fs::create_dir_all(t.join("skipme")).unwrap();
+        fs::write(t.join("app/package.json"), "{}").unwrap();
+        fs::write(t.join("app/node_modules/x/big.bin"), vec![1u8; 3 << 20]).unwrap();
+        fs::hard_link(t.join("app/node_modules/x/big.bin"), t.join("app/link.bin")).unwrap();
+        fs::write(t.join("skipme/f"), vec![1u8; 1 << 20]).unwrap();
+        let root = t.to_string_lossy().into_owned();
+        let p = Progress::default();
+        let tree = walk(&root, &[format!("{root}/skipme")], &p);
+        let app = tree.find(&format!("{root}/app")).unwrap();
+        let nm = tree.find(&format!("{root}/app/node_modules")).unwrap();
+        assert!(tree.find(&format!("{root}/app/node_modules/x")).is_none(), "node_modules is one item");
+        let n = |i: u32| &tree.nodes[i as usize];
+        // the 3 MB file is counted once even though two names point at it
+        assert!(n(0).size >= 3 << 20 && n(0).size < (4 << 20) + 64 * 1024, "{}", n(0).size);
+        assert_eq!(n(app).size, n(0).size - n(tree.find(&format!("{root}/skipme")).unwrap()).size);
+        assert!(n(tree.find(&format!("{root}/skipme")).unwrap()).closed);
+        assert_eq!(n(app).markers & 1, 1, "package.json marks a project");
+        assert_eq!(n(nm).parent, app);
+        assert!(n(nm).folded && n(nm).size + n(app).big.iter().map(|b| b.1).sum::<u64>() >= 3 << 20);
+        assert_eq!(tree.path(nm), format!("{root}/app/node_modules"));
+        assert_eq!(tree.size(&format!("{root}/app/node_modules")), Some(n(nm).size));
+        assert!(tree.size(&format!("{root}/app/package.json")).is_none(), "small files aren't kept");
+        assert_eq!(p.files.load(Ordering::Relaxed), 2);
+        fs::remove_dir_all(&t).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    /// cargo test --release walk_bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn walk_bench() {
+        let h = crate::util::home().to_string_lossy().into_owned();
+        let skip: Vec<String> = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers"]
+            .iter().map(|s| format!("/System/Volumes/Data{h}/{s}")).collect();
+        let p = super::Progress::default();
+        let t = std::time::Instant::now();
+        let root = std::env::var("WALK_ROOT").unwrap_or("/System/Volumes/Data".into());
+        let tree = super::walk(&root, &skip, &p);
+        let closed = tree.nodes.iter().filter(|n| n.closed).count();
+        let show = |i: u32, d: usize| { let mut k = tree.nodes[i as usize].kids.clone(); k.sort_by_key(|k| std::cmp::Reverse(tree.nodes[*k as usize].size)); for k in k.iter().take(6) { println!("{}{} {:.1} GB", "  ".repeat(d), tree.path(*k), tree.nodes[*k as usize].size as f64 / 1e9); } k };
+        for a in show(0, 0).iter().take(3) { for b in show(*a, 1).iter().take(3) { show(*b, 2); } }
+        println!("{:?}: {} files, {} folders ({} closed), {:.1} GB", t.elapsed(), tree.nodes[0].files, tree.nodes.len(), closed, tree.nodes[0].size as f64 / 1e9);
+    }
+}

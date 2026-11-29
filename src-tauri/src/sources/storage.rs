@@ -1,0 +1,670 @@
+//! Storage tab: what fills the disk (a map of every folder, walk.rs) and what can go.
+//! Every cleanup is listed with its exact path or command, size and what happens after,
+//! and nothing runs until the page asks for that one item. Caches that rebuild themselves
+//! are deleted (that's what frees the space); anything else goes to the Trash.
+use crate::state::Ctx;
+use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
+use crate::walk::{self, Node, Progress, Tree, MARKERS};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const DATA: &str = "/System/Volumes/Data";
+const DAY: i64 = 86_400_000;
+/// a project folder untouched this long has build folders worth offering
+const STALE: i64 = 30 * DAY;
+const MIN_ITEM: u64 = 20 << 20;
+const LOG: &str = "storage-log.jsonl";
+
+/// Folders macOS asks the user about (or hides) unless DevDock has Full Disk Access:
+/// skipped so a scan never pops a permission prompt
+const ASKS: [&str; 7] = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers"];
+
+#[derive(Default)]
+pub struct Storage {
+    prog: Arc<Progress>,
+    st: Mutex<St>,
+}
+
+#[derive(Default)]
+struct St {
+    running: bool,
+    started: i64,
+    took: i64,
+    at: i64,
+    tree: Option<Arc<Tree>>,
+    items: Vec<Item>,
+    snapshots: usize,
+    disk: Option<(i64, Value)>,
+}
+
+/// One thing the Clean list offers
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub group: &'static str,
+    pub title: String,
+    pub path: Option<String>,
+    pub size: u64,
+    pub how: How,
+    /// what happens afterwards, in plain words
+    pub after: String,
+    pub pick: bool,
+    pub age: Option<i64>,
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum How { Delete, Trash, Command(Vec<String>) }
+
+impl Item {
+    fn json(&self) -> Value {
+        let (how, cmd) = match &self.how { How::Delete => ("delete", None), How::Trash => ("trash", None), How::Command(c) => ("command", Some(c.join(" "))) };
+        json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
+                "after": self.after, "pick": self.pick && self.blocked.is_none(), "age": self.age, "blocked": self.blocked })
+    }
+}
+
+impl Storage {
+    pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
+        let disk = self.disk().await;
+        let st = self.st.lock().unwrap();
+        let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
+        let scanned = st.tree.as_ref().map(|t| t.nodes[0].size);
+        Ok(json!({
+            "disk": disk,
+            "fda": full_disk_access(),
+            "demo": c.demo,
+            "home": home(),
+            "scan": { "running": st.running, "files": files, "bytes": bytes, "started": st.started, "took": st.took, "at": st.at, "scanned": scanned },
+            "snapshots": st.snapshots,
+            "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
+        }))
+    }
+
+    pub fn running(&self) -> bool { self.st.lock().unwrap().running }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        match name {
+            "scan" => self.start(),
+            "stop" => { self.prog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
+            "tree" => {
+                let t = self.st.lock().unwrap().tree.clone().ok_or_else(|| ApiErr::gone("Scan first"))?;
+                let path = p.str_of("path");
+                let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
+                Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))
+            }
+            "clean" => Ok(json!({ "items": self.st.lock().unwrap().items.iter().map(Item::json).collect::<Vec<_>>() })),
+            "run" => self.run(c, p.str_of("id")).await,
+            "trash" | "reveal" => {
+                let path = p.str_of("path").to_string();
+                let known = self.st.lock().unwrap().tree.as_ref().is_some_and(|t| t.size(&path).is_some());
+                if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
+                if name == "reveal" {
+                    if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
+                    run("/usr/bin/open", &["-R", &path], Duration::from_secs(10)).await;
+                    return Ok(json!({}));
+                }
+                if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+                let p = safe(&path, &c.data).map_err(ApiErr::bad)?;
+                let size = self.size_of(&path);
+                let to = trash(&p).map_err(|e| ApiErr::new(500, e))?;
+                log(c, json!({ "do": "trash", "path": path, "size": size, "to": to }));
+                self.forget(&path, size);
+                Ok(json!({ "size": size }))
+            }
+            "fda" => {
+                run("/usr/bin/open", &["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], Duration::from_secs(10)).await;
+                Ok(json!({}))
+            }
+            _ => Err(super::unknown()),
+        }
+    }
+
+    fn start(&self) -> ApiResult<Value> {
+        let c = crate::state::ctx();
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.running { return Ok(json!({})); }
+            (st.running, st.started) = (true, now_ms());
+        }
+        self.prog.files.store(0, Ordering::Relaxed);
+        self.prog.bytes.store(0, Ordering::Relaxed);
+        self.prog.stop.store(false, Ordering::Relaxed);
+        let prog = self.prog.clone();
+        tokio::spawn(async move {
+            let me = &c.sources.storage;
+            let h = home().to_string_lossy().into_owned();
+            let skip: Vec<String> = if full_disk_access() { vec![] } else { ASKS.iter().map(|s| format!("{DATA}{h}/{s}")).collect() };
+            // tests point this at a folder of their own, so nothing real is ever offered
+            let root = std::env::var("DEVDOCK_STORAGE_ROOT").unwrap_or(DATA.into());
+            let tree = tokio::task::spawn_blocking(move || {
+                let mut t = walk::walk(&root, &skip, &prog);
+                if root == DATA { t.show = String::new(); }
+                t
+            }).await.ok();
+            let stopped = me.prog.stop.load(Ordering::Relaxed);
+            let tree = tree.filter(|_| !stopped).map(Arc::new);
+            let items = match &tree { Some(t) => me.list(c, t).await, None => vec![] };
+            let snaps = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(10)).await.stdout.lines().filter(|l| l.contains("com.apple")).count();
+            {
+                let mut st = me.st.lock().unwrap();
+                st.running = false;
+                if let Some(t) = tree { (st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t), items, now_ms(), now_ms() - st.started, snaps); }
+                st.disk = None;
+            }
+            c.sources.poke("storage");
+        });
+        Ok(json!({}))
+    }
+
+    fn size_of(&self, path: &str) -> u64 {
+        let st = self.st.lock().unwrap();
+        st.tree.as_ref().and_then(|t| t.size(path))
+            .or_else(|| st.items.iter().find(|i| i.path.as_deref() == Some(path)).map(|i| i.size)).unwrap_or(0)
+    }
+
+    /// Take what's gone off the map and the list without a rescan
+    fn forget(&self, path: &str, size: u64) {
+        let mut st = self.st.lock().unwrap();
+        st.items.retain(|i| i.path.as_deref().is_none_or(|p| p != path && !p.starts_with(&format!("{path}/"))));
+        st.disk = None;
+        let Some(t) = st.tree.as_mut() else { return };
+        let t = Arc::make_mut(t);
+        if let Some(i) = t.find(path) {
+            let mut up = t.nodes[i as usize].parent;
+            let p = up;
+            t.nodes[p as usize].kids.retain(|k| *k != i);
+            loop {
+                let n = &mut t.nodes[up as usize];
+                n.size = n.size.saturating_sub(size);
+                if up == 0 { break; }
+                up = n.parent;
+            }
+        } else if let Some((dir, file)) = path.rsplit_once('/') {
+            if let Some(i) = t.find(dir) {
+                t.nodes[i as usize].big.retain(|(n, _)| &**n != file);
+                let mut up = i;
+                loop {
+                    let n = &mut t.nodes[up as usize];
+                    n.size = n.size.saturating_sub(size);
+                    if up == 0 { break; }
+                    up = n.parent;
+                }
+            }
+        }
+    }
+
+    async fn run(&self, c: &Ctx, id: &str) -> ApiResult<Value> {
+        let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
+        if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        let before = free_bytes();
+        match &item.how {
+            How::Command(argv) => {
+                let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("{} isn't installed", argv[0])))?;
+                let args: Vec<&str> = argv[1..].iter().map(|s| s.as_str()).collect();
+                let o = run(&bin, &args, Duration::from_secs(600)).await;
+                if o.code != 0 { return Err(ApiErr::new(500, format!("{} failed: {}", argv.join(" "), o.stderr.lines().last().unwrap_or("").trim()))); }
+            }
+            How::Delete | How::Trash => {
+                let path = item.path.clone().unwrap_or_default();
+                let p = safe(&path, &c.data).map_err(ApiErr::bad)?;
+                // the folder must still be what the list described: a build folder still sits in its project
+                if item.group == "builds" && !project_still_there(&p) { return Err(ApiErr::gone("Its project changed; scan again")); }
+                if item.how == How::Trash { trash(&p).map_err(|e| ApiErr::new(500, e))?; }
+                else { tokio::task::spawn_blocking(move || delete(&p)).await.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| ApiErr::new(500, format!("Couldn't delete it: {e}")))?; }
+            }
+        }
+        let freed = free_bytes().saturating_sub(before);
+        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed }));
+        match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
+        Ok(json!({ "freed": freed, "size": item.size }))
+    }
+
+    async fn disk(&self) -> Value {
+        if let Some((t, d)) = self.st.lock().unwrap().disk.clone() { if now_ms() - t < 30_000 { return d; } }
+        let d = tokio::task::spawn_blocking(disk_now).await.unwrap_or(Value::Null);
+        self.st.lock().unwrap().disk = Some((now_ms(), d.clone()));
+        d
+    }
+
+    /// The Clean list: from the map, plus what Docker and Xcode say
+    async fn list(&self, c: &Ctx, t: &Tree) -> Vec<Item> {
+        let h = home().to_string_lossy().into_owned();
+        c.sources.poll(c, "apps").await; // what's open right now, even with no page showing Apps
+        let running: Vec<(String, String)> = c.sources.apps.last().iter()
+            .filter(|a| !a.bool_of("system"))
+            .map(|a| (a.str_of("name").to_string(), a.str_of("bundleId").to_string())).collect();
+        let mut items = findings(t, &h, now_ms(), &running, |b| find_bin(b).is_some());
+        items.extend(derived_data(t, &h).await);
+        items.extend(simulators(t, &h).await);
+        items.extend(docker().await);
+        items.retain(|i| i.size >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size > 0);
+        items.sort_by(|a, b| b.size.cmp(&a.size));
+        items
+    }
+}
+
+/// A folder and `depth` levels under it, biggest first, the long tail as one "smaller items"
+fn view(t: &Tree, i: u32, depth: usize) -> Value {
+    let n = &t.nodes[i as usize];
+    let mut v = node(n);
+    v["path"] = json!(t.path(i));
+    v["kids"] = kids(t, n, depth, n.size);
+    v
+}
+
+fn node(n: &Node) -> Value {
+    let mut v = json!({ "n": &*n.name, "s": n.size, "f": n.files, "d": 1 });
+    if n.folded { v["fold"] = json!(1); }
+    if n.closed { v["closed"] = json!(1); }
+    v
+}
+
+fn kids(t: &Tree, n: &Node, depth: usize, whole: u64) -> Value {
+    if depth == 0 { return json!([]); }
+    // a slice thinner than this can't be seen or clicked on the map
+    let tiny = whole / 400;
+    let mut all: Vec<(u64, Value)> = n.kids.iter().map(|k| {
+        let c = &t.nodes[*k as usize];
+        let mut v = node(c);
+        if c.size > tiny && (!c.kids.is_empty() || !c.big.is_empty()) { v["kids"] = kids(t, c, depth - 1, whole); }
+        (c.size, v)
+    }).chain(n.big.iter().map(|(name, s)| (*s, json!({ "n": &**name, "s": s })))).collect();
+    let listed: u64 = all.iter().map(|x| x.0).sum();
+    let own = n.size.saturating_sub(listed);
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = vec![];
+    let mut rest = (own, 0u64);
+    for (s, v) in all {
+        if s > tiny && out.len() < 60 { out.push(v); } else { rest.0 += s; rest.1 += 1; }
+    }
+    if rest.0 > 0 { out.push(json!({ "n": "Smaller items", "s": rest.0, "rest": rest.1 })); }
+    json!(out)
+}
+
+/// The rules that need only the map: build folders, package caches, app caches
+pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: impl Fn(&str) -> bool) -> Vec<Item> {
+    let mut out = vec![];
+    let size = |p: &str| t.find(p).map(|i| t.nodes[i as usize].size).unwrap_or(0);
+    let mtime = |p: &str| t.find(p).map(|i| t.nodes[i as usize].mtime * 1000);
+    let del = |group, id: String, title: &str, path: String, after: &str, pick: bool| Item {
+        id, group, title: title.into(), size: size(&path), age: mtime(&path).map(|m| now - m), path: Some(path), how: How::Delete,
+        after: after.into(), pick, blocked: None,
+    };
+
+    // project build folders: a marker file in the folder says what it builds into
+    for (i, n) in t.nodes.iter().enumerate() {
+        if n.markers == 0 { continue; }
+        let root = t.path(i as u32);
+        if !root.starts_with(&format!("{h}/")) || root.starts_with(&format!("{h}/Library/")) { continue; }
+        let has_m = |m: &str| n.markers & (1 << MARKERS.iter().position(|x| *x == m).unwrap()) != 0;
+        let names: Vec<&str> = BUILDS.iter().filter(|(m, _)| has_m(m)).flat_map(|(_, d)| d.iter().copied()).collect();
+        if names.is_empty() { continue; }
+        // last touched: the project folder or any folder in it that isn't a build output
+        let last = n.kids.iter().map(|k| &t.nodes[*k as usize]).filter(|k| !names.contains(&&*k.name)).map(|k| k.mtime).chain([n.mtime]).max().unwrap_or(0) * 1000;
+        // named from the repo it's in: "devdock-desktop/src-tauri", not just "src-tauri"
+        let git = MARKERS.iter().position(|m| *m == ".git").unwrap();
+        let mut top = i as u32;
+        let mut up = i as u32;
+        while up != 0 { if t.nodes[up as usize].markers & (1 << git) != 0 { top = up; } up = t.nodes[up as usize].parent; }
+        let base = t.path(t.nodes[top as usize].parent);
+        let project = root.strip_prefix(&base).unwrap_or(&root).trim_start_matches('/').to_string();
+        for k in &n.kids {
+            let kn = &t.nodes[*k as usize];
+            if !names.contains(&&*kn.name) || kn.size < MIN_ITEM { continue; }
+            // inside another build folder (vendored projects in node_modules): the outer one covers it
+            let mut up = n.parent;
+            let mut nested = false;
+            while up != 0 { if BUILD_NAMES.contains(&&*t.nodes[up as usize].name) { nested = true; break; } up = t.nodes[up as usize].parent; }
+            if nested { continue; }
+            let path = format!("{root}/{}", kn.name);
+            let after = match &*kn.name {
+                "node_modules" => "Comes back with npm install",
+                "target" => "Comes back on the next build",
+                ".venv" | "venv" => "Comes back with uv sync or pip install",
+                "Pods" => "Comes back with pod install",
+                "vendor" => "Comes back with composer install",
+                _ => "Comes back on the next build",
+            };
+            out.push(Item {
+                id: path.clone(), group: "builds", title: format!("{project}/{}", kn.name), size: kn.size, path: Some(path),
+                how: How::Delete, after: after.into(), pick: now - last > STALE, age: Some(now - last), blocked: None,
+            });
+        }
+    }
+
+    // package managers' download caches: their own clean command when it's installed
+    for (id, rel, title, cmd, pick, after) in CACHES {
+        let path = format!("{h}/{rel}");
+        if size(&path) == 0 { continue; }
+        let mut it = del("caches", format!("cache:{id}"), title, path, after, pick);
+        if let Some(cmd) = cmd {
+            if has(cmd[0]) { it.how = How::Command(cmd.iter().map(|s| s.to_string()).collect()); }
+            else if id == "go" { continue; } // Go's module cache is read-only on disk: only `go clean` can remove it
+        }
+        out.push(it);
+    }
+
+    // apps' caches, unless the app is open (it may be writing them)
+    let caches = format!("{h}/Library/Caches");
+    if let Some(ci) = t.find(&caches) {
+        let claimed: Vec<&str> = CACHES.iter().filter_map(|c| c.1.strip_prefix("Library/Caches/")).collect();
+        for k in &t.nodes[ci as usize].kids {
+            let kn = &t.nodes[*k as usize];
+            if kn.size < 100 << 20 || claimed.contains(&&*kn.name) { continue; }
+            let key = kn.name.to_lowercase();
+            let open = running.iter().find(|(name, bid)| {
+                let (name, bid) = (name.to_lowercase(), bid.to_lowercase());
+                bid == key || (!bid.is_empty() && key.len() > 3 && bid.contains(&key)) || (key.len() > 3 && name.starts_with(&key))
+            });
+            let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", true);
+            it.blocked = open.map(|(n, _)| format!("Quit {n} first"));
+            out.push(it);
+        }
+    }
+
+    // Xcode's own clutter that needs no tool to find
+    let dev = format!("{h}/Library/Developer");
+    for (id, rel, title, after, pick) in [
+        ("simcache", "CoreSimulator/Caches", "Simulator caches", "Simulators rebuild them", true),
+        ("xcarchives", "Xcode/Archives", "Xcode archives", "Gone for good once you empty the Trash: you need these to re-upload or symbolicate old builds", false),
+        ("xcdoc", "Xcode/DocumentationCache", "Xcode documentation cache", "Xcode downloads it again", true),
+    ] {
+        let path = format!("{dev}/{rel}");
+        if size(&path) == 0 { continue; }
+        let mut it = del("xcode", format!("xcode:{id}"), title, path, after, pick);
+        if id == "xcarchives" { it.how = How::Trash; }
+        out.push(it);
+    }
+    // device support: one folder per iOS version a phone was plugged in with; the newest two stay
+    for plat in ["iOS", "watchOS", "tvOS", "visionOS"] {
+        let base = format!("{dev}/Xcode/{plat} DeviceSupport");
+        let Some(bi) = t.find(&base) else { continue };
+        let mut vs: Vec<&Node> = t.nodes[bi as usize].kids.iter().map(|k| &t.nodes[*k as usize]).collect();
+        vs.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        for v in vs.iter().skip(2) {
+            out.push(del("xcode", format!("devsupport:{plat}/{}", v.name), &format!("{plat} {} device support", v.name.split(' ').next().unwrap_or(&v.name)),
+                format!("{base}/{}", v.name), "Xcode copies it again if you plug in a device on that version", true));
+        }
+    }
+    out
+}
+
+/// Marker file → the folders it builds into
+const BUILDS: [(&str, &[&str]); 12] = [
+    ("package.json", &["node_modules", ".next", ".nuxt", ".turbo", ".parcel-cache", ".svelte-kit", ".angular"]),
+    ("Cargo.toml", &["target"]),
+    ("pom.xml", &["target"]),
+    ("build.gradle", &["build", ".gradle"]),
+    ("build.gradle.kts", &["build", ".gradle"]),
+    ("Package.swift", &[".build"]),
+    ("pubspec.yaml", &[".dart_tool", "build"]),
+    ("pyproject.toml", &[".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache"]),
+    ("requirements.txt", &[".venv", "venv", ".tox"]),
+    ("mix.exs", &["_build", "deps"]),
+    ("composer.json", &["vendor"]),
+    ("Podfile", &["Pods"]),
+];
+const BUILD_NAMES: [&str; 6] = ["node_modules", "target", ".venv", "venv", "Pods", "vendor"];
+
+/// id, folder under home, title, clean command, picked, what happens after
+type Cache = (&'static str, &'static str, &'static str, Option<&'static [&'static str]>, bool, &'static str);
+const CACHES: [Cache; 13] = [
+    ("npm", ".npm/_cacache", "npm cache", Some(&["npm", "cache", "clean", "--force"]), true, "npm downloads packages again as needed"),
+    ("pnpm", "Library/pnpm/store", "pnpm store (unused packages)", Some(&["pnpm", "store", "prune"]), true, "Only packages no project uses are removed"),
+    ("yarn", "Library/Caches/Yarn", "Yarn cache", Some(&["yarn", "cache", "clean"]), true, "Yarn downloads packages again as needed"),
+    ("bun", ".bun/install/cache", "Bun cache", None, true, "Bun downloads packages again as needed"),
+    ("brew", "Library/Caches/Homebrew", "Homebrew downloads", Some(&["brew", "cleanup", "--prune=all", "-s"]), true, "Old versions and downloads go; installed tools stay"),
+    ("pip", "Library/Caches/pip", "pip cache", None, true, "pip downloads packages again as needed"),
+    ("uv", ".cache/uv", "uv cache", Some(&["uv", "cache", "clean"]), true, "uv downloads packages again as needed"),
+    ("cocoapods", "Library/Caches/CocoaPods", "CocoaPods cache", None, true, "pod install downloads them again"),
+    ("go", "go/pkg/mod", "Go module cache", Some(&["go", "clean", "-modcache"]), false, "Every Go project downloads its modules again"),
+    ("cargo", ".cargo/registry", "Cargo registry", None, false, "Every Rust project downloads its crates again"),
+    ("gradle", ".gradle/caches", "Gradle caches", None, false, "The next Gradle build is slow while it downloads again"),
+    ("playwright", "Library/Caches/ms-playwright", "Playwright browsers", None, false, "Tests download the browsers again"),
+    ("jetbrains", "Library/Caches/JetBrains", "JetBrains caches", None, true, "IDEs re-index projects on next open"),
+];
+
+/// DerivedData: one folder per Xcode project, named after it; the project's path is in its info.plist
+async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
+    let base = format!("{h}/Library/Developer/Xcode/DerivedData");
+    let Some(bi) = t.find(&base) else { return vec![] };
+    let mut out = vec![];
+    for k in t.nodes[bi as usize].kids.clone() {
+        let n = &t.nodes[k as usize];
+        if n.size < MIN_ITEM { continue; }
+        let path = format!("{base}/{}", n.name);
+        let ws = run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", &format!("{path}/info.plist")], Duration::from_secs(5)).await.stdout.trim().to_string();
+        let gone = !ws.is_empty() && !Path::new(&ws).exists();
+        let name = n.name.rsplit_once('-').map(|x| x.0).unwrap_or(&n.name).to_string();
+        out.push(Item {
+            id: format!("derived:{}", n.name), group: "xcode", title: format!("{name} build data"), size: n.size, path: Some(path), how: How::Delete,
+            after: if gone { "Its project is gone, so nothing needs it".into() } else { "Xcode rebuilds it on the next build (slower once)".into() },
+            pick: gone || now_ms() - n.mtime * 1000 > 14 * DAY, age: Some(now_ms() - n.mtime * 1000), blocked: None,
+        });
+    }
+    out
+}
+
+/// Simulators Xcode no longer has a runtime for
+async fn simulators(t: &Tree, h: &str) -> Vec<Item> {
+    if find_bin("xcrun").is_none() || !Path::new(&format!("{h}/Library/Developer/CoreSimulator/Devices")).exists() { return vec![]; }
+    let o = run("/usr/bin/xcrun", &["simctl", "list", "devices", "unavailable", "-j"], Duration::from_secs(20)).await;
+    let v: Value = serde_json::from_str(&o.stdout).unwrap_or_default();
+    let udids: Vec<String> = v["devices"].as_object().map(|m| m.values().flat_map(|a| a.as_array().cloned().unwrap_or_default()).filter_map(|d| d["udid"].as_str().map(String::from)).collect()).unwrap_or_default();
+    let size: u64 = udids.iter().filter_map(|u| t.find(&format!("{h}/Library/Developer/CoreSimulator/Devices/{u}")).map(|i| t.nodes[i as usize].size)).sum();
+    if udids.is_empty() { return vec![]; }
+    vec![Item {
+        id: "xcode:unavailable".into(), group: "xcode", title: format!("{} simulators with no runtime", udids.len()), path: None, size,
+        how: How::Command(vec!["xcrun".into(), "simctl".into(), "delete".into(), "unavailable".into()]),
+        after: "Only simulators Xcode can't run any more are removed".into(), pick: true, age: None, blocked: None,
+    }]
+}
+
+/// What Docker could give back: images no container uses and the build cache
+async fn docker() -> Vec<Item> {
+    let Some(bin) = find_bin("docker") else { return vec![] };
+    let o = run(&bin, &["system", "df", "--format", "{{json .}}"], Duration::from_secs(15)).await;
+    if o.code != 0 { return vec![]; }
+    let mut out = vec![];
+    for l in o.stdout.lines() {
+        let v: Value = serde_json::from_str(l).unwrap_or_default();
+        let size = docker_size(v.str_of("Reclaimable").split(' ').next().unwrap_or(""));
+        let (id, title, cmd, after) = match v.str_of("Type") {
+            "Images" => ("docker:images", "Docker images no container uses", vec!["docker", "image", "prune", "-a", "-f"], "Docker downloads them again when a container needs one"),
+            "Build Cache" => ("docker:build", "Docker build cache", vec!["docker", "builder", "prune", "-a", "-f"], "The next docker build starts from scratch"),
+            _ => continue,
+        };
+        out.push(Item { id: id.into(), group: "docker", title: title.into(), path: None, size, how: How::Command(cmd.into_iter().map(String::from).collect()),
+            after: after.into(), pick: false, age: None, blocked: None });
+    }
+    out
+}
+
+/// Docker's sizes: "1.2GB", "512.5MB", "0B" (powers of 1000)
+pub fn docker_size(s: &str) -> u64 {
+    let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
+    let n: f64 = s[..i].parse().unwrap_or(0.0);
+    let m = match &s[i..] { "kB" | "KB" => 1e3, "MB" => 1e6, "GB" => 1e9, "TB" => 1e12, _ => 1.0 };
+    (n * m) as u64
+}
+
+fn project_still_there(p: &Path) -> bool {
+    p.parent().is_some_and(|d| MARKERS.iter().any(|m| d.join(m).exists()))
+}
+
+/// The one check every delete and trash goes through: inside your home folder, not one of the
+/// folders macOS or you rely on, and no symlink anywhere on the way there
+pub fn safe(path: &str, data: &Path) -> Result<PathBuf, String> {
+    let h = home();
+    let p = PathBuf::from(path);
+    if !p.is_absolute() || path.contains("/..") || path.contains("/./") || path.chars().any(|c| c.is_control()) { return Err("Not a plain path".into()); }
+    if std::fs::symlink_metadata(&p).is_err() { return Err("It's gone".into()); }
+    let real = p.parent().and_then(|d| d.canonicalize().ok()).map(|d| d.join(p.file_name().unwrap_or_default()));
+    if real.as_deref() != Some(&p) { return Err("It's behind a link; open it in Finder instead".into()); }
+    let rel = p.strip_prefix(&h).map_err(|_| "Only things in your home folder".to_string())?;
+    let r = rel.to_string_lossy();
+    if r.is_empty() || PROTECT.contains(&&*r) || PROTECT_UNDER.iter().any(|x| r == *x || r.starts_with(&format!("{x}/"))) || p.starts_with(data) {
+        return Err("macOS or your apps rely on that folder".into());
+    }
+    Ok(p)
+}
+const PROTECT: [&str; 22] = [
+    "Desktop", "Documents", "Downloads", "Library", "Pictures", "Movies", "Music", "Public", "Applications", ".Trash", ".config", ".local", ".cache",
+    "Library/Application Support", "Library/Preferences", "Library/Caches", "Library/Developer", "Library/Containers", "Library/Group Containers", "Library/LaunchAgents", "Library/Fonts", "Library/Developer/Xcode",
+];
+const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Library/Mobile Documents", "Library/CloudStorage", "Library/Mail", "Library/Messages", "Library/Accounts", "Library/Cookies"];
+
+/// Renamed out of the way first: if DevDock stops halfway, the project sees its build folder
+/// gone (one install brings it back), never a half-deleted one that breaks in odd ways
+fn delete(p: &Path) -> std::io::Result<()> {
+    let tmp = p.with_file_name(format!(".{}.devdock-deleting", p.file_name().unwrap_or_default().to_string_lossy()));
+    if tmp.exists() { std::fs::remove_dir_all(&tmp)?; }
+    std::fs::rename(p, &tmp)?;
+    std::fs::remove_dir_all(&tmp)
+}
+
+fn trash(p: &Path) -> Result<String, String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let mut out = None;
+    NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, Some(&mut out))
+        .map_err(|e| format!("Couldn't move it to the Trash: {}", e.localizedDescription()))?;
+    Ok(out.and_then(|u| u.path()).map(|s| s.to_string()).unwrap_or_default())
+}
+
+fn log(c: &Ctx, mut v: Value) {
+    use std::io::Write;
+    v["t"] = json!(now_ms());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.data.join(LOG)) { let _ = writeln!(f, "{v}"); }
+}
+
+/// Can DevDock read everything? Opening the privacy database answers without a prompt
+pub fn full_disk_access() -> bool {
+    std::fs::File::open(home().join("Library/Application Support/com.apple.TCC/TCC.db")).is_ok()
+}
+
+fn free_bytes() -> u64 {
+    let c = std::ffi::CString::new("/").unwrap();
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 { return 0; }
+    s.f_bavail * s.f_bsize as u64
+}
+
+/// The disk as macOS splits it: the volumes sharing the startup disk, and what's purgeable
+fn disk_now() -> Value {
+    let mut p: *mut libc::statfs = std::ptr::null_mut();
+    let n = unsafe { libc::getmntinfo(&mut p, libc::MNT_NOWAIT) };
+    let mounts = if n > 0 { unsafe { std::slice::from_raw_parts(p, n as usize) } } else { &[] };
+    let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    // /dev/disk3s1s1 → disk3: every volume in that APFS container shares its space
+    let base = |dev: &str| dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string();
+    let root = mounts.iter().find(|m| cstr(&m.f_mntonname) == "/");
+    let Some(root) = root else { return Value::Null };
+    let rb = base(&cstr(&root.f_mntfromname));
+    let (mut data, mut system, mut swap) = (0u64, 0u64, 0u64);
+    for m in mounts {
+        if cstr(&m.f_fstypename) != "apfs" || base(&cstr(&m.f_mntfromname)) != rb { continue; }
+        let used = volume_used(&cstr(&m.f_mntonname));
+        match cstr(&m.f_mntonname).as_str() { DATA => data += used, "/System/Volumes/VM" => swap += used, _ => system += used }
+    }
+    let total = root.f_blocks * root.f_bsize as u64;
+    let free = root.f_bavail * root.f_bsize as u64;
+    json!({ "total": total, "free": free, "purgeable": purgeable(free), "data": data, "system": system, "swap": swap })
+}
+
+/// A volume's own share of its container: statfs only knows the container's total
+fn volume_used(mount: &str) -> u64 {
+    let Ok(c) = std::ffi::CString::new(mount) else { return 0 };
+    let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
+    al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    al.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_SPACEUSED;
+    let mut buf = [0u8; 16];
+    if unsafe { libc::getattrlist(c.as_ptr(), &mut al as *mut _ as *mut _, buf.as_mut_ptr() as *mut _, buf.len(), 0) } != 0 { return 0; }
+    u64::from_ne_bytes(buf[4..12].try_into().unwrap())
+}
+
+/// Space macOS frees by itself when it's needed (snapshots, iCloud copies, caches it manages)
+fn purgeable(free: u64) -> u64 {
+    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey};
+    let url = NSURL::fileURLWithPath(&NSString::from_str("/"));
+    let key = unsafe { NSURLVolumeAvailableCapacityForImportantUsageKey };
+    let Ok(d) = url.resourceValuesForKeys_error(&objc2_foundation::NSArray::from_slice(&[key])) else { return 0 };
+    let important = d.objectForKey(key).and_then(|v| v.downcast::<NSNumber>().ok()).map(|n| n.longLongValue()).unwrap_or(0);
+    (important.max(0) as u64).saturating_sub(free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn clean_list_finds_stale_builds_caches_and_open_apps() {
+        let t = std::env::temp_dir().join(format!("devdock-storage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let h = t.join("home");
+        let big = |p: PathBuf| { fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, vec![1u8; 25 << 20]).unwrap(); };
+        fs::create_dir_all(h.join("code/web")).unwrap();
+        fs::write(h.join("code/web/package.json"), "{}").unwrap();
+        big(h.join("code/web/node_modules/react/index.js"));
+        big(h.join("code/web/node_modules/dep/node_modules/x.js")); // nested: one item, the outer folder
+        big(h.join(".npm/_cacache/content/a"));
+        big(h.join("Library/Caches/com.tinyspeck.slackmacgap/Cache.db"));
+        fs::write(h.join("Library/Caches/com.tinyspeck.slackmacgap/more"), vec![1u8; 90 << 20]).unwrap();
+        big(h.join("Library/Caches/Homebrew/x.tar.gz"));
+        for v in ["16.1 (20B)", "17.0 (21A)", "17.2 (21C)"] { big(h.join(format!("Library/Developer/Xcode/iOS DeviceSupport/{v}/Symbols/a"))); std::thread::sleep(Duration::from_millis(1100)); }
+        let mut tree = walk::walk(&t.to_string_lossy(), &[], &Progress::default());
+        tree.show = t.to_string_lossy().into_owned();
+        let hs = h.to_string_lossy().into_owned();
+        let now = now_ms();
+        let running = vec![("Slack".to_string(), "com.tinyspeck.slackmacgap".to_string())];
+        let items = findings(&tree, &hs, now, &running, |b| b == "npm");
+        let get = |id: &str| items.iter().find(|i| i.id.ends_with(id)).unwrap_or_else(|| panic!("{id} in {items:#?}"));
+
+        let nm = get("web/node_modules");
+        assert_eq!(nm.group, "builds");
+        assert!(nm.size >= 50 << 20, "both files, nested folder included");
+        assert_eq!(nm.title, "web/node_modules");
+        assert!(!nm.pick, "touched just now: offered, not picked");
+        assert_eq!(items.iter().filter(|i| i.group == "builds").count(), 1);
+        // a month later it's picked
+        assert!(findings(&tree, &hs, now + 31 * DAY, &running, |_| false).iter().any(|i| i.id.ends_with("web/node_modules") && i.pick));
+
+        assert_eq!(get("cache:npm").how, How::Command(vec!["npm".into(), "cache".into(), "clean".into(), "--force".into()]));
+        assert_eq!(get("cache:brew").how, How::Delete, "no brew here: its folder is deleted instead");
+        assert_eq!(get("com.tinyspeck.slackmacgap").blocked.as_deref(), Some("Quit Slack first"));
+        let ds: Vec<&Item> = items.iter().filter(|i| i.id.starts_with("devsupport:")).collect();
+        assert_eq!(ds.len(), 1, "the two newest versions stay");
+        assert!(ds[0].title.starts_with("iOS 16.1"), "{}", ds[0].title);
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn only_plain_paths_inside_home_and_never_the_folders_macos_needs() {
+        let h = home().to_string_lossy().into_owned();
+        let data = PathBuf::from("/nonexistent-devdock-data");
+        for p in ["/etc/hosts", "/Users", &h, &format!("{h}/Library"), &format!("{h}/Documents"), &format!("{h}/.ssh"), &format!("{h}/Library/Caches"),
+                  &format!("{h}/Library/../.ssh"), &format!("{h}/Library/Keychains/login.keychain-db"), "relative/path"] {
+            assert!(safe(p, &data).is_err(), "{p} must be refused");
+        }
+        let t = home().join(format!(".devdock-safe-test-{}", std::process::id()));
+        fs::create_dir_all(t.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink(t.join("real"), t.join("link")).unwrap();
+        assert!(safe(&t.join("real/inner").to_string_lossy(), &data).is_ok());
+        assert!(safe(&t.join("link/inner").to_string_lossy(), &data).is_err(), "a symlinked folder on the way is refused");
+        assert!(safe(&t.join("real").to_string_lossy(), &t).is_err(), "DevDock's own data is refused");
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn docker_sizes() {
+        assert_eq!(docker_size("1.5GB"), 1_500_000_000);
+        assert_eq!(docker_size("512kB"), 512_000);
+        assert_eq!(docker_size("0B"), 0);
+    }
+}

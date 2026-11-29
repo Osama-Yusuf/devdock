@@ -16,6 +16,7 @@ pub mod table;
 pub mod term;
 pub mod top;
 pub mod usage;
+pub mod walk;
 pub mod update;
 pub mod util;
 

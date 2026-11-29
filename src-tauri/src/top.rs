@@ -139,7 +139,7 @@ pub fn net_rates(prev: &Bytes, cur: &Bytes, secs: f64) -> Rates {
 /// Without delta mode (-d costs a whole core here, this about 1%): rates come from its totals.
 /// It stops 10 s after the panel last asked.
 #[derive(Default)]
-pub struct Net { st: std::sync::Arc<Mutex<NetState>> }
+pub struct Net { st: std::sync::Arc<Mutex<NetState>>, always: std::sync::Arc<std::sync::atomic::AtomicBool> }
 
 #[derive(Default)]
 struct NetState { running: bool, asked: Option<Instant>, rates: Rates, at: Option<Instant>, failed: Option<Instant>, bytes: HashMap<i32, (String, (u64, u64))>, secs: f64 }
@@ -148,15 +148,21 @@ const MIN_WINDOW: Duration = Duration::from_secs(1);
 const NET_IDLE: Duration = Duration::from_secs(10);
 
 impl Net {
+    /// "Record per-app network always": nettop keeps running with no panel asking (about 1% CPU)
+    pub fn keep(&self, on: bool) {
+        self.always.store(on, std::sync::atomic::Ordering::Relaxed);
+        if on { self.start(); }
+    }
+
     /// Starts nettop if it isn't running, unless it failed in the last 30 s
     pub fn start(&self) {
         let mut st = self.st.lock().unwrap();
         st.asked = Some(Instant::now());
         if st.running || st.failed.is_some_and(|f| f.elapsed() < Duration::from_secs(30)) { return; }
         st.running = true;
-        let st = self.st.clone();
+        let (st, always) = (self.st.clone(), self.always.clone());
         std::thread::spawn(move || {
-            let r = watch(&st);
+            let r = watch(&st, &always);
             let mut s = st.lock().unwrap();
             // ending before it measured anything is a failure: don't respawn it every poll
             if r.is_err() || s.at.is_none() { eprintln!("nettop: {}", r.err().map_or("ended early".into(), |e| e.to_string())); s.failed = Some(Instant::now()); }
@@ -184,21 +190,21 @@ impl Net {
     }
 }
 
-fn watch(st: &Mutex<NetState>) -> Result<(), Box<dyn std::error::Error>> {
+fn watch(st: &Mutex<NetState>, always: &std::sync::atomic::AtomicBool) -> Result<(), Box<dyn std::error::Error>> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 512, ..Default::default() })?;
     let mut cmd = CommandBuilder::new("/usr/bin/nettop");
     cmd.args(["-P", "-L", "0", "-s", "1", "-x", "-t", "external", "-J", "bytes_in,bytes_out"]);
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
-    let r = pair.master.try_clone_reader().map_err(Into::into).and_then(|r| read(st, std::io::BufReader::new(r)));
+    let r = pair.master.try_clone_reader().map_err(Into::into).and_then(|r| read(st, always, std::io::BufReader::new(r)));
     // always reaped, whatever ended the reading
     let _ = child.kill();
     let _ = child.wait();
     r
 }
 
-fn read(st: &Mutex<NetState>, mut out: impl std::io::BufRead) -> Result<(), Box<dyn std::error::Error>> {
+fn read(st: &Mutex<NetState>, always: &std::sync::atomic::AtomicBool, mut out: impl std::io::BufRead) -> Result<(), Box<dyn std::error::Error>> {
     // a header starts each sample, so a sample is whole when the next header comes
     let (mut block, mut began, mut prev): (Vec<String>, Option<Instant>, Option<(Instant, Bytes)>) = (vec![], None, None);
     let mut buf = vec![];
@@ -222,7 +228,7 @@ fn read(st: &Mutex<NetState>, mut out: impl std::io::BufRead) -> Result<(), Box<
                 s.secs += secs;
                 s.at = Some(at);
             }
-            if s.asked.is_none_or(|a| a.elapsed() > NET_IDLE) { return Ok(()); }
+            if !always.load(std::sync::atomic::Ordering::Relaxed) && s.asked.is_none_or(|a| a.elapsed() > NET_IDLE) { return Ok(()); }
             drop(s);
             prev = Some((at, cur));
         }
@@ -359,7 +365,7 @@ mod tests {
         let st = Mutex::new(NetState { asked: Some(Instant::now()), ..Default::default() });
         let mut out = b",bytes_in,bytes_out,\r\nCaf\xc3.7,5,6,\r\n".to_vec();
         out.extend_from_slice(b",bytes_in,bytes_out,\r\nCaf\xc3.7,5,6,\r\n,bytes_in,bytes_out,\r\n");
-        read(&st, &out[..]).unwrap();
+        read(&st, &Default::default(), &out[..]).unwrap();
         let s = st.lock().unwrap();
         assert!(s.at.is_some(), "two whole samples make rates");
         assert_eq!(s.rates.get(&7), Some(&(0.0, 0.0)));

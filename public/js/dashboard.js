@@ -1034,6 +1034,7 @@
       $('showExportToggle').checked = currentSettings.showExport || false;
       $('usageHistoryToggle').checked = currentSettings.usageHistory !== false;
       $('usageDays').value = String(currentSettings.usageDays ?? 1);
+      $('netAlwaysToggle').checked = currentSettings.netAlways === true;
       usageInfo();
       $('tabLabels').value = currentSettings.tabLabels || 'both';
       $('idleAfterHours').value = String(currentSettings.idleAfterHours ?? 24);
@@ -1086,6 +1087,7 @@
     }
 
     // The agent as a card with its logo; the hidden select keeps the value the save reads
+    const AGENT_TINT = { claude: '#D97757', codex: '#10A37F', opencode: '#60A5FA' }; // each agent's own color on its card
     function paintAgentCards() {
       const list = DevDock.sourceData.agents?.agents || [];
       const cur = $('agentSelect').value;
@@ -1093,7 +1095,7 @@
         const ico = AGENT_ICONS[a.label];
         const logo = ico ? `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="${ico.d}"/></svg>` : `<span class="agent-card-glyph">${a.id === 'opencode' ? '\u232C' : '\u2726'}</span>`;
         return `<button type="button" role="radio" aria-checked="${a.id === cur}" class="agent-card ${a.id === cur ? 'on' : ''}" data-agent="${a.id}" ${a.installed ? '' : 'disabled'}
-          title="${esc(a.installed ? `${a.label}${a.version ? ' ' + a.version : ''}` : `${a.label} isn't installed`)}" style="--ac:${ico && ico.color !== 'currentColor' ? ico.color : 'var(--text)'}">
+          title="${esc(a.installed ? `${a.label}${a.version ? ' ' + a.version : ''}` : `${a.label} isn't installed`)}" style="--ac:${AGENT_TINT[a.id] || 'var(--text)'}">
           <span class="agent-card-logo">${logo}</span><span class="agent-card-name">${esc(a.label)}</span>${a.installed ? '' : '<em>Not installed</em>'}</button>`;
       }).join('') : '<span class="agent-card-wait">Looking for agents\u2026</span>';
     }
@@ -1122,10 +1124,12 @@
       const id = $('agentSelect').value, o = agentModelData?.[id] || { models: [], efforts: [] };
       const saved = currentSettings.agentModels?.[id] || '';
       const models = o.models.some(m => m.id === saved) || !saved ? o.models : [{ id: saved, label: saved }, ...o.models];
+      const opt = m => `<option value="${esc(m.id)}">${esc(m.label)}${m.desc ? ` \u00B7 ${esc(m.desc)}` : ''}</option>`;
+      const groups = [...new Set(models.map(m => m.group).filter(Boolean))];
       $('agentModel').innerHTML = `<option value="">Default${o.default ? ` (${esc(o.default)})` : ''}</option>`
-        + models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}${m.desc ? ` \u00B7 ${esc(m.desc)}` : ''}</option>`).join('');
+        + (groups.length > 1 ? models.filter(m => !m.group).map(opt).join('') + groups.map(g => `<optgroup label="${esc(g)}">${models.filter(m => m.group === g).map(opt).join('')}</optgroup>`).join('') : models.map(opt).join(''));
       $('agentModel').value = saved;
-      $('agentModelHint').textContent = { claude: 'Fable, Opus, Sonnet or Haiku, always their latest', codex: 'From Codex\'s own model list', opencode: 'Every provider/model OpenCode knows' }[id] || 'What it thinks with';
+      $('agentModelHint').textContent = { claude: 'From Claude Code\'s own model list', codex: 'From Codex\'s own model list', opencode: 'Every provider/model OpenCode knows' }[id] || 'What it thinks with';
       fillAgentEffort();
     }
     // a Codex model lists the efforts it takes; the others take their agent's set
@@ -1134,7 +1138,7 @@
       const m = o.models.find(x => x.id === $('agentModel').value);
       const saved = currentSettings.agentEffort?.[id] || '';
       // until the lists arrive (or if they never do), keep what's saved so another setting's save can't blank it
-      const list = !agentModelData ? (saved ? [saved] : []) : m?.efforts?.length ? m.efforts : o.efforts;
+      const list = !agentModelData ? (saved ? [saved] : []) : Array.isArray(m?.efforts) ? m.efforts : o.efforts; // [] = takes none
       $('agentEffort').innerHTML = '<option value="">Default</option>' + list.map(e => `<option value="${esc(e)}">${esc(EFFORT[e] || e)}</option>`).join('');
       $('agentEffort').value = list.includes(saved) ? saved : '';
     }
@@ -1171,6 +1175,7 @@
         showExport: $('showExportToggle').checked,
         usageHistory: $('usageHistoryToggle').checked,
         usageDays: parseInt($('usageDays').value),
+        netAlways: $('netAlwaysToggle').checked,
         tabLabels: $('tabLabels').value,
         idleAfterHours: parseInt($('idleAfterHours').value),
         autoKillIdle: $('autoKillIdle').checked,

@@ -47,19 +47,22 @@ fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 fn str_(v: &Value, max: usize) -> String { v.as_str().map(|s| take16(s, max).to_string()).unwrap_or_default() }
 fn read_json(f: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok() }
 
-/// Run ids, newest first
-/// What each agent can run on, for Settings: Claude's aliases, Codex's own model list (each with
+/// What each agent can run on, for Settings: Claude Code's own model catalog, Codex's own model list (each with
 /// the efforts it takes), and whatever `opencode models` prints. Plus each one's own default.
 async fn models() -> Value {
     // a failed or empty `opencode models` is retried after 5 minutes, not on every Settings open
     static OPENCODE: Mutex<Option<(std::time::Instant, Vec<String>)>> = Mutex::new(None);
     let claude_default = read_json(&home().join(".claude/settings.json")).and_then(|v| v["model"].as_str().map(String::from));
-    let claude = json!({ "default": claude_default, "efforts": crate::runner::adapters::efforts("claude"), "models": [
-        { "id": "fable", "label": "Fable", "desc": "The most capable" },
-        { "id": "opus", "label": "Opus", "desc": "Deep work and long tasks" },
-        { "id": "sonnet", "label": "Sonnet", "desc": "Fast and capable" },
-        { "id": "haiku", "label": "Haiku", "desc": "The quickest" },
-    ]});
+    // Claude Code refreshes its catalog itself, so retired models drop out and new ones show up
+    let newest = std::fs::read_dir(home().join(".claude/cache/model-catalog")).into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with("-cc.json"))
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+    let mut cm = newest.and_then(|e| read_json(&e.path())).map(|v| claude_catalog(&v)).unwrap_or_default();
+    if cm.is_empty() {
+        cm = ["fable", "opus", "sonnet", "haiku"].iter().map(|a| json!({ "id": a, "label": format!("{}{}", a[..1].to_uppercase(), &a[1..]), "desc": "Its latest" })).collect();
+    }
+    let claude_default = claude_default.map(|d| cm.iter().find(|m| m["id"] == d.as_str()).and_then(|m| m["label"].as_str().map(String::from)).unwrap_or(d));
+    let claude = json!({ "default": claude_default, "efforts": crate::runner::adapters::efforts("claude"), "models": cm });
     let cx = home().join(".codex");
     let toml = std::fs::read_to_string(cx.join("config.toml")).unwrap_or_default();
     let key = |k: &str| toml.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().trim_matches('"').to_string()));
@@ -86,6 +89,22 @@ async fn models() -> Value {
     json!({ "claude": claude, "codex": codex, "opencode": opencode })
 }
 
+/// Claude Code's catalog: the current models first, then the older ones it still runs
+fn claude_catalog(v: &Value) -> Vec<Value> {
+    let mut out = v["catalog"]["config"]["models"].as_array().into_iter().flatten()
+        .filter_map(|m| {
+            let id = m["id"].as_str().filter(|i| crate::runner::adapters::model_ok(i))?;
+            let older = m["section"] != "main";
+            Some(json!({ "id": id, "label": m["name"].as_str().unwrap_or(id), "desc": m["description"], "group": if older { "Older" } else { "Latest" },
+                // none listed means it takes no effort setting (Haiku 4.5), not all of them
+                "efforts": m["runtime"]["effort_levels"].as_array().map(|l| l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default() }))
+        })
+        .collect::<Vec<_>>();
+    out.sort_by_key(|m| m["group"] == "Older"); // stable: the catalog's own order within each
+    out
+}
+
+/// Run ids, newest first
 fn run_ids() -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(runs_dir()) else { return vec![] };
     let mut v: Vec<(String, std::time::SystemTime)> = rd.flatten()
@@ -333,6 +352,24 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_models_come_from_its_catalog() {
+        let v = json!({ "catalog": { "config": { "models": [
+            { "id": "claude-opus-4-7", "name": "Opus 4.7", "section": "overflow", "runtime": { "effort_levels": ["low", "xhigh"] } },
+            { "id": "claude-opus-5-5", "name": "Opus 5.5", "description": "For complex work", "section": "main", "runtime": { "effort_levels": ["low", "max"] } },
+            { "id": "-x", "name": "Bad", "section": "main" },
+        ] } } });
+        let m = claude_catalog(&v);
+        assert_eq!(m.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-opus-4-7"], "latest first, a dash-led id dropped");
+        assert_eq!(m[0]["label"], "Opus 5.5");
+        assert_eq!(m[1]["group"], "Older");
+        assert_eq!(m[1]["efforts"], json!(["low", "xhigh"]));
+        assert_eq!(m[0]["efforts"], json!(["low", "max"]));
+        let bare = claude_catalog(&json!({ "catalog": { "config": { "models": [{ "id": "claude-haiku-4-5", "section": "overflow" }] } } }));
+        assert_eq!(bare[0]["efforts"], json!([]), "no effort levels: Default only");
+        assert!(claude_catalog(&json!({})).is_empty());
+    }
 
     #[test]
     fn ids_and_reply_format() {

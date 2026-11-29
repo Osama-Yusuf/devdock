@@ -201,6 +201,7 @@
       }).join('')}</div>
       ${gs.length > SHOWN ? `<button class="link-btn tp-all" onclick="DevDockViews.vitals.all()">${all ? 'Show fewer' : data.count > gs.length ? `Show top ${gs.length} of ${data.count}` : `Show all ${gs.length}`}</button>` : ''}`}
       <p class="tp-note">${coverage()}${NOTE[open]}</p>`;
+    if (open === 'disk') el.querySelector('.tp-head').insertAdjacentHTML('afterend', space());
     // slide rows from where they were (FLIP), then grow the bars to their new size
     for (const r of el.querySelectorAll('.tp-row')) {
       const top = before.get(r.dataset.key);
@@ -211,6 +212,27 @@
     requestAnimationFrame(() => el.querySelectorAll('.tp-bar i').forEach(i => { i.style.width = i.dataset.w + '%'; }));
     lit();
   }
+  // Disk: what fills it (the Storage tab's last scan) above who's reading and writing now
+  let spaceAt = 0, spaceKids = null;
+  function space() {
+    const st = DevDock.sourceData.storage || {}, d = st.disk, at = st.scan?.at;
+    if (at && at !== spaceAt) {
+      spaceAt = at;
+      sourceAction('storage', 'tree', { path: st.home, depth: 1 }).then(t => { spaceKids = t?.kids || null; if (open === 'disk') render(); });
+    }
+    const go = `<button class="hbtn" onclick="devdockCommand('tab-storage')">Open Storage</button>`;
+    if (!d?.total) return '';
+    const used = d.total - d.free;
+    if (!at || !spaceKids) return `<div class="tp-space"><div class="tp-space-line"><span><b>${gb(d.free)}</b> free of ${gb(d.total)}</span><span class="tp-space-hint">Scan in Storage to see which folders fill it</span>${go}</div></div>`;
+    const kids = spaceKids.filter(k => k.rest == null).slice(0, 6), HUE = [212, 152, 268, 32, 340, 188];
+    const homeSize = spaceKids.reduce((a, k) => a + k.s, 0);
+    return `<div class="tp-space">
+      <div class="tp-space-bar" title="Your home folder: ${gb(homeSize)} of ${gb(used)} used">${kids.map((k, i) => `<i style="flex:${k.s};background:hsl(${HUE[i]} 65% 58%)" title="${esc(k.n)} · ${gb(k.s)}"></i>`).join('')}<i class="rest" style="flex:${Math.max(0, used - kids.reduce((a, k) => a + k.s, 0))}" title="Everything else"></i><i class="free" style="flex:${d.free}" title="Free · ${gb(d.free)}"></i></div>
+      <div class="tp-space-line">${kids.map((k, i) => `<span><i style="background:hsl(${HUE[i]} 65% 58%)"></i>${esc(k.n)} <b>${gb(k.s)}</b></span>`).join('')}
+        <span class="tp-space-free"><b>${gb(d.free)}</b> free</span>${st.clean ? `<span class="tp-space-clean">${gb(st.clean)} safe to clean</span>` : ''}${go}</div>
+    </div>`;
+  }
+  const gb = b => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : b >= 1e9 ? `${b >= 1e11 ? Math.round(b / 1e9) : (b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
   const lit = () => document.querySelectorAll('.hvital[data-metric]').forEach(t => t.classList.toggle('is-open', t.dataset.metric === open));
 
   function show(metric) {

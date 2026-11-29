@@ -17,8 +17,9 @@ pub mod home;
 pub mod limits;
 pub mod machines;
 pub mod sessions;
+pub mod storage;
 
-pub const IDS: [&str; 8] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines"];
+pub const IDS: [&str; 9] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage"];
 
 /// A command to run in DevDock's terminal (or Terminal.app)
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,8 +44,9 @@ pub struct Sources {
     pub limits: limits::Limits,
     pub home: home::Home,
     pub machines: machines::Machines,
+    pub storage: storage::Storage,
     latest: Mutex<HashMap<&'static str, (String, Arc<str>)>>,
-    pokes: [Notify; 8],
+    pokes: [Notify; 9],
 }
 
 fn idx(id: &str) -> Option<usize> { IDS.iter().position(|x| *x == id) }
@@ -60,6 +62,7 @@ impl Sources {
             "limits" => self.limits.scan(c).await,
             "home" => self.home.scan(c).await,
             "machines" => self.machines.scan(c).await,
+            "storage" => self.storage.scan(c).await,
             _ => Err(ApiErr::gone("Unknown source")),
         }
     }
@@ -73,10 +76,11 @@ impl Sources {
             "agents" => self.agents.action(c, name, p).await,
             "home" => self.home.action(c, name, p).await,
             "machines" => self.machines.action(c, name, p).await,
+            "storage" => self.storage.action(c, name, p).await,
             _ => Err(ApiErr::gone("Unknown action")),
         };
         // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo")) { self.poke(id); }
+        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo") || id == "storage" && matches!(name, "tree" | "clean" | "reveal")) { self.poke(id); }
         r
     }
 
@@ -97,6 +101,7 @@ impl Sources {
             "containers" | "home" => 5000,
             "agents" => if self.agents.any_running() { 1000 } else { 5000 },
             "limits" => 5 * 60_000,
+            "storage" => if self.storage.running() { 500 } else { 10_000 },
             _ => 5000,
         })
     }

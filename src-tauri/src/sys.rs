@@ -141,7 +141,8 @@ mod tests {
         let (total, free) = disk("/").unwrap();
         let row: Vec<f64> = sh("df", &["-k", "/"]).lines().nth(1).unwrap().split_whitespace().skip(1).take(3).map(|v| v.parse().unwrap()).collect();
         assert!((total - row[0] / 1024.0).abs() < 1.0, "total {total} vs df {}", row[0] / 1024.0);
-        assert!((free - row[2] / 1024.0).abs() < 64.0, "free {free} vs df {}", row[2] / 1024.0);
+        // other tests write a few hundred MB at the same time; a unit mistake would be off by 1000x
+        assert!((free - row[2] / 1024.0).abs() < 1024.0, "free {free} vs df {}", row[2] / 1024.0);
     }
 
     #[test]

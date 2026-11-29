@@ -729,8 +729,10 @@ fn log(c: &Ctx, mut v: Value) {
 }
 
 /// Can DevDock read everything? Opening the privacy database answers without a prompt
+/// Only readable with Full Disk Access. macOS 27 has no per-user TCC.db any more, so the system one counts too
 pub fn full_disk_access() -> bool {
-    std::fs::File::open(home().join("Library/Application Support/com.apple.TCC/TCC.db")).is_ok()
+    [home().join("Library/Application Support/com.apple.TCC/TCC.db"), "/Library/Application Support/com.apple.TCC/TCC.db".into()]
+        .iter().any(|p| std::fs::File::open(p).is_ok())
 }
 
 fn free_bytes() -> u64 {

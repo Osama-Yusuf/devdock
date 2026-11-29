@@ -411,6 +411,11 @@
         tip.style.left = Math.min(e.clientX - r.left + 14, W - 220) + 'px'; tip.style.top = (e.clientY - r.top + 14) + 'px';
       } else tip.hidden = true;
     });
+    // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
+    canvas.addEventListener('mousedown', e => {
+      const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
+      if (s && s !== 'center' && s.path && !s.node.v) window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
+    });
     canvas.addEventListener('mouseleave', () => { hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true; });
     canvas.addEventListener('click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
@@ -419,6 +424,7 @@
     });
     new ResizeObserver(() => relayout()).observe(view.querySelector('.st-canvas'));
     view.addEventListener('click', onClick);
+    window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: async () => { const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t); } });
     view.addEventListener('change', e => {
       const id = e.target.dataset.pick;
       if (id == null) return;
@@ -550,7 +556,13 @@
           <div class="st-row-bar"><i style="width:${n.s / max * 100}%;background:${s.fill}"></i></div></div>
         <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
     }).join('');
-    view.querySelectorAll('.st-row').forEach(r => r.addEventListener('mouseenter', () => { hot = top[+r.dataset.i]; draw(); }));
+    view.querySelectorAll('.st-row').forEach(r => {
+      r.addEventListener('mouseenter', () => { hot = top[+r.dataset.i]; draw(); });
+      r.addEventListener('mousedown', e => {
+        const s = top[+r.dataset.i];
+        if (s.path && !s.node.v && !e.target.closest('.actions-trigger, .actions-menu')) window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
+      });
+    });
     view.querySelector('#stList').onmouseleave = () => { hot = null; draw(); };
   }
   function highlight() { view.querySelectorAll('.st-row').forEach(r => r.classList.toggle('hot', !!hot && hot.path != null && r.dataset.path === hot.path)); }

@@ -2666,3 +2666,57 @@ html[data-theme="light"] .hchip.br { color: #6d28d9; }
 .un-review .dp-plan li.failed em { color: #fbbf24; white-space: normal; }
 .un-review .dp-sz { font-size: .8rem; font-variant-numeric: tabular-nums; }
 .un-review .dp-plan li.done .dp-rv b { text-decoration: line-through; color: var(--text-muted); }
+/* Storage → Map: the bin you drag things onto (bin.js) */
+.bin { position: fixed; left: 50%; bottom: 24px; z-index: 60; display: flex; align-items: center; gap: 0; padding: 7px; border-radius: 999px;
+  transform: translateX(-50%); background: color-mix(in srgb, var(--bg-card) 82%, transparent); border: 1px solid var(--border);
+  backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 12px 40px rgba(0,0,0,.35), 0 1px 0 rgba(255,255,255,.05) inset; transition: transform .45s cubic-bezier(.2,1.4,.4,1), gap .3s, box-shadow .3s, border-color .3s; }
+.bin > .bin-info, .bin > .bin-review, .bin > .bin-clear { max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; padding-left: 0; padding-right: 0; border-width: 0; transition: max-width .35s cubic-bezier(.2,1,.3,1), opacity .25s, padding .3s; }
+.bin.has, .bin.dragging { gap: 12px; }
+.bin.has > *, .bin.dragging > .bin-info { max-width: 260px; opacity: 1; }
+.bin.has > .bin-review { padding: 0 16px; height: 36px; border-width: 1px; }
+.bin.has > .bin-clear { padding: 0 4px; }
+.bin-can { position: relative; display: grid; place-items: center; width: 48px; height: 48px; flex: none; border-radius: 50%; border: 1px solid rgba(239,68,68,.35); cursor: pointer; color: #fca5a5;
+  background: radial-gradient(circle at 30% 25%, rgba(248,113,113,.35), rgba(127,29,29,.35)); transition: transform .4s cubic-bezier(.2,1.6,.4,1), box-shadow .3s, background .3s; }
+.bin-can:hover { transform: scale(1.06); }
+.bin-lid { transform-origin: 19px 6px; transition: transform .35s cubic-bezier(.2,1.6,.4,1); }
+.bin-n { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font: 700 .68rem/20px var(--font, inherit); font-style: normal; color: #fff; background: #ef4444; box-shadow: 0 0 0 2px var(--bg-card); }
+.bin-n:empty { display: none; }
+.bin-info { display: flex; flex-direction: column; line-height: 1.25; }
+.bin-info b { font-size: .84rem; color: var(--text); }
+.bin-info span { font-size: .72rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.bin-clear { height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--text-dim); font-size: 1.1rem; cursor: pointer; }
+.bin-clear:hover { color: var(--text); background: var(--bg-hover); }
+.bin.dragging { transform: translateX(-50%) scale(1.06); border-color: rgba(239,68,68,.4); box-shadow: 0 18px 50px rgba(239,68,68,.18), 0 12px 40px rgba(0,0,0,.4); }
+.bin.dragging .bin-can { animation: bin-breathe 1.4s ease-in-out infinite; }
+.bin.over { transform: translateX(-50%) scale(1.16); }
+.bin.over .bin-can { background: radial-gradient(circle at 30% 25%, #f87171, #b91c1c); color: #fff; box-shadow: 0 0 0 6px rgba(239,68,68,.18), 0 0 34px rgba(239,68,68,.55); animation: none; }
+.bin.over .bin-lid { transform: translate(-2px, -3px) rotate(-28deg); }
+.bin.checking .bin-can { animation: bin-breathe .6s ease-in-out infinite; }
+.bin.pop .bin-can { animation: bin-pop .5s cubic-bezier(.2,1.8,.4,1); }
+.bin.pop .bin-n { animation: bin-pop .5s cubic-bezier(.2,1.8,.4,1) .08s both; }
+.bin.shake { animation: bin-shake .42s; }
+@keyframes bin-breathe { 50% { box-shadow: 0 0 0 8px rgba(239,68,68,.12); } }
+@keyframes bin-pop { 0% { transform: scale(1); } 40% { transform: scale(1.28); } 100% { transform: scale(1); } }
+@keyframes bin-shake { 20%, 60% { transform: translateX(calc(-50% - 9px)); } 40%, 80% { transform: translateX(calc(-50% + 9px)); } }
+.bin-ghost { position: fixed; top: 0; left: 0; z-index: 1000; pointer-events: none; display: flex; align-items: center; gap: 8px; max-width: 280px; padding: 8px 12px; border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-card) 88%, transparent); border: 1px solid var(--border); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 16px 40px rgba(0,0,0,.4); font-size: .8rem; animation: bin-lift .2s cubic-bezier(.2,1.4,.4,1); transition: opacity .2s; }
+.bin-ghost i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.bin-ghost b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.bin-ghost span { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bin-ghost.gone { opacity: 0; }
+@keyframes bin-lift { from { opacity: 0; scale: .85; } }
+body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-select: none; }
+.un-review .bin-plan li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 24px; gap: 12px; align-items: center; padding: 10px 12px; }
+.bin-sw { width: 10px; height: 10px; border-radius: 3px; }
+.bin-rv { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bin-rv > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.un-review .bin-rv b { font-size: .84rem; font-weight: 600; color: var(--text); }
+.bin-rv span { font: .72rem var(--mono, ui-monospace, monospace); color: var(--text-dim); }
+.un-review .bin-plan li.done .bin-rv b { text-decoration: line-through; color: var(--text-muted); }
+.un-review .bin-plan li.failed .bin-rv b { color: #fbbf24; }
+.bin-sz { font-size: .8rem; font-variant-numeric: tabular-nums; }
+.bin-x { width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 1rem; }
+.bin-x:hover { background: rgba(239,68,68,.12); color: #fca5a5; }
+@media (prefers-reduced-motion: reduce) { .bin, .bin *, .bin-ghost { animation: none !important; transition: none !important; } }

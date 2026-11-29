@@ -459,7 +459,11 @@
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     empty.hidden = !!tree;
-    empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+    const mode = sc.running ? 'scan' : 'idle';
+    if (empty.dataset.mode !== mode) { // rewriting it on every tick restarts the spin
+      empty.dataset.mode = mode;
+      empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+    }
   }
   function paintNotes() {
     const s = S(), notes = [];

@@ -43,6 +43,8 @@ pub struct Storage {
     low: AtomicBool,
     /// a weekly clean is waiting on its scan
     week: AtomicBool,
+    /// an automatic check is still running (a clean command can take minutes)
+    auto_busy: AtomicBool,
 }
 
 #[derive(Default)]
@@ -309,6 +311,7 @@ impl Storage {
             }).await.ok();
             let stopped = me.prog.stop.load(Ordering::Relaxed);
             let tree = tree.filter(|_| !stopped).map(Arc::new);
+            if tree.is_none() { me.week.store(false, Ordering::Relaxed); } // a weekly clean waits for next week, not the next scan
             let items = match &tree { Some(t) => me.list(c, t, now_ms()).await, None => vec![] };
             let snaps = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(10)).await.stdout.lines().filter(|l| l.contains("com.apple")).count();
             {
@@ -480,16 +483,23 @@ impl Storage {
 
     /// Opt-in, both off by default, checked every minute: a banner when the disk runs low, and
     /// once a week the package managers' download caches cleaned (a fresh scan first)
-    pub async fn auto(&self, c: &Ctx, notify: fn(&str, &str)) {
+    pub async fn auto(&'static self, c: &'static Ctx, notify: fn(&str, &str)) {
+        if c.demo || self.auto_busy.swap(true, Ordering::Relaxed) { return; }
+        self.auto_inner(c, notify).await;
+        self.auto_busy.store(false, Ordering::Relaxed);
+    }
+
+    async fn auto_inner(&self, c: &Ctx, notify: fn(&str, &str)) {
         let s = c.settings.get();
-        if c.demo { return; }
+        // `serve` shows no banners: the log says what ran
+        let notify = |t: &str, b: &str| { eprintln!("{t}: {b}"); notify(t, b) };
         if s["diskLowAlert"] == true {
             let gb = s["diskLowGB"].as_f64().unwrap_or(15.0);
             let free = free_bytes() as f64 / 1e9;
-            if let Some(low) = low_now(free, gb, self.low.load(Ordering::Relaxed)) {
+            if free > 0.0 { if let Some(low) = low_now(free, gb, self.low.load(Ordering::Relaxed)) {
                 self.low.store(low, Ordering::Relaxed);
                 if low { notify("Disk almost full", &format!("{free:.0} GB left. Storage shows what's taking the space.")); }
-            }
+            } }
         }
         if s["weeklyClean"] != true { self.week.store(false, Ordering::Relaxed); return; }
         let (running, at) = { let st = self.st.lock().unwrap(); (st.running, st.at) };
@@ -502,11 +512,14 @@ impl Storage {
             if now_ms() - at > 3_600_000 { let _ = self.start(); return; }
         }
         if now_ms() - at > 3_600_000 || !self.week.swap(false, Ordering::Relaxed) { return; }
-        let ids: Vec<String> = weekly(&self.st.lock().unwrap().items).map(|i| i.id.clone()).collect();
+        // a test's fake home doesn't fence in a tool's own clean command: files only, then
+        let test = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some();
+        let ids: Vec<(String, bool)> = weekly(&self.st.lock().unwrap().items).map(|i| (i.id.clone(), matches!(i.how, How::Command(_)))).filter(|(_, cmd)| !test || !cmd).collect();
         let (mut freed, mut done) = (0u64, vec![]);
-        for id in ids {
+        for (id, cmd) in ids {
             match self.run(c, &id).await {
-                Ok(r) => { freed += r["freed"].as_u64().unwrap_or(0).max(r["size"].as_u64().unwrap_or(0)); done.push(id); }
+                // a deleted folder frees its size; a tool's prune, only what the disk says it did
+                Ok(r) => { freed += r[if cmd { "freed" } else { "size" }].as_u64().unwrap_or(0); done.push(id); }
                 Err(e) => eprintln!("Weekly clean {id}: {e}"),
             }
         }
@@ -681,9 +694,10 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
 }
 
 /// What the weekly clean takes: the package managers' download caches the Clean list picks by
-/// default, nothing an app is using; not JetBrains (every IDE re-indexing each week)
+/// default, nothing an app is using; not JetBrains (every IDE re-indexing each week), not Homebrew
+/// (its cleanup also removes old versions of installed tools, more than a download cache)
 fn weekly(items: &[Item]) -> impl Iterator<Item = &Item> {
-    items.iter().filter(|i| i.group == "caches" && i.pick && i.blocked.is_none() && i.id != "cache:jetbrains")
+    items.iter().filter(|i| i.group == "caches" && i.pick && i.blocked.is_none() && !["cache:jetbrains", "cache:brew"].contains(&i.id.as_str()))
 }
 
 /// Whether the low-disk banner state changes: low under the line, clear again 20% above it
@@ -1015,7 +1029,7 @@ mod tests {
     fn weekly_takes_picked_download_caches_only() {
         let it = |id: &str, group, pick, blocked: Option<&str>| Item { id: id.into(), group, title: id.into(), path: None, size: 1, how: How::Delete,
             after: String::new(), pick, age: None, blocked: blocked.map(String::from) };
-        let items = [it("cache:npm", "caches", true, None), it("cache:go", "caches", false, None), it("cache:jetbrains", "caches", true, None),
+        let items = [it("cache:npm", "caches", true, None), it("cache:go", "caches", false, None), it("cache:jetbrains", "caches", true, None), it("cache:brew", "caches", true, None),
             it("appcache:Slack", "apps", true, None), it("x:builds", "builds", true, None), it("cache:yarn", "caches", true, Some("Quit Yarn first"))];
         assert_eq!(weekly(&items).map(|i| i.id.as_str()).collect::<Vec<_>>(), ["cache:npm"]);
     }

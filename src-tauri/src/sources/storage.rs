@@ -20,7 +20,8 @@ const LOG: &str = "storage-log.jsonl";
 
 /// Folders macOS asks the user about (or hides) unless DevDock has Full Disk Access:
 /// skipped so a scan never pops a permission prompt
-const ASKS: [&str; 7] = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers"];
+const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers",
+    "Pictures/Photos Library.photoslibrary", "Library/Calendars", "Library/Application Support/AddressBook", "Music/Music"];
 
 #[derive(Default)]
 pub struct Storage {
@@ -65,6 +66,12 @@ impl Item {
         json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
                 "after": self.after, "pick": self.pick && self.blocked.is_none(), "age": self.age, "blocked": self.blocked })
     }
+}
+
+/// Every app open right now, macOS's own included
+async fn running(c: &Ctx) -> Vec<(String, String)> {
+    c.sources.poll(c, "apps").await;
+    c.sources.apps.last().iter().map(|a| (a.str_of("name").to_string(), a.str_of("bundleId").to_string())).collect()
 }
 
 impl Storage {
@@ -201,6 +208,8 @@ impl Storage {
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        // the app may have opened since the scan
+        if item.group == "apps" { if let Some(b) = open_app(item.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(""), &running(c).await) { return Err(ApiErr::bad(b)); } }
         let before = free_bytes();
         match &item.how {
             How::Command(argv) => {
@@ -234,10 +243,7 @@ impl Storage {
     /// The Clean list: from the map, plus what Docker and Xcode say
     async fn list(&self, c: &Ctx, t: &Tree) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
-        c.sources.poll(c, "apps").await; // what's open right now, even with no page showing Apps
-        let running: Vec<(String, String)> = c.sources.apps.last().iter()
-            .filter(|a| !a.bool_of("system"))
-            .map(|a| (a.str_of("name").to_string(), a.str_of("bundleId").to_string())).collect();
+        let running = running(c).await;
         let mut items = findings(t, &h, now_ms(), &running, |b| find_bin(b).is_some());
         items.extend(derived_data(t, &h).await);
         items.extend(simulators(t, &h).await);
@@ -304,13 +310,15 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let has_m = |m: &str| n.markers & (1 << MARKERS.iter().position(|x| *x == m).unwrap()) != 0;
         let names: Vec<&str> = BUILDS.iter().filter(|(m, _)| has_m(m)).flat_map(|(_, d)| d.iter().copied()).collect();
         if names.is_empty() { continue; }
-        // last touched: the project folder or any folder in it that isn't a build output
-        let last = n.kids.iter().map(|k| &t.nodes[*k as usize]).filter(|k| !names.contains(&&*k.name)).map(|k| k.mtime).chain([n.mtime]).max().unwrap_or(0) * 1000;
+        // last touched: any folder anywhere in the project (builds count: building is using it)
+        let last = n.newest.max(n.mtime) * 1000;
         // named from the repo it's in: "devdock-desktop/src-tauri", not just "src-tauri"
         let git = MARKERS.iter().position(|m| *m == ".git").unwrap();
         let mut top = i as u32;
         let mut up = i as u32;
         while up != 0 { if t.nodes[up as usize].markers & (1 << git) != 0 { top = up; } up = t.nodes[up as usize].parent; }
+        // a package.json in ~/.config or an editor's extensions isn't a project: its node_modules is the tool
+        if t.nodes[top as usize].markers & (1 << git) == 0 { continue; }
         let base = t.path(t.nodes[top as usize].parent);
         let project = root.strip_prefix(&base).unwrap_or(&root).trim_start_matches('/').to_string();
         for k in &n.kids {
@@ -343,8 +351,9 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         if size(&path) == 0 { continue; }
         let mut it = del("caches", format!("cache:{id}"), title, path, after, pick);
         if let Some(cmd) = cmd {
-            if has(cmd[0]) { it.how = How::Command(cmd.iter().map(|s| s.to_string()).collect()); }
-            else if id == "go" { continue; } // Go's module cache is read-only on disk: only `go clean` can remove it
+            // without its tool the folder isn't what the title says it is (pnpm's store, Go's read-only modules)
+            if !has(cmd[0]) { continue; }
+            it.how = How::Command(cmd.iter().map(|s| s.to_string()).collect());
         }
         out.push(it);
     }
@@ -355,14 +364,10 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let claimed: Vec<&str> = CACHES.iter().filter_map(|c| c.1.strip_prefix("Library/Caches/")).collect();
         for k in &t.nodes[ci as usize].kids {
             let kn = &t.nodes[*k as usize];
-            if kn.size < 100 << 20 || claimed.contains(&&*kn.name) { continue; }
-            let key = kn.name.to_lowercase();
-            let open = running.iter().find(|(name, bid)| {
-                let (name, bid) = (name.to_lowercase(), bid.to_lowercase());
-                bid == key || (!bid.is_empty() && key.len() > 3 && bid.contains(&key)) || (key.len() > 3 && name.starts_with(&key))
-            });
-            let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", true);
-            it.blocked = open.map(|(n, _)| format!("Quit {n} first"));
+            if kn.size < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
+            // offered, not picked: an app's cache is usually just a cache, but DevDock can't know for sure
+            let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", false);
+            it.blocked = open_app(&kn.name, running);
             out.push(it);
         }
     }
@@ -392,6 +397,18 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         }
     }
     out
+}
+
+/// Folders in ~/Library/Caches that hold things a cache shouldn't: Poetry's environments, Cypress's app
+const NOT_CACHES: [&str; 3] = ["pypoetry", "Cypress", "ms-playwright"];
+
+/// The open app that owns a cache folder, as "Quit Slack first"
+fn open_app(folder: &str, running: &[(String, String)]) -> Option<String> {
+    let key = folder.to_lowercase();
+    running.iter().find(|(name, bid)| {
+        let (name, bid) = (name.to_lowercase(), bid.to_lowercase());
+        bid == key || (!bid.is_empty() && key.len() > 3 && bid.contains(&key)) || (key.len() > 3 && name.starts_with(&key))
+    }).map(|(n, _)| format!("Quit {n} first"))
 }
 
 /// Marker file → the folders it builds into
@@ -439,7 +456,10 @@ async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
         if n.size < MIN_ITEM { continue; }
         let path = format!("{base}/{}", n.name);
         let ws = run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", &format!("{path}/info.plist")], Duration::from_secs(5)).await.stdout.trim().to_string();
-        let gone = !ws.is_empty() && !Path::new(&ws).exists();
+        // only a definite "not there" means gone: a folder macOS won't let DevDock see isn't gone,
+        // and looking inside Documents or Desktop without Full Disk Access would ask the user
+        let asks = !full_disk_access() && ASKS.iter().any(|a| ws.starts_with(&format!("{h}/{a}/")));
+        let gone = !ws.is_empty() && !asks && std::fs::symlink_metadata(&ws).err().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let name = n.name.rsplit_once('-').map(|x| x.0).unwrap_or(&n.name).to_string();
         out.push(Item {
             id: format!("derived:{}", n.name), group: "xcode", title: format!("{name} build data"), size: n.size, path: Some(path), how: How::Delete,
@@ -507,8 +527,14 @@ pub fn safe(path: &str, data: &Path) -> Result<PathBuf, String> {
     let real = p.parent().and_then(|d| d.canonicalize().ok()).map(|d| d.join(p.file_name().unwrap_or_default()));
     if real.as_deref() != Some(&p) { return Err("It's behind a link; open it in Finder instead".into()); }
     let rel = p.strip_prefix(&h).map_err(|_| "Only things in your home folder".to_string())?;
-    let r = rel.to_string_lossy();
-    if r.is_empty() || PROTECT.contains(&&*r) || PROTECT_UNDER.iter().any(|x| r == *x || r.starts_with(&format!("{x}/"))) || p.starts_with(data) {
+    // a volume mounted inside home (a VM's share, a disk image) isn't yours to clean from here
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::symlink_metadata(&p).map(|m| m.dev()).ok() != std::fs::metadata(&h).map(|m| m.dev()).ok() { return Err("That's on another disk".into()); }
+    // APFS ignores case, so ~/library/caches is ~/Library/Caches
+    let r = rel.to_string_lossy().to_lowercase();
+    let lower = |x: &&str| x.to_lowercase();
+    if r.is_empty() || PROTECT.iter().map(lower).any(|x| r == x) || PROTECT_UNDER.iter().map(lower).any(|x| r == x || r.starts_with(&format!("{x}/")))
+        || p.to_string_lossy().to_lowercase().starts_with(&data.to_string_lossy().to_lowercase()) {
         return Err("macOS or your apps rely on that folder".into());
     }
     Ok(p)
@@ -525,7 +551,7 @@ fn delete(p: &Path) -> std::io::Result<()> {
     let tmp = p.with_file_name(format!(".{}.devdock-deleting", p.file_name().unwrap_or_default().to_string_lossy()));
     if tmp.exists() { std::fs::remove_dir_all(&tmp)?; }
     std::fs::rename(p, &tmp)?;
-    std::fs::remove_dir_all(&tmp)
+    std::fs::remove_dir_all(&tmp).inspect_err(|_| { let _ = std::fs::rename(&tmp, p); })
 }
 
 fn trash(p: &Path) -> Result<String, String> {
@@ -609,7 +635,10 @@ mod tests {
         let _ = fs::remove_dir_all(&t);
         let h = t.join("home");
         let big = |p: PathBuf| { fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, vec![1u8; 25 << 20]).unwrap(); };
-        fs::create_dir_all(h.join("code/web")).unwrap();
+        fs::create_dir_all(h.join("code/web/.git")).unwrap();
+        fs::create_dir_all(h.join(".config/tool")).unwrap();
+        fs::write(h.join(".config/tool/package.json"), "{}").unwrap();
+        big(h.join(".config/tool/node_modules/dep/a.js")); // a tool's own packages: not a project
         fs::write(h.join("code/web/package.json"), "{}").unwrap();
         big(h.join("code/web/node_modules/react/index.js"));
         big(h.join("code/web/node_modules/dep/node_modules/x.js")); // nested: one item, the outer folder
@@ -631,13 +660,14 @@ mod tests {
         assert!(nm.size >= 50 << 20, "both files, nested folder included");
         assert_eq!(nm.title, "web/node_modules");
         assert!(!nm.pick, "touched just now: offered, not picked");
-        assert_eq!(items.iter().filter(|i| i.group == "builds").count(), 1);
+        assert_eq!(items.iter().filter(|i| i.group == "builds").count(), 1, "not ~/.config/tool: no repo");
         // a month later it's picked
         assert!(findings(&tree, &hs, now + 31 * DAY, &running, |_| false).iter().any(|i| i.id.ends_with("web/node_modules") && i.pick));
 
         assert_eq!(get("cache:npm").how, How::Command(vec!["npm".into(), "cache".into(), "clean".into(), "--force".into()]));
-        assert_eq!(get("cache:brew").how, How::Delete, "no brew here: its folder is deleted instead");
+        assert!(!items.iter().any(|i| i.id == "cache:brew"), "no brew here: its folder isn't offered");
         assert_eq!(get("com.tinyspeck.slackmacgap").blocked.as_deref(), Some("Quit Slack first"));
+        assert!(!get("com.tinyspeck.slackmacgap").pick, "app caches are offered, not picked");
         let ds: Vec<&Item> = items.iter().filter(|i| i.id.starts_with("devsupport:")).collect();
         assert_eq!(ds.len(), 1, "the two newest versions stay");
         assert!(ds[0].title.starts_with("iOS 16.1"), "{}", ds[0].title);
@@ -648,7 +678,7 @@ mod tests {
     fn only_plain_paths_inside_home_and_never_the_folders_macos_needs() {
         let h = home().to_string_lossy().into_owned();
         let data = PathBuf::from("/nonexistent-devdock-data");
-        for p in ["/etc/hosts", "/Users", &h, &format!("{h}/Library"), &format!("{h}/Documents"), &format!("{h}/.ssh"), &format!("{h}/Library/Caches"),
+        for p in ["/etc/hosts", "/Users", &h, &format!("{h}/Library"), &format!("{h}/library/caches"), &format!("{h}/LIBRARY/Keychains"), &format!("{h}/Documents"), &format!("{h}/.ssh"), &format!("{h}/Library/Caches"),
                   &format!("{h}/Library/../.ssh"), &format!("{h}/Library/Keychains/login.keychain-db"), "relative/path"] {
             assert!(safe(p, &data).is_err(), "{p} must be refused");
         }

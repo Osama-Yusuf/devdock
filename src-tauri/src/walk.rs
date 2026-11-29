@@ -29,6 +29,8 @@ pub struct Node {
     /// bit i set: MARKERS[i] is in this folder
     pub markers: u16,
     pub mtime: i64,
+    /// the latest change to any folder under it (editors save by replacing, which touches the folder)
+    pub newest: i64,
     /// couldn't be read (permission) or skipped on purpose
     pub closed: bool,
     /// counted as one: its folders aren't kept (node_modules, .git, apps)
@@ -98,8 +100,11 @@ pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
     // children are always added after their parent, so one backwards pass totals every folder
     for i in (1..nodes.len()).rev() {
         let (size, files, p) = (nodes[i].size, nodes[i].files, nodes[i].parent as usize);
+        let newest = nodes[i].newest.max(nodes[i].mtime);
+        nodes[i].newest = newest;
         nodes[p].size += size;
         nodes[p].files += files;
+        nodes[p].newest = nodes[p].newest.max(newest);
     }
     Tree { nodes, show: root.trim_end_matches('/').to_string() }
 }
@@ -116,6 +121,11 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
                 q = sh.wake.wait(q).unwrap();
             }
         };
+        struct Done<'a>(&'a Shared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) { let mut q = self.0.queue.lock().unwrap_or_else(|e| e.into_inner()); q.1 -= 1; self.0.wake.notify_all(); }
+        }
+        let done = Done(sh);
         let r = read_dir(&path, dev, &mut buf, sh, prog);
         let mut nodes = sh.nodes.lock().unwrap();
         let mut more = vec![];
@@ -142,10 +152,8 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
             }
         }
         drop(nodes);
-        let mut q = sh.queue.lock().unwrap();
-        q.0.extend(more);
-        q.1 -= 1;
-        sh.wake.notify_all();
+        sh.queue.lock().unwrap().0.extend(more);
+        drop(done);
     }
 }
 
@@ -162,6 +170,7 @@ struct Dir { size: u64, files: u64, big: Vec<(Box<str>, u64)>, dirs: Vec<(String
 // what getattrlistbulk returns per entry, in this order (FSOPT_PACK_INVAL_ATTRS keeps it fixed)
 const CMN: u32 = libc::ATTR_CMN_RETURNED_ATTRS | libc::ATTR_CMN_NAME | libc::ATTR_CMN_DEVID | libc::ATTR_CMN_OBJTYPE
     | libc::ATTR_CMN_MODTIME | libc::ATTR_CMN_FLAGS | libc::ATTR_CMN_FILEID;
+const DIR_A: u32 = libc::ATTR_DIR_MOUNTSTATUS;
 const FILE: u32 = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE;
 /// APFS copies made with clonefile share their blocks: counting each would add the same space twice
 const EXT: u32 = libc::ATTR_CMNEXT_CLONEID | libc::ATTR_CMNEXT_EXT_FLAGS;
@@ -175,23 +184,27 @@ fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) 
     let c = CString::new(path).ok()?;
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 { return None; }
+    // a volume mounted here (a disk image, a VM's share, a network drive) isn't this disk
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_dev != dev { unsafe { libc::close(fd) }; return None; }
     let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
     al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     al.commonattr = CMN;
+    al.dirattr = DIR_A;
     al.fileattr = FILE;
     al.forkattr = EXT;
     let mut d = Dir::default();
     loop {
         let n = unsafe {
-            libc::getattrlistbulk(fd, &mut al as *mut _ as *mut _, buf.as_mut_ptr() as *mut _, buf.len(), (libc::FSOPT_PACK_INVAL_ATTRS | libc::FSOPT_ATTR_CMN_EXTENDED) as u64)
+            libc::getattrlistbulk(fd, &mut al as *mut _ as *mut _, buf.as_mut_ptr() as *mut _, buf.len(), libc::FSOPT_ATTR_CMN_EXTENDED as u64)
         };
         if n <= 0 { break; }
         let mut at = 0usize;
         for _ in 0..n {
-            let e = &buf[at..];
-            let len = u32_at(e, 0) as usize;
+            let Some(len) = buf.get(at..at + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()) as usize) else { break };
+            let Some(e) = buf.get(at..at + len) else { break };
             parse(e, dev, &mut d, sh);
-            at += len;
+            at += len.max(4);
         }
     }
     unsafe { libc::close(fd) };
@@ -202,38 +215,51 @@ fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) 
     Some(d)
 }
 
-fn u32_at(b: &[u8], i: usize) -> u32 { u32::from_ne_bytes(b[i..i + 4].try_into().unwrap()) }
-fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_ne_bytes(b[i..i + 8].try_into().unwrap()) }
+/// Reads one entry in order, taking only what the kernel says it returned
+struct Cur<'a> { e: &'a [u8], at: usize }
+impl Cur<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> { let v = self.e.get(self.at..self.at + N)?.try_into().ok()?; self.at += N; Some(v) }
+    fn u32(&mut self) -> Option<u32> { self.take::<4>().map(u32::from_ne_bytes) }
+    fn u64(&mut self) -> Option<u64> { self.take::<8>().map(u64::from_ne_bytes) }
+}
 
-fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared) {
-    // length 4, returned attrs 20, name ref 8, devid 4, objtype 4, modtime 16, flags 4, fileid 8, linkcount 4, allocsize 8,
-    // clone id 8, extended flags 8
-    let name_ref = 24;
-    let name_off = name_ref as i64 + u32_at(e, name_ref) as i32 as i64;
-    let name_len = u32_at(e, name_ref + 4) as usize;
-    let Some(raw) = e.get(name_off as usize..name_off as usize + name_len) else { return };
-    let raw = CStr::from_bytes_until_nul(raw).map(|s| s.to_bytes()).unwrap_or_default();
-    let edev = u32_at(e, 32) as i32;
-    let kind = u32_at(e, 36);
-    let mtime = u64_at(e, 40) as i64;
-    let flags = u32_at(e, 56);
-    let ino = u64_at(e, 60);
-    let links = u32_at(e, 68);
-    let alloc = u64_at(e, 72);
-    let (clone, ext) = (u64_at(e, 80), u64_at(e, 88));
+fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared) -> Option<()> {
+    let mut c = Cur { e, at: 4 };
+    // what came back: common, volume, directory, file, extended
+    let (cm, _vol, dir, file, ext) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?, c.u32()?);
+    let has = |set: u32, bit: u32| set & bit != 0;
+    let name_at = c.at;
+    let raw: &[u8] = if has(cm, libc::ATTR_CMN_NAME) {
+        let off = c.u32()? as i32 as i64;
+        let len = c.u32()? as usize;
+        let from = (name_at as i64 + off) as usize;
+        let r = e.get(from..from + len)?;
+        CStr::from_bytes_until_nul(r).map(|s| s.to_bytes()).unwrap_or_default()
+    } else { return None };
+    let edev = if has(cm, libc::ATTR_CMN_DEVID) { c.u32()? as i32 } else { dev };
+    let kind = if has(cm, libc::ATTR_CMN_OBJTYPE) { c.u32()? } else { 0 };
+    let mtime = if has(cm, libc::ATTR_CMN_MODTIME) { let t = c.u64()? as i64; c.u64()?; t } else { 0 };
+    let flags = if has(cm, libc::ATTR_CMN_FLAGS) { c.u32()? } else { 0 };
+    let ino = if has(cm, libc::ATTR_CMN_FILEID) { c.u64()? } else { 0 };
+    let mounted = has(dir, libc::ATTR_DIR_MOUNTSTATUS) && c.u32()? & libc::DIR_MNTSTATUS_MNTPOINT != 0;
+    let links = if has(file, libc::ATTR_FILE_LINKCOUNT) { c.u32()? } else { 1 };
+    let alloc = if has(file, libc::ATTR_FILE_ALLOCSIZE) { c.u64()? } else { 0 };
+    let clone = if has(ext, libc::ATTR_CMNEXT_CLONEID) { c.u64()? } else { 0 };
+    let xflags = if has(ext, libc::ATTR_CMNEXT_EXT_FLAGS) { c.u64()? } else { 0 };
     if let Some(i) = MARKERS.iter().position(|m| m.as_bytes() == raw) { d.markers |= 1 << i; }
     let name = || String::from_utf8_lossy(raw).into_owned();
     match kind {
-        VDIR => d.dirs.push((name(), mtime, edev == dev && flags & SF_DATALESS == 0)),
+        VDIR => d.dirs.push((name(), mtime, !mounted && edev == dev && flags & SF_DATALESS == 0)),
         VREG => {
-            if links > 1 && !sh.links.lock().unwrap().insert((edev, ino)) { return; }
+            if links > 1 && !sh.links.lock().unwrap().insert((edev, ino)) { return Some(()); }
             d.files += 1;
-            if ext & EF_SHARES_ALL_BLOCKS != 0 && !sh.clones.lock().unwrap().insert(clone) { return; }
+            if xflags & EF_SHARES_ALL_BLOCKS != 0 && clone != 0 && !sh.clones.lock().unwrap().insert(clone) { return Some(()); }
             d.size += alloc;
             if alloc >= BIG { d.big.push((name().into(), alloc)); }
         }
         _ => d.size += alloc,
     }
+    Some(())
 }
 
 #[cfg(test)]

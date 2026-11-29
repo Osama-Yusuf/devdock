@@ -55,7 +55,7 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   async function load() {
     const at = S().scan?.at;
     loadedAt = at;
@@ -63,7 +63,8 @@
     if (!t && focus !== '/') { focus = '/'; return load(); }
     setTree(t);
     items = c?.items || [];
-    picked = new Set(items.filter(i => i.pick && !unpicked.has(i.id)).map(i => i.id));
+    // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
+    picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
     renderClean();
   }
 
@@ -318,7 +319,7 @@
     view.addEventListener('change', e => {
       const id = e.target.dataset.pick;
       if (id == null) return;
-      if (e.target.checked) { picked.add(id); unpicked.delete(id); } else { picked.delete(id); unpicked.add(id); }
+      if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
       renderClean();
     });
     view.dataset.built = '1';
@@ -337,7 +338,12 @@
     else if (act === 'copy') copyText(path, 'Path');
     else if (act === 'trash') trashOne(path);
     else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : openGroups.add(v); renderClean(); }
-    else if (act === 'allg') { const g = items.filter(i => i.group === v && !i.blocked), all = g.every(i => picked.has(i.id)); g.forEach(i => { all ? (picked.delete(i.id), unpicked.add(i.id)) : (picked.add(i.id), unpicked.delete(i.id)); }); renderClean(); }
+    else if (act === 'allg') {
+      // only what the search shows: Pick all never picks something you can't see
+      const g = visible().filter(i => i.group === v && !i.blocked), all = g.every(i => picked.has(i.id));
+      g.forEach(i => { all ? (picked.delete(i.id), unpicked.add(i.id), chosen.delete(i.id)) : (picked.add(i.id), unpicked.delete(i.id), chosen.add(i.id)); });
+      renderClean();
+    }
     else if (act === 'review') review();
     else if (act === 'fda') { sourceAction('storage', 'fda'); try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
     else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
@@ -445,8 +451,7 @@
     const box = view.querySelector('#stClean');
     if (!box) return;
     if (!items) { box.innerHTML = `<div class="st-clean-empty">${S().scan?.running ? 'Looking for what can go…' : 'Scan to see what can go.'}</div>`; return; }
-    const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
-    const shown = items.filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));
+    const shown = visible();
     if (!shown.length) { box.innerHTML = `<div class="st-clean-empty">${items.length ? 'Nothing matches.' : 'Nothing worth cleaning. Nice.'}</div>`; paint(); return; }
     box.innerHTML = `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
       const list = shown.filter(i => i.group === g);
@@ -467,6 +472,10 @@
     foot.innerHTML = `<span><b>${fmt(sel.reduce((a, i) => a + i.size, 0))}</b> picked · ${sel.length} item${sel.length === 1 ? '' : 's'}</span><button class="hbtn primary" data-act="review">Review…</button>`;
     paint();
   }
+  function visible() {
+    const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
+    return (items || []).filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));
+  }
   function row(i) {
     const [label] = HOW[i.how];
     const where = i.how === 'command' ? `<code>${esc(i.cmd)}</code>` : `<span class="st-path">${esc(tilde(i.path || ''))}</span>`;
@@ -482,7 +491,7 @@
   async function review() {
     const sel = items.filter(i => picked.has(i.id));
     if (!sel.length) return;
-    const d = S().disk, total = sel.reduce((a, i) => a + i.size, 0);
+    const d = S().disk || { total: 1, free: 0 }, total = sel.reduce((a, i) => a + i.size, 0);
     const by = h => sel.filter(i => i.how === h);
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';

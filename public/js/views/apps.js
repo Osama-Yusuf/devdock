@@ -125,7 +125,21 @@
       ${list.length ? `<div class="scroll"><table class="apps-table">
         <thead><tr>${th('name', 'Name')}<th class="col-user">Version</th><th>PIDs</th><th>Ports</th>${th('cpu', 'CPU')}${th('mem', 'Memory')}<th class="col-user">Launched</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
-      </table></div>` : DevDock.sourceData.apps ? emptyMatch('apps') : '<div class="empty-view">Looking for apps…</div>'}`;
+      </table></div>` : !DevDock.sourceData.apps ? '<div class="empty-view">Looking for apps…</div>' : empty(f, q, base)}`;
+  }
+
+  // A search hid everything: say so. A sub-tab with nothing in it: the full empty screen, with its own icon.
+  const HEROES = {
+    all: ['No apps running', 'Open an app and it shows up here with its processes, ports, CPU and memory.'],
+    app: ['No apps with a Dock icon', 'Open one and it shows up here with every process it runs.'],
+    menu: ['No menu bar apps', 'Apps that live only in the menu bar, like clipboard managers or VPNs, show up here.'],
+    background: ['Nothing in the background', 'Background-only helpers macOS tracks as apps show up here.'],
+    system: ['No system apps', "macOS's own apps and agents show up here."],
+  };
+  function empty(f, q, base) {
+    if (q || base.length) return emptyMatch('apps');
+    const [title, text] = HEROES[f] || HEROES.all;
+    return emptyHero({ title, text, icon: KIND_SVG[f].replace(/width="\d+" height="\d+"/, 'width="26" height="26"'), act: f !== 'all' ? ['Show all apps', "DevDockViews.apps.setFilter('all')"] : null });
   }
 
   const byPid = pid => data().apps.find(a => a.pid === pid);

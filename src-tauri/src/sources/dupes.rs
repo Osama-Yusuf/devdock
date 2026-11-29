@@ -88,8 +88,12 @@ pub async fn thumb(path: &str) -> Option<std::path::PathBuf> {
     let dir = std::env::temp_dir().join("devdock-thumbs").join(key);
     let find = |d: &Path| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "png"));
     if dir.exists() { return find(&dir); }
-    std::fs::create_dir_all(&dir).ok()?;
-    crate::util::run("/usr/bin/qlmanage", &["-t", "-s", "240", "-o", &dir.to_string_lossy(), path], std::time::Duration::from_secs(10)).await;
+    // drawn aside, then moved in whole: a second ask meanwhile draws its own instead of finding an empty folder
+    static N: AtomicU64 = AtomicU64::new(0);
+    let part = dir.with_extension(format!("part{}", N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&part).ok()?;
+    crate::util::run("/usr/bin/qlmanage", &["-t", "-s", "240", "-o", &part.to_string_lossy(), path], std::time::Duration::from_secs(10)).await;
+    if std::fs::rename(&part, &dir).is_err() { let _ = std::fs::remove_dir_all(&part); }
     find(&dir)
 }
 

@@ -124,9 +124,9 @@ impl Scanner {
     /// Every listener with everything the page shows about it
     async fn listeners(&self, t: &Table, settings: &Settings) -> Vec<Value> {
         let me = unsafe { libc::getuid() };
-        let mut found: Vec<(i32, u16)> = t.values()
+        let mut found: Vec<(i32, u16, bool)> = t.values()
             .filter(|p| p.uid == me && p.nfiles > 0)
-            .flat_map(|p| crate::fds::listening(p.pid, p.nfiles as usize).into_iter().map(move |l| (p.pid, l.port)))
+            .flat_map(|p| crate::fds::listening(p.pid, p.nfiles as usize).into_iter().map(move |l| (p.pid, l.port, l.local)))
             .collect();
         found.sort();
         let s = settings.get();
@@ -137,7 +137,7 @@ impl Scanner {
         // the shell pid of each tmux pane -> where it lives
         let mut panes: HashMap<i32, Value> = HashMap::new();
         // a spawn per scan otherwise: only when a listener runs inside tmux
-        if found.iter().any(|(pid, _)| under_tmux(*pid, t)) {
+        if found.iter().any(|(pid, _, _)| under_tmux(*pid, t)) {
             if let Some(tmux) = find_bin("tmux") {
                 let o = run(&tmux, &["list-panes", "-a", "-F", "#{pane_pid}:#{window_index}:#{pane_index}:#{session_name}"], secs(3)).await;
                 for l in o.stdout.lines() {
@@ -151,7 +151,7 @@ impl Scanner {
         let now = now_ms();
         let mut out = vec![];
         let mut users = HashMap::new();
-        for (pid, port) in found {
+        for (pid, port, local) in found {
             let Some(proc_) = t.get(&pid) else { continue };
             let command = proc_.name.clone();
             let rt = identify_runtime(&command);
@@ -159,7 +159,9 @@ impl Scanner {
             let user = users.entry(proc_.uid).or_insert_with(|| self.users.lock().unwrap().entry(proc_.uid).or_insert_with(|| user_name(proc_.uid)).clone()).clone();
             let cwd = crate::procs::cwd(pid).map(|p| p.to_string_lossy().into_owned());
             let exe = crate::procs::exe_path(pid);
-            out.push(self.entry(t, proc_, port, &command, rt, user, cwd, exe, &panes, &favorites, idle_hours, now));
+            let mut e = self.entry(t, proc_, port, &command, rt, user, cwd, exe, &panes, &favorites, idle_hours, now);
+            e["localOnly"] = json!(local);
+            out.push(e);
         }
         // forget pids that are gone
         self.activity.lock().unwrap().retain(|pid, _| t.contains_key(pid));

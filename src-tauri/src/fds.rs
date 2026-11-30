@@ -9,6 +9,8 @@ use std::ffi::CStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Listener {
     pub port: u16,
+    /// only on loopback (127.x, ::1): nothing else on the network can reach it
+    pub local: bool,
 }
 
 fn fds(pid: i32, max: usize) -> Vec<(i32, ProcFDType)> {
@@ -19,7 +21,7 @@ fn fds(pid: i32, max: usize) -> Vec<(i32, ProcFDType)> {
 
 /// Every TCP port this process is listening on (IPv4 and IPv6 both give the same port once)
 pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
-    let mut out = vec![];
+    let mut out: Vec<Listener> = vec![];
     for (fd, kind) in fds(pid, nfiles.max(64)) {
         if !matches!(kind, ProcFDType::Socket) { continue; }
         let Ok(s) = pidfdinfo::<SocketFDInfo>(pid, fd) else { continue };
@@ -27,11 +29,24 @@ pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
         let tcp = unsafe { s.psi.soi_proto.pri_tcp };
         if !matches!(TcpSIState::from(tcp.tcpsi_state), TcpSIState::Listen) { continue; }
         // the port is stored in network byte order in the low 16 bits
-        let port = u16::from_be(tcp.tcpsi_ini.insi_lport as u16);
-        let l = Listener { port };
-        if !out.contains(&l) { out.push(l); }
+        let ini = tcp.tcpsi_ini;
+        let port = u16::from_be(ini.insi_lport as u16);
+        let local = unsafe { loopback(ini.insi_vflag, &ini.insi_laddr) };
+        // IPv4 and IPv6 sockets on one port: reachable if either is
+        match out.iter_mut().find(|l| l.port == port) {
+            Some(l) => l.local &= local,
+            None => out.push(Listener { port, local }),
+        }
     }
     out
+}
+
+/// A bound address on loopback only: 127.0.0.0/8, ::1, or ::ffff:127.x (0.0.0.0 and :: aren't)
+unsafe fn loopback(vflag: u8, a: &libproc::libproc::net_info::InSIAddr) -> bool {
+    const INI_IPV4: u8 = 1;
+    if vflag & INI_IPV4 != 0 { return u32::from_be(unsafe { a.ina_46.i46a_addr4.s_addr }) >> 24 == 127; }
+    let b = unsafe { a.ina_6.s6_addr };
+    b == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] || (b[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] && b[12] == 127)
 }
 
 #[repr(C)]
@@ -123,6 +138,18 @@ mod tests {
         assert!(n > 256);
         assert!(listening(me, n).iter().any(|x| x.port == port));
         assert!(!listening(me, 256).iter().any(|x| x.port == port), "a fixed cap of 256 misses it");
+    }
+
+    #[test]
+    fn tells_loopback_only_from_reachable() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let lo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let any = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let me = std::process::id() as i32;
+        let l = listening(me, 256);
+        let find = |p: u16| l.iter().find(|x| x.port == p).copied().unwrap();
+        assert!(find(lo.local_addr().unwrap().port()).local);
+        assert!(!find(any.local_addr().unwrap().port()).local);
     }
 
     #[test]

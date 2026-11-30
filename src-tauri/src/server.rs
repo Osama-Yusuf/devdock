@@ -83,7 +83,7 @@ pub fn router() -> Router {
         .route("/api/sources/{id}/open-in-terminal", post(open_in_terminal))
         .route("/api/sources/{id}/{action}", post(source_action))
         .route("/api/logs/{pid}", get(logs))
-        .route("/api/phone/{port}", get(phone))
+        .route("/api/phone/{pid}/{port}", get(phone))
         .route("/api/editors", get(|| async { Json(json!(if ctx().demo { vec!["Visual Studio Code".to_string(), "Cursor".into()] } else { installed_editors() })) }))
         .route("/api/open-editor", post(open_editor))
         .route("/api/settings", get(get_settings).put(put_settings))
@@ -268,8 +268,9 @@ async fn app_icon(Path(pid): Path<String>) -> Response {
 }
 
 /// an installed app's icon, by its id in the Storage → Apps listing
-async fn phone(Path(port): Path<u16>) -> Response {
-    match ctx().ports().into_iter().find(|p| p["port"] == port) {
+async fn phone(Path((pid, port)): Path<(String, u16)>) -> Response {
+    // one process on 127.0.0.1:3000 and another on *:3000 can both be listed: the row's own
+    match ctx().ports().into_iter().find(|p| p["port"] == port && p["pid"] == pid.as_str()) {
         Some(p) => Json(crate::phone::info(&p)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }

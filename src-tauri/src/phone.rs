@@ -28,15 +28,17 @@ pub fn fix(argv: &[String], port: u16) -> (String, String) {
     let has = |w: &str| argv.iter().any(|a| a == w || a.ends_with(&format!("/{w}")) || a.ends_with(&format!("/{w}.js")) || a.ends_with(&format!("/bin/{w}")));
     let any = |ws: &[&str]| ws.iter().any(|w| has(w));
     let (tool, how) = if any(&["vite", "astro", "nuxt", "nuxi", "svelte-kit"]) { ("Vite", "--host".to_string()) }
-        else if has("next") { ("Next.js", "-H 0.0.0.0".into()) }
+        else if has("next") || argv.first().is_some_and(|a| a.starts_with("next-server")) { ("Next.js", "-H 0.0.0.0".into()) }
         else if has("react-scripts") { ("Create React App", "HOST=0.0.0.0 in front of the command".into()) }
-        else if any(&["webpack", "webpack-dev-server", "ng"]) { ("webpack", "--host 0.0.0.0".into()) }
+        else if has("ng") { ("Angular", "--host 0.0.0.0".into()) }
+        else if any(&["webpack", "webpack-dev-server"]) { ("webpack", "--host 0.0.0.0".into()) }
         else if argv.iter().any(|a| a == "http.server") { ("python http.server", "--bind 0.0.0.0".into()) }
         else if argv.iter().any(|a| a == "runserver") { ("Django", format!("runserver 0.0.0.0:{port}")) }
         else if any(&["flask"]) { ("Flask", "--host=0.0.0.0".into()) }
         else if any(&["uvicorn", "hypercorn", "fastapi"]) { ("uvicorn", "--host 0.0.0.0".into()) }
         else if has("gunicorn") { ("gunicorn", format!("-b 0.0.0.0:{port}")) }
-        else if any(&["rails", "puma"]) { ("Rails", "-b 0.0.0.0".into()) }
+        else if has("rails") { ("Rails", "-b 0.0.0.0".into()) }
+        else if has("puma") { ("Puma", format!("-b tcp://0.0.0.0:{port}")) }
         else if argv.first().is_some_and(|a| a.ends_with("php")) && argv.iter().any(|a| a == "-S") { ("PHP", format!("-S 0.0.0.0:{port}")) }
         else if has("hugo") { ("Hugo", "--bind 0.0.0.0".into()) }
         else if has("jekyll") { ("Jekyll", "--host 0.0.0.0".into()) }
@@ -47,7 +49,9 @@ pub fn fix(argv: &[String], port: u16) -> (String, String) {
 /// The page's phone sheet for one port
 pub fn info(port: &Value) -> Value {
     let n = port["port"].as_u64().unwrap_or(0) as u16;
-    let ip = lan_ip();
+    // bound to one address: that's the only one that answers
+    let only = port["boundIp"].as_str().map(String::from);
+    let ip = only.clone().or_else(lan_ip);
     let url = ip.as_ref().map(|ip| format!("http://{ip}:{n}"));
     let local = port["localOnly"] == true;
     let fix = local.then(|| {
@@ -57,7 +61,7 @@ pub fn info(port: &Value) -> Value {
     });
     let qr = url.as_ref().filter(|_| !local).and_then(|u| qrcode::QrCode::new(u.as_bytes()).ok())
         .map(|q| q.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).quiet_zone(true).build());
-    json!({ "url": url, "localOnly": local, "fix": fix, "qr": qr })
+    json!({ "url": url, "localOnly": local, "only": only, "fix": fix, "qr": qr })
 }
 
 #[cfg(test)]
@@ -73,6 +77,9 @@ mod tests {
         assert_eq!(fix(&a("python3 -m http.server 8080"), 8080).1, "--bind 0.0.0.0");
         assert_eq!(fix(&a("/opt/homebrew/bin/php -S localhost:9000"), 9000).1, "-S 0.0.0.0:9000");
         assert_eq!(fix(&a("./server"), 1).0, "");
+        assert_eq!(fix(&a("ruby /gems/bin/puma"), 9292).1, "-b tcp://0.0.0.0:9292");
+        assert_eq!(fix(&a("node /p/node_modules/.bin/ng serve"), 4200).0, "Angular");
+        assert_eq!(fix(&a("next-server (v15.1.0)"), 3000).0, "Next.js");
     }
 
     #[test]

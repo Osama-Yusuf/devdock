@@ -679,9 +679,9 @@
     }
 
     // a dev server on your phone: a QR code of this Mac's network address, or why it can't be reached
-    async function openPhone(port) {
+    async function openPhone(port, pid) {
       closeAllMenus();
-      const r = await fetch(`/api/phone/${port}`).then(x => x.ok ? x.json() : null).catch(() => null);
+      const r = await fetch(`/api/phone/${pid}/${port}`).then(x => x.ok ? x.json() : null).catch(() => null);
       if (!r) return showToast('That port is gone', 'warn');
       const ov = document.createElement('div');
       ov.className = 'st-review-ov';
@@ -693,7 +693,7 @@
             <p class="st-fine">Then it's at <code>${esc(r.url)}</code> from any device on your network.</p>`
         : `<div class="ph-qr">${r.qr}</div>
             <div class="ph-cmd"><code>${esc(r.url)}</code><button class="hbtn" id="phCopy">Copy</button></div>
-            <p class="st-fine">Point your phone's camera at it. Your phone has to be on the same Wi-Fi as this Mac.</p>`;
+            <p class="st-fine">${r.only ? `It listens on ${esc(r.only)} only, so this works only from a device on that network.` : "Point your phone's camera at it. Your phone has to be on the same Wi-Fi as this Mac."}</p>`;
       ov.innerHTML = `<div class="st-review un-review ph-sheet" role="dialog" aria-modal="true" aria-label="Open on your phone">
         <div class="un-rv-head"><span class="un-ico un-ico-none"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg></span><div><h3>Port ${port} on your phone</h3><span>${r.url ? esc(r.url) : 'no network'}</span></div><b></b></div>
         ${body}
@@ -787,7 +787,7 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
               Copy URL
             </button>
-            <button onclick="openPhone(${p.port})">
+            <button onclick="openPhone(${p.port}, '${p.pid}')">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
               Open on your phone
             </button>

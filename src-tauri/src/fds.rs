@@ -11,6 +11,8 @@ pub struct Listener {
     pub port: u16,
     /// only on loopback (127.x, ::1): nothing else on the network can reach it
     pub local: bool,
+    /// bound to one IPv4 address, not all of them (a VM bridge, one interface): reachable there only
+    pub only: Option<std::net::Ipv4Addr>,
 }
 
 fn fds(pid: i32, max: usize) -> Vec<(i32, ProcFDType)> {
@@ -22,6 +24,7 @@ fn fds(pid: i32, max: usize) -> Vec<(i32, ProcFDType)> {
 /// Every TCP port this process is listening on (IPv4 and IPv6 both give the same port once)
 pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
     let mut out: Vec<Listener> = vec![];
+    let mut any_ports: Vec<u16> = vec![];
     for (fd, kind) in fds(pid, nfiles.max(64)) {
         if !matches!(kind, ProcFDType::Socket) { continue; }
         let Ok(s) = pidfdinfo::<SocketFDInfo>(pid, fd) else { continue };
@@ -31,23 +34,38 @@ pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
         // the port is stored in network byte order in the low 16 bits
         let ini = tcp.tcpsi_ini;
         let port = u16::from_be(ini.insi_lport as u16);
-        let local = unsafe { loopback(ini.insi_vflag, &ini.insi_laddr) };
-        // IPv4 and IPv6 sockets on one port: reachable if either is
+        let b = unsafe { bound(ini.insi_vflag, &ini.insi_laddr) };
+        let (local, any) = (b == Bound::Loopback, b == Bound::Any);
+        let only = match b { Bound::V4(ip) => Some(ip), _ => None };
+        // IPv4 and IPv6 sockets on one port: reachable if either is, everywhere if either listens on all
         match out.iter_mut().find(|l| l.port == port) {
-            Some(l) => l.local &= local,
-            None => out.push(Listener { port, local }),
+            Some(l) => { l.local &= local; if any { l.only = None; any_ports.push(port); } else if l.only.is_none() && !any_ports.contains(&port) { l.only = only; } }
+            None => { if any { any_ports.push(port); } out.push(Listener { port, local, only }) }
         }
     }
     out
 }
 
-/// A bound address on loopback only: 127.0.0.0/8, ::1, or ::ffff:127.x (0.0.0.0 and :: aren't)
-unsafe fn loopback(vflag: u8, a: &libproc::libproc::net_info::InSIAddr) -> bool {
+#[derive(PartialEq)]
+enum Bound { Loopback, Any, V4(std::net::Ipv4Addr), Other }
+
+/// What address a listening socket is bound to: loopback (127/8, ::1, ::ffff:127.x), all (0.0.0.0, ::), or one
+unsafe fn bound(vflag: u8, a: &libproc::libproc::net_info::InSIAddr) -> Bound {
     const INI_IPV4: u8 = 1;
-    if vflag & INI_IPV4 != 0 { return u32::from_be(unsafe { a.ina_46.i46a_addr4.s_addr }) >> 24 == 127; }
-    let b = unsafe { a.ina_6.s6_addr };
-    b == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] || (b[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] && b[12] == 127)
+    if vflag & INI_IPV4 != 0 {
+        let ip = std::net::Ipv4Addr::from(u32::from_be(unsafe { a.ina_46.i46a_addr4.s_addr }));
+        return if ip.is_loopback() { Bound::Loopback } else if ip.is_unspecified() { Bound::Any } else { Bound::V4(ip) };
+    }
+    let ip = std::net::Ipv6Addr::from(unsafe { a.ina_6.s6_addr });
+    match ip.to_ipv4_mapped() {
+        Some(v4) if v4.is_loopback() => Bound::Loopback,
+        Some(v4) => Bound::V4(v4),
+        None if ip.is_loopback() => Bound::Loopback,
+        None if ip.is_unspecified() => Bound::Any,
+        None => Bound::Other,
+    }
 }
+
 
 #[repr(C)]
 struct VnodeFdInfoWithPath {
@@ -150,6 +168,7 @@ mod tests {
         let find = |p: u16| l.iter().find(|x| x.port == p).copied().unwrap();
         assert!(find(lo.local_addr().unwrap().port()).local);
         assert!(!find(any.local_addr().unwrap().port()).local);
+        assert_eq!(find(any.local_addr().unwrap().port()).only, None);
     }
 
     #[test]

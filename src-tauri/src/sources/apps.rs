@@ -115,8 +115,16 @@ fn system(path: Option<&str>, bundle_id: Option<&str>) -> bool {
 /// An XPC service's executable: <name>.xpc/Contents/MacOS/<name>
 fn xpc(comm: &str) -> bool { comm.contains(".xpc/Contents/MacOS/") }
 
+unsafe extern "C" { fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t; }
+/// The process macOS holds responsible for this one (what TCC asks about): the app an XPC service works for
+fn responsible(pid: i32) -> i32 { unsafe { responsibility_get_pid_responsible_for_pid(pid) } }
+
 /// DevDock itself: never quit or killed from its own list
-fn me(pid: &str) -> bool { pid == std::process::id().to_string() || pid == unsafe { libc::getppid() }.to_string() }
+fn me(pid: &str) -> bool {
+    let mine = std::process::id() as i32;
+    // or one of its own: the page it draws in, its WebKit GPU and network processes
+    pid == mine.to_string() || pid == unsafe { libc::getppid() }.to_string() || pid.parse().is_ok_and(|p: i32| p != mine && responsible(p) == mine)
+}
 
 fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 
@@ -176,13 +184,22 @@ impl Apps {
             listed.iter().enumerate().find(|(j, b)| *j != i && b.path.as_deref().is_some_and(|bp| p.starts_with(&format!("{bp}/")))).map(|(j, _)| j)
         };
         let parents: Vec<Option<usize>> = (0..listed.len()).map(parent).collect();
+        let comm = |pid: &str| num(pid).and_then(|p| t.get(&p)).map(|p| p.comm.as_str()).unwrap_or("");
+        // an XPC service lsappinfo also lists as an app ("Raycast Main", "AutoFill (Google Chrome)") is
+        // counted under the app it serves, so it isn't a row of its own too
+        let serves = |b: &Listed, a: &Listed| a.coalition.contains(&b.pid) || num(&b.pid).map(responsible) == num(&a.pid);
+        let claimed: Vec<bool> = listed.iter().enumerate().map(|(i, b)| xpc(comm(&b.pid))
+            && listed.iter().enumerate().any(|(j, a)| j != i && parents[j].is_none() && serves(b, a))).collect();
         let mut out = vec![];
-        for (i, a) in listed.iter().enumerate().filter(|(i, _)| parents[*i].is_none()) {
+        for (i, a) in listed.iter().enumerate().filter(|(i, _)| parents[*i].is_none() && !claimed[*i]) {
             let info = self.bundle_info(a.path.as_deref()).await;
             // its own processes live inside its bundle; the rest of the coalition it launched (a terminal's shells)
             let helpers = listed.iter().enumerate().filter(|(j, _)| parents[*j] == Some(i)).flat_map(|(_, h)| std::iter::once(&h.pid).chain(&h.coalition));
             let mut pids: Vec<String> = vec![];
-            for pid in std::iter::once(&a.pid).chain(&a.coalition).chain(helpers) {
+            // and services macOS runs outside its coalition while naming it responsible (Ghostty's ThemeWidgetControlViewService)
+            let a_pid = num(&a.pid);
+            let outside: Vec<String> = t.iter().filter(|(p, x)| xpc(&x.comm) && Some(responsible(**p)) == a_pid).map(|(p, _)| p.to_string()).collect();
+            for pid in std::iter::once(&a.pid).chain(&a.coalition).chain(helpers).chain(&outside) {
                 if !pids.contains(pid) && num(pid).is_some_and(|p| t.contains_key(&p)) { pids.push(pid.clone()); }
             }
             let proc = |pid: &str| &t[&num(pid).unwrap()];
@@ -316,6 +333,7 @@ mod tests {
         assert!(xpc("/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"));
         assert!(!xpc("/usr/bin/nettop"));
         assert!(!xpc("/bin/zsh"));
+        assert!(responsible(std::process::id() as i32) > 0); // the terminal running the tests, here
     }
     #[test]
     fn parses_lsappinfo() {

@@ -1024,7 +1024,7 @@
       updateRuntimePills();
       updateOrphans();
       updateIdle();
-      renderTable();
+      if (document.hidden) held = true; else renderTable();
     }
 
     async function loadPorts(force) {
@@ -1370,13 +1370,18 @@
     };
     // Views redraw on every data refresh. A redraw between mouse-down and mouse-up swaps the
     // element under the pointer and the click is lost, so refreshes wait for the button to come up.
+    // A hidden window doesn't redraw at all (each redraw leaves memory behind); it catches up on show.
     let pressing = false, held = false;
     document.addEventListener('pointerdown', () => { pressing = true; }, true);
     const release = () => { pressing = false; if (held) { held = false; setTimeout(renderActiveView); } };
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || pressing || !held) return;
+      held = false; renderTable(); renderActiveView();
+    });
     function renderActiveView(fromData) {
-      if (fromData && pressing) { held = true; return; }
+      if (fromData && (pressing || document.hidden)) { held = true; return; }
       if (DevDock.tab !== 'servers') DevDockViews[DevDock.tab]?.render();
       refreshExport();
     }

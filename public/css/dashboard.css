@@ -1427,6 +1427,9 @@
         radial-gradient(1100px 420px at 50% -120px, var(--glow), transparent 70%) no-repeat,
         var(--bg-deep);
     }
+    /* a plain color here keeps the grain off the root background: WebKit tiles 512px past every
+       edge of a page whose root background is a repeating image, ~3x the tile memory */
+    html { background: var(--bg-deep); }
     html.app .titlebar {
       background: var(--chrome);
       border-bottom: 1px solid var(--chrome-line);

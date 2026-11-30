@@ -58,6 +58,8 @@ pub fn notify(title: &str, body: &str) {
     center.addNotificationRequest_withCompletionHandler(&req, None);
 }
 
+const OFF: [&str; 2] = ["WebKitDebugAcceleratedDrawingEnabled", "NSAutoFillHeuristicsEnabled"];
+
 /// Defaults for this run only: registered, not saved, so nothing lands in your preferences, and a
 /// key a later macOS drops does nothing.
 /// - WebKit draws the page on the GPU by default, and then its GPU process holds ~90 MB more each
@@ -65,7 +67,6 @@ pub fn notify(title: &str, body: &str) {
 ///   on the CPU it looks the same and stays flat, for ~0.2% of a core.
 /// - Once the window has focus, AppKit looks for password and contact fields to AutoFill and starts
 ///   an 11 MB helper for it. DevDock has none.
-const OFF: [&str; 2] = ["WebKitDebugAcceleratedDrawingEnabled", "NSAutoFillHeuristicsEnabled"];
 pub fn register_defaults() {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults};
@@ -83,7 +84,7 @@ mod tests {
         use objc2_foundation::{NSString, NSUserDefaults};
         let d = NSUserDefaults::standardUserDefaults();
         super::register_defaults();
-        for k in ["WebKitDebugAcceleratedDrawingEnabled", "NSAutoFillHeuristicsEnabled"] {
+        for k in super::OFF {
             let key = NSString::from_str(k);
             assert!(d.objectForKey(&key).is_some(), "{k}");
             assert!(!d.boolForKey(&key), "{k}");

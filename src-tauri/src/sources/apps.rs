@@ -112,6 +112,9 @@ fn system(path: Option<&str>, bundle_id: Option<&str>) -> bool {
         || (p.starts_with("/Library/") && bundle_id.is_some_and(|b| b.starts_with("com.apple.")))
 }
 
+/// An XPC service's executable: <name>.xpc/Contents/MacOS/<name>
+fn xpc(comm: &str) -> bool { comm.contains(".xpc/Contents/MacOS/") }
+
 /// DevDock itself: never quit or killed from its own list
 fn me(pid: &str) -> bool { pid == std::process::id().to_string() || pid == unsafe { libc::getppid() }.to_string() }
 
@@ -185,13 +188,16 @@ impl Apps {
             let proc = |pid: &str| &t[&num(pid).unwrap()];
             let own: HashSet<&str> = pids.iter().map(String::as_str)
                 .filter(|pid| *pid == a.pid || a.path.as_deref().is_some_and(|ap| proc(pid).comm.starts_with(ap))).collect();
+            // the XPC services macOS runs in its coalition for it alone: a WebKit app's page, GPU and
+            // network processes. Its memory, as Activity Monitor's "<app> Web Content" is; never quit with it
+            let service: HashSet<&str> = pids.iter().map(String::as_str).filter(|pid| !own.contains(pid) && xpc(&proc(pid).comm)).collect();
             let mut processes: Vec<(bool, bool, f64, Value)> = pids.iter().map(|pid| {
                 let p = proc(pid);
                 (*pid == a.pid, own.contains(pid.as_str()), p.mem_mb,
-                 json!({ "pid": pid, "name": basename(&p.comm), "own": own.contains(pid.as_str()), "cpu": p.cpu, "memMB": p.mem_mb, "startedAt": p.started_at }))
+                 json!({ "pid": pid, "name": basename(&p.comm), "own": own.contains(pid.as_str()), "service": service.contains(pid.as_str()), "cpu": p.cpu, "memMB": p.mem_mb, "startedAt": p.started_at }))
             }).collect();
             processes.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)).then(y.2.partial_cmp(&x.2).unwrap_or(std::cmp::Ordering::Equal)));
-            let sum = |f: fn(&crate::table::Proc) -> f64| round1(own.iter().map(|pid| f(proc(pid))).sum());
+            let sum = |f: fn(&crate::table::Proc) -> f64| round1(own.iter().chain(&service).map(|pid| f(proc(pid))).sum());
             let mut ps: Vec<u64> = ports.iter().filter(|p| p["pid"].as_str().is_some_and(|x| own.contains(x))).filter_map(|p| p["port"].as_u64()).collect();
             ps.sort();
             ps.dedup();
@@ -304,6 +310,13 @@ pub async fn png_icon(src: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xpc_services_count_as_the_apps_but_what_it_started_doesnt() {
+        assert!(xpc("/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"));
+        assert!(!xpc("/usr/bin/nettop"));
+        assert!(!xpc("/bin/zsh"));
+    }
     #[test]
     fn parses_lsappinfo() {
         let sample = " 4) \"Google Chrome\" ASN:0x0-0x10010: (in front) \n    bundleID=\"com.google.Chrome\"\n    bundle path=\"/Applications/Google Chrome.app\"\n    executable path=\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"\n    pid = 703 token=[sess=1 pid=9] type=\"Foreground\" flavor=3 Version=\"8037.93\" fileType=\"APPL\" Arch=ARM64 \n    coalition: 766  { 1059 1476 }\n    launch time =  2026/10/02 03:57:09 ( 48 days ago )\n 5) \"universalaccessd\" ASN:0x0-0xb00b: \n    bundleID=[ NULL ] \n    pid = 668 token=[x] type=\"BackgroundOnly\" flavor=3 Version=[ NULL ]  Arch=ARM64 \n 6) \"Weird\" ASN:0x0-0x1: \n    pid = 9 type=\"Unknown\"";

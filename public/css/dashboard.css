@@ -2740,3 +2740,12 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
 .wt-sw-merged { background: #60a5fa; } .wt-sw-stale { background: #6b7280; } .wt-sw-active { background: #a78bfa; }
 .un-review .wt-plan b em { font: .72rem var(--mono, ui-monospace, monospace); color: var(--text-dim); font-style: normal; margin-left: 6px; }
 .un-review .st-fine code { font: .7rem var(--mono, ui-monospace, monospace); }
+
+/* Ports → Open on your phone */
+.ph-sheet { max-width: 420px; }
+.ph-qr { display: grid; place-items: center; padding: 14px; border-radius: 14px; background: #fff; width: fit-content; margin: 4px auto; }
+.ph-qr svg { width: 220px; height: 220px; display: block; }
+.ph-cmd { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.ph-cmd code { flex: 1; font: .82rem var(--mono, ui-monospace, monospace); color: var(--text); overflow-wrap: anywhere; }
+.ph-note { margin: 0; font-size: .84rem; color: var(--text-muted); }
+.ph-note b { color: var(--text); }

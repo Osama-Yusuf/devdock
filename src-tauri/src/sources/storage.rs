@@ -408,13 +408,18 @@ impl Storage {
             // judged as of the scan, not today: what you worked on since shows its age then, and a
             // project that only crossed the stale line while DevDock was closed isn't picked for you
             let items = me.list(c, &t, at).await;
-            let mut st = me.st.lock().unwrap();
-            if st.running || st.at != 0 { return; } // a scan of your own got there first
-            (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snaps as usize);
-            me.used.store(now_ms(), Ordering::Relaxed);
-            drop(st);
-            c.sources.poke("storage");
+            if me.restored(t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
         });
+    }
+
+    /// The saved scan in place, unless a scan of your own got there first. Read for the totals and
+    /// the clean list, not looked at: the map goes at the next check unless the page asks for it
+    /// (reading it back takes ~30 ms)
+    fn restored(&self, t: Arc<Tree>, items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
+        let mut st = self.st.lock().unwrap();
+        if st.running || st.at != 0 { return false; }
+        (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snapshots);
+        true
     }
 
     async fn save(&self, c: &Ctx) {
@@ -1005,6 +1010,21 @@ fn purgeable(free: u64) -> u64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_map_nobody_looked_at_goes_at_the_next_check() {
+        let s = Storage::default();
+        let map = || Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into() });
+        assert!(s.restored(map(), vec![], 1, 2, 0)); // what launch reads back
+        s.let_go();
+        assert!(s.st.lock().unwrap().tree.is_none());
+        assert_eq!(s.st.lock().unwrap().scanned, Some(7)); // the total stays for the page
+        assert!(!s.restored(map(), vec![], 1, 2, 0)); // not over a scan already in place
+        s.st.lock().unwrap().tree = Some(map());
+        s.used.store(now_ms(), Ordering::Relaxed); // the page asked for it
+        s.let_go();
+        assert!(s.st.lock().unwrap().tree.is_some());
+    }
 
     #[test]
     fn clean_list_finds_stale_builds_caches_and_open_apps() {

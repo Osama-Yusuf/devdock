@@ -411,7 +411,8 @@ impl Storage {
             let mut st = me.st.lock().unwrap();
             if st.running || st.at != 0 { return; } // a scan of your own got there first
             (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snaps as usize);
-            me.used.store(now_ms(), Ordering::Relaxed);
+            // read for the totals and the clean list, not looked at: it goes at the next check unless
+            // the page asks for the map (reading it back takes ~30 ms)
             drop(st);
             c.sources.poke("storage");
         });
@@ -1005,6 +1006,20 @@ fn purgeable(free: u64) -> u64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_map_nobody_looked_at_goes_at_the_next_check() {
+        let s = Storage::default();
+        let map = || Some(Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into() }));
+        s.st.lock().unwrap().tree = map(); // as the launch leaves it: read back, never looked at
+        s.let_go();
+        assert!(s.st.lock().unwrap().tree.is_none());
+        assert_eq!(s.st.lock().unwrap().scanned, Some(7)); // the total stays for the page
+        s.st.lock().unwrap().tree = map();
+        s.used.store(now_ms(), Ordering::Relaxed); // the page asked for it
+        s.let_go();
+        assert!(s.st.lock().unwrap().tree.is_some());
+    }
 
     #[test]
     fn clean_list_finds_stale_builds_caches_and_open_apps() {

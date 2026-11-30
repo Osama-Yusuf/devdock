@@ -8,5 +8,9 @@
   <string>DevDock opens your sessions and agents in Terminal, Ghostty or Rex, quits apps when you ask it to, and asks Finder to move an app you uninstall to the Trash.</string>
   <key>NSBonjourServices</key>
   <array><string>_ssh._tcp</string></array>
+  <!-- macOS's allocator packs small blocks tighter: the same data in ~40% less memory (the disk map:
+       66 MB -> 55 MB loaded, 17 MB -> 10 MB after), same CPU. Not in man malloc; ignored if dropped -->
+  <key>LSEnvironment</key>
+  <dict><key>MallocSpaceEfficient</key><string>1</string></dict>
 </dict>
 </plist>

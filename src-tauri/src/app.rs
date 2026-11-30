@@ -226,6 +226,9 @@ fn taken(e: std::io::Error) -> ! {
 }
 
 pub fn run() {
+    // Info.plist sets it for our allocator, which read it before main. What we start (your shells,
+    // agents, dev servers) keeps macOS's default. One thread still, so this is safe
+    unsafe { std::env::remove_var("MallocSpaceEfficient") };
     match std::env::args().nth(1).as_deref() {
         Some("serve") => return serve(),
         // an agent run, inside its tmux session (sources/agents.rs starts these)

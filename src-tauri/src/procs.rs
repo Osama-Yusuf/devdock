@@ -95,6 +95,22 @@ pub fn argv0(pid: i32) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Every argument, from the same KERN_PROCARGS2 buffer: [argc][exec path][padding][argv...][env...]
+pub fn argv(pid: i32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size < 8 { return None; }
+    let mut buf = vec![0u8; size];
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0) } != 0 { return None; }
+    buf.truncate(size);
+    let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
+    let rest = &buf[size_of::<c_int>()..];
+    let exec_end = rest.iter().position(|&b| b == 0)?;
+    let args = &rest[exec_end..];
+    let start = args.iter().position(|&b| b != 0)?;
+    Some(args[start..].split(|&b| b == 0).take(argc).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
 pub fn exe_path(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };

@@ -1408,7 +1408,7 @@
       --chrome: rgba(20, 25, 33, 0.86);
       --chrome-line: rgba(255, 255, 255, 0.06);
       --glow: rgba(120, 160, 255, 0.07);
-      --grain: 0.035;
+      --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .035 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
       --lift: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px -16px rgba(0, 0, 0, 0.6);
     }
     html[data-theme="light"] {
@@ -1416,18 +1416,16 @@
       --chrome: rgba(232, 235, 241, 0.88);
       --chrome-line: rgba(15, 23, 42, 0.08);
       --glow: rgba(59, 130, 246, 0.06);
-      --grain: 0.025;
+      --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .025 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
       --lift: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.05), 0 12px 32px -18px rgba(15, 23, 42, 0.18);
     }
     body {
+      /* not fixed, and no fixed overlay for the grain: either one gets a layer the size of the window
+         in WebKit, and pushes the content over it into more layers, ~40 MB of graphics memory */
       background:
-        /* not fixed: a fixed background under the title bar's blur kept ~120 MB of WebKit tiles alive */
+        var(--grain),
         radial-gradient(1100px 420px at 50% -120px, var(--glow), transparent 70%) no-repeat,
         var(--bg-deep);
-    }
-    body::before {
-      content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: var(--grain);
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     }
     html.app .titlebar {
       background: var(--chrome);

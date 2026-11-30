@@ -43,6 +43,9 @@ pub struct Storage {
     low: AtomicBool,
     /// a weekly clean is waiting on its scan
     week: AtomicBool,
+    /// when the map was last needed: it's let go after a while (it's most of DevDock's memory)
+    /// and read back from disk on the next look
+    used: std::sync::atomic::AtomicI64,
     /// an automatic check is still running (a clean command can take minutes)
     auto_busy: AtomicBool,
 }
@@ -56,6 +59,8 @@ struct St {
     tree: Option<Arc<Tree>>,
     items: Vec<Item>,
     snapshots: usize,
+    /// the whole scan's size, kept while the map itself is let go
+    scanned: Option<u64>,
     disk: Option<(i64, Value)>,
     restored: bool,
 }
@@ -106,7 +111,7 @@ impl Storage {
         let disk = self.disk().await;
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
-        let scanned = st.tree.as_ref().map(|t| t.nodes[0].size);
+        let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
         Ok(json!({
             "disk": disk,
             "fda": full_disk_access(),
@@ -125,7 +130,7 @@ impl Storage {
             "scan" => self.start(),
             "stop" => { self.prog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
             "tree" => {
-                let t = self.st.lock().unwrap().tree.clone().ok_or_else(|| ApiErr::gone("Scan first"))?;
+                let t = self.tree(c).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
                 let path = p.str_of("path");
                 let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
                 Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))
@@ -142,14 +147,14 @@ impl Storage {
             // the bin asks before it takes something: the same rules a trash runs by, nothing moved
             "trashCheck" => {
                 let path = p.str_of("path").to_string();
-                if !self.st.lock().unwrap().tree.as_ref().is_some_and(|t| t.size(&path).is_some()) { return Err(ApiErr::gone("That isn't in the last scan")); }
+                if !self.tree(c).await.is_some_and(|t| t.size(&path).is_some()) { return Err(ApiErr::gone("That isn't in the last scan")); }
                 if c.demo { return Err(ApiErr::bad("Not in the demo")); }
                 safe(&path, &c.data).map_err(ApiErr::bad)?;
                 Ok(json!({ "size": self.size_of(&path) }))
             }
             "trash" | "reveal" => {
                 let path = p.str_of("path").to_string();
-                let known = self.st.lock().unwrap().tree.as_ref().is_some_and(|t| t.size(&path).is_some());
+                let known = self.tree(c).await.is_some_and(|t| t.size(&path).is_some());
                 if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
                 if name == "reveal" {
                     if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
@@ -173,7 +178,7 @@ impl Storage {
             }
             "uninstall" => self.uninstall(c, p).await,
             "dupes" => {
-                if p["start"] == true { self.find_dupes()?; }
+                if p["start"] == true { self.tree(c).await; self.find_dupes()?; }
                 let (running, at, groups) = &*self.dupes.lock().unwrap();
                 Ok(json!({ "running": running, "at": at, "done": self.dprog.done.load(Ordering::Relaxed), "total": self.dprog.total.load(Ordering::Relaxed),
                     "groups": groups.iter().map(|g| json!({ "id": g.id, "size": g.size, "files": g.files.iter().map(|f| json!({ "path": f.0, "mtime": f.1 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
@@ -317,7 +322,7 @@ impl Storage {
             {
                 let mut st = me.st.lock().unwrap();
                 st.running = false;
-                if let Some(t) = tree { (st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t), items, now_ms(), now_ms() - st.started, snaps); }
+                if let Some(t) = tree { (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, now_ms(), now_ms() - st.started, snaps); me.used.store(now_ms(), Ordering::Relaxed); }
                 st.disk = None;
             }
             c.sources.poke("storage");
@@ -401,7 +406,8 @@ impl Storage {
             let items = me.list(c, &t, at).await;
             let mut st = me.st.lock().unwrap();
             if st.running || st.at != 0 { return; } // a scan of your own got there first
-            (st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t), items, at, took, snaps as usize);
+            (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snaps as usize);
+            me.used.store(now_ms(), Ordering::Relaxed);
             drop(st);
             c.sources.poke("storage");
         });
@@ -451,7 +457,33 @@ impl Storage {
         }
     }
 
+    /// The map, read back from disk if it was let go; marks it used
+    async fn tree(&self, c: &Ctx) -> Option<Arc<Tree>> {
+        self.used.store(now_ms(), Ordering::Relaxed);
+        if let Some(t) = self.st.lock().unwrap().tree.clone() { return Some(t); }
+        if c.demo || self.st.lock().unwrap().at == 0 { return None; }
+        static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one = LOADING.lock().await;
+        if let Some(t) = self.st.lock().unwrap().tree.clone() { return Some(t); } // another ask loaded it
+        let f = c.data.join(MAP);
+        let (t, [at, ..]) = tokio::task::spawn_blocking(move || Tree::load(&f)).await.ok().flatten()?;
+        let t = Arc::new(t);
+        let mut st = self.st.lock().unwrap();
+        // a scan that ended meanwhile is newer than the file
+        if st.tree.is_none() && st.at == at { st.tree = Some(t.clone()); }
+        st.tree.clone()
+    }
+
+    /// Let the map go when nothing has looked at it for a while: saved first if a clean changed it
+    fn let_go(&self) {
+        if now_ms() - self.used.load(Ordering::Relaxed) < 5 * 60_000 || self.dirty.load(Ordering::Relaxed) { return; }
+        let mut st = self.st.lock().unwrap();
+        if st.running { return; }
+        if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
+    }
+
     async fn run(&self, c: &Ctx, id: &str) -> ApiResult<Value> {
+        self.tree(c).await; // a clean takes its folder off the map, which must be here to save it
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
@@ -493,6 +525,7 @@ impl Storage {
     }
 
     async fn auto_inner(&self, c: &Ctx, notify: fn(&str, &str)) {
+        self.let_go();
         let s = c.settings.get();
         // `serve` shows no banners: the log says what ran
         let notify = |t: &str, b: &str| { eprintln!("{t}: {b}"); notify(t, b) };

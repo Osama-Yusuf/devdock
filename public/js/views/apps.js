@@ -62,7 +62,6 @@
       btn('quit', a.pid, ICON.quit, 'Quit', 'danger'),
       btn('forceQuit', a.pid, ICON.force, 'Force quit', 'danger'),
     ].filter(Boolean).join('');
-    const extra = a.processes.length - 1;
     return `<tr data-key="a:${a.pid}" class="${isOpen ? 'is-open' : ''}">
       <td class="col-name"><span class="path-cell">
         <button class="app-twisty" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${isOpen ? 'Hide' : 'Show'} details and processes">${ICON.chev}</button>
@@ -72,13 +71,20 @@
         ${a.electron ? '<span class="chip chip-agent" title="Built on Electron">Electron</span>' : ''}
       </span></td>
       <td class="code col-user">${esc(a.version || '—')}</td>
-      <td><button class="link-btn code" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${a.processes.filter(p => p.own).length} of its own${extra ? `, ${a.processes.filter(p => !p.own).length} it started` : ''}">${a.processes.length}</button></td>
+      <td><button class="link-btn code" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${a.processes.filter(p => p.own).length} of its own${a.processes.some(p => p.service) ? `, ${a.processes.filter(p => p.service).length} macOS services for it` : ''}${a.processes.some(p => !p.own && !p.service) ? `, ${a.processes.filter(p => !p.own && !p.service).length} it started` : ''}">${a.processes.length}</button></td>
       <td>${a.ports.map(p => `<a href="http://localhost:${p}" target="_blank" class="code port-link">${p}</a>`).join(' ') || '<span class="code">—</span>'}</td>
       <td class="code ${a.cpu >= 30 ? 'hot' : ''}">${a.cpu.toFixed(1)}%</td>
-      <td class="code ${a.memMB >= 1024 ? 'hot' : ''}">${formatMem(a.memMB)}</td>
+      <td class="code ${a.memMB >= 1024 ? 'hot' : ''}" title="${esc(memWhy(a))}">${formatMem(a.memMB)}</td>
       <td class="col-user">${a.launchedAt ? `<span title="${new Date(a.launchedAt).toLocaleString()}">${timeAgo(a.launchedAt)}</span>` : '<span class="code">—</span>'}</td>
       <td class="actions-cell" style="text-align:right;"><button class="actions-trigger" onclick="event.stopPropagation();toggleActionsMenu('app-${a.pid}',this)">⋯</button><div class="actions-menu" id="menu-app-${a.pid}">${menu}</div></td>
     </tr>${isOpen ? detailHTML(a) : ''}`;
+  }
+
+  // what the memory column adds up, and what it leaves out
+  function memWhy(a) {
+    const mb = f => a.processes.filter(f).reduce((n, p) => n + p.memMB, 0);
+    const own = mb(p => p.own), svc = mb(p => p.service), started = mb(p => !p.own && !p.service);
+    return `${formatMem(own)} its own processes` + (svc ? ` + ${formatMem(svc)} macOS services for it` : '') + (started ? `. Not counted: ${formatMem(started)} in what it started` : '');
   }
 
   function detailHTML(a) {
@@ -90,9 +96,9 @@
     return `<tr class="app-detail group-row"><td colspan="8">
       <div class="app-facts">${facts.map(([k, v]) => `<div><span>${k}</span><code title="Click to copy" onclick="copyText(this.textContent, '${k}')">${esc(v)}</code></div>`).join('')}</div>
       <table class="app-procs"><thead><tr><th>PID</th><th>Process</th><th>CPU</th><th>Memory</th><th>Started</th><th></th></tr></thead><tbody>
-      ${a.processes.map(p => `<tr class="${p.own ? '' : 'not-own'}">
+      ${a.processes.map(p => `<tr class="${p.own || p.service ? '' : 'not-own'}">
         <td class="code">${p.pid}</td>
-        <td><span class="trunc">${esc(p.name)}</span>${p.pid === a.pid ? '<span class="chip">main</span>' : p.own ? '' : '<span class="chip" title="Not part of the app: something it started, like a terminal\'s shell">started by it</span>'}</td>
+        <td><span class="trunc">${esc(p.name)}</span>${p.pid === a.pid ? '<span class="chip">main</span>' : p.own ? '' : p.service ? '<span class="chip" title="A service macOS runs for this app alone, like WebKit\'s page, GPU and network processes. Counted in its memory">macOS service</span>' : '<span class="chip" title="Not part of the app: something it started, like a terminal\'s shell. Not counted in its memory">started by it</span>'}</td>
         <td class="code">${p.cpu.toFixed(1)}%</td><td class="code">${formatMem(p.memMB)}</td>
         <td>${p.startedAt ? timeAgo(p.startedAt) : '—'}</td>
         <td class="app-proc-acts"><button onclick="DevDockViews.apps.killPid('${p.pid}', false)" title="SIGTERM: ask it to stop">Kill</button><button class="danger" onclick="DevDockViews.apps.killPid('${p.pid}', true)" title="SIGKILL: stop it now">Force</button></td>

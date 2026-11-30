@@ -216,7 +216,7 @@
       return;
     }
     const r = d.reclaimable;
-    stats.innerHTML = `
+    stats.html = `
       <div class="stat"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
       <div class="stat"><span class="stat-value">${bytes(total(['containers', 'images', 'build', 'volumes'], r).size)}</span><span class="stat-label">reclaimable</span></div>`;
     tools.innerHTML = cleanupMenuHTML(r);
@@ -242,7 +242,7 @@
     // Searching: act on the matches you could remove anyway, like Servers' "Kill N matching"
     const matching = q && list ? list.filter(REMOVABLE[tab]) : null;
 
-    view.innerHTML = `
+    view.html = `
       <div class="subbar">
         <div class="subtabs" role="tablist">${Object.entries(TABS).map(([k, t], i) => `
         <button role="tab" aria-selected="${k === tab}" onclick="DevDockViews.containers.setTab('${k}')" aria-label="${t.label}" title="${t.label} \u00B7 ${meta[k]}  \u2325${i + 1}">${svg(t.icon, 16)}<span class="tab-label">${t.label}</span></button>`).join('')}

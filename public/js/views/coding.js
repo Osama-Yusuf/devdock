@@ -187,7 +187,7 @@
     const d = data();
     const q = searchInput.value.trim().toLowerCase();
     const count = k => d.agents.filter(a => a.state?.status === k).length;
-    document.getElementById('viewStats').innerHTML = `
+    document.getElementById('viewStats').html = `
       <div class="stat"><span class="stat-value">${d.agents.length}</span><span class="stat-label">agents</span></div>
       ${count('working') ? `<div class="stat stat-working"><span class="stat-value">${count('working')}</span><span class="stat-label">working</span></div>` : ''}
       ${count('needs-you') ? `<div class="stat stat-needs-you"><span class="stat-value">${count('needs-you')}</span><span class="stat-label">need you</span></div>` : ''}`;
@@ -198,7 +198,7 @@
     const patterns = DevDockPatterns.find('coding', base, a => `g:${a.pid}`, PATTERNS);
     const list = DevDockPatterns.filter('coding', base.filter(a => hit(q, a)), a => `g:${a.pid}`).sort(sorter());
     setViewResult(list.length, base.length);
-    view.innerHTML = `
+    view.html = `
       <div class="subbar">
         <div class="subtabs" role="tablist">${FILTERS.map(([k, label], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label}${k === 'all' ? ` \u00B7 ${d.agents.length}` : k === 'worktrees' ? (wt ? ` \u00B7 ${wt.length}` : '') : ` \u00B7 ${count(k)}`}  \u2325${i + 1}" onclick="DevDockViews.coding.setFilter('${k}')">${k === 'all' ? STATE_ALL : k === 'worktrees' ? WT_ICON : STATE_ICON[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html('coding', patterns)}</div>` : ''}

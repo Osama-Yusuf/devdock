@@ -111,7 +111,7 @@
     const d = data();
     const q = searchInput.value.trim().toLowerCase();
     const mine = d.apps.filter(a => !a.system);
-    document.getElementById('viewStats').innerHTML = `
+    document.getElementById('viewStats').html = `
       <div class="stat"><span class="stat-value">${mine.filter(a => a.kind === 'app').length}</span><span class="stat-label">apps</span></div>
       <div class="stat"><span class="stat-value">${mine.filter(a => a.kind === 'menu').length}</span><span class="stat-label">menu bar</span></div>
       <div class="stat"><span class="stat-value">${formatMem(mine.reduce((n, a) => n + a.memMB, 0))}</span><span class="stat-label">memory</span></div>`;
@@ -122,7 +122,7 @@
     const list = DevDockPatterns.filter('apps', base.filter(a => hit(q, a)), a => `a:${a.pid}`).sort(SORTS[state.sort] || SORTS.mem);
     setViewResult(list.length, base.length);
     const th = (k, label, cls = '') => `<th class="${cls} sortable ${state.sort === k ? 'sorted' : ''}" onclick="DevDockViews.apps.sort('${k}')">${label}</th>`;
-    view.innerHTML = `
+    view.html = `
       <div class="subbar">
         <div class="subtabs" role="tablist">${FILTERS.map(([k, label, tip], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label} \u00B7 ${tip}  \u2325${i + 1}" onclick="DevDockViews.apps.setFilter('${k}')">${KIND_SVG[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html('apps', patterns)}</div>` : ''}

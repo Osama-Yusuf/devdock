@@ -131,13 +131,13 @@
       document.getElementById('viewStats').innerHTML = '';
       document.getElementById('viewTools').innerHTML = '';
       setViewResult(0, 0);
-      view.innerHTML = page(m);
+      view.html = page(m);
       return;
     }
     const q = searchInput.value.trim().toLowerCase();
     const shown = list.filter(m => !q || [m.name, m.host, m.snap?.host?.distro, m.snap?.host?.hostname].join(' ').toLowerCase().includes(q));
     setViewResult(shown.length, list.length);
-    view.innerHTML = !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
+    view.html = !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
       : list.length ? `<div class="mgrid">${shown.map(card).join('')}</div>` : emptyHTML();
   }
 
@@ -779,7 +779,7 @@
       btn.classList.remove('busy');
       if (r) showToast(`Done: ${label}`, 'success');
     },
-    async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) { Object.assign(byId(id), patch); render(); } },
+    async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch); render(); },
     async pic(id, file) {
       const dataUrl = file ? await resize(file).catch(() => null) : null;
       if (file && !dataUrl) return showToast('That picture couldn\'t be read', 'warn');
@@ -787,7 +787,7 @@
     },
     async repair(id) {
       const token = view.querySelector('[name="repair"]')?.value || '';
-      if (await sourceAction('machines', 'repair', { id, token })) showToast('Pairing again: DevDock will check in a few seconds');
+      if (await sourceAction('machines', 'repair', { id, token })) { const f = view.querySelector('[name="repair"]'); if (f) f.value = ''; showToast('Pairing again: DevDock will check in a few seconds'); }
     },
     async remove(id) {
       const m = byId(id);

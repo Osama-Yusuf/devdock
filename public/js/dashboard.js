@@ -1373,13 +1373,11 @@
     // A hidden window doesn't redraw at all (each redraw leaves memory behind); it catches up on show.
     let pressing = false, held = false;
     document.addEventListener('pointerdown', () => { pressing = true; }, true);
-    const release = () => { pressing = false; if (held) { held = false; setTimeout(renderActiveView); } };
+    const catchUp = () => { held = false; renderTable(); renderActiveView(); };
+    const release = () => { pressing = false; if (held) setTimeout(catchUp); };
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden || pressing || !held) return;
-      held = false; renderTable(); renderActiveView();
-    });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !pressing && held) catchUp(); });
     function renderActiveView(fromData) {
       if (fromData && (pressing || document.hidden)) { held = true; return; }
       if (DevDock.tab !== 'servers') DevDockViews[DevDock.tab]?.render();

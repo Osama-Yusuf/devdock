@@ -429,6 +429,7 @@ impl Storage {
 
     /// Take what's gone off the map and the list without a rescan
     fn forget(&self, path: &str, size: u64) {
+        self.used.store(now_ms(), Ordering::Relaxed); // fresh edits stay in memory past the save that writes them
         // saved a moment later, once for a whole run of cleans
         if !self.dirty.swap(true, Ordering::Relaxed) {
             tokio::spawn(async { tokio::time::sleep(Duration::from_secs(3)).await; let c = crate::state::ctx(); c.sources.storage.save(c).await; });

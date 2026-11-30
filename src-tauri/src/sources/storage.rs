@@ -46,6 +46,8 @@ pub struct Storage {
     /// when the map was last needed: it's let go after a while (it's most of DevDock's memory)
     /// and read back from disk on the next look
     used: std::sync::atomic::AtomicI64,
+    /// trashes and cleans under way: the map stays while they take things off it
+    holds: std::sync::atomic::AtomicUsize,
     /// an automatic check is still running (a clean command can take minutes)
     auto_busy: AtomicBool,
 }
@@ -162,6 +164,7 @@ impl Storage {
                     return Ok(json!({}));
                 }
                 if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+                let _map = self.hold(c).await;
                 let p = safe(&path, &c.data).map_err(ApiErr::bad)?;
                 let size = self.size_of(&path);
                 let to = trash(&p).map_err(|e| ApiErr::new(500, e))?;
@@ -351,6 +354,7 @@ impl Storage {
     /// one going still hold the bytes the search found (a file edited since isn't a duplicate)
     async fn trash_dupes(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        let _map = self.hold(c).await;
         let picks: Vec<String> = p["paths"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let groups = self.dupes.lock().unwrap().2.clone();
         let out = tokio::task::spawn_blocking(move || {
@@ -419,7 +423,8 @@ impl Storage {
         let (Some(t), f) = (t, c.data.join(MAP)) else { return };
         // one writer at a time: a scan ending and a clean's delayed save share the temp file
         static SAVING: Mutex<()> = Mutex::new(());
-        let _ = tokio::task::spawn_blocking(move || { let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner()); t.save(&f, meta) }).await;
+        let ok = tokio::task::spawn_blocking(move || { let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner()); t.save(&f, meta) }).await.is_ok_and(|r| r.is_ok());
+        if !ok { self.dirty.store(true, Ordering::SeqCst); } // a full disk: the map stays in memory, the only copy
     }
 
     /// Take what's gone off the map and the list without a rescan
@@ -474,16 +479,25 @@ impl Storage {
         st.tree.clone()
     }
 
-    /// Let the map go when nothing has looked at it for a while: saved first if a clean changed it
+    /// The map, kept until the returned guard drops: for anything that takes things off it
+    async fn hold(&self, c: &Ctx) -> Hold<'_> {
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        let h = Hold(&self.holds);
+        self.tree(c).await;
+        h
+    }
+
+    /// Let the map go when nothing has looked at it for a while, never with a change to it unsaved
+    /// (a failed save leaves it dirty) or a trash or clean under way
     fn let_go(&self) {
-        if now_ms() - self.used.load(Ordering::Relaxed) < 5 * 60_000 || self.dirty.load(Ordering::Relaxed) { return; }
+        if now_ms() - self.used.load(Ordering::Relaxed) < 5 * 60_000 { return; }
         let mut st = self.st.lock().unwrap();
-        if st.running { return; }
+        if st.running || self.dirty.load(Ordering::SeqCst) || self.holds.load(Ordering::SeqCst) > 0 { return; }
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
     async fn run(&self, c: &Ctx, id: &str) -> ApiResult<Value> {
-        self.tree(c).await; // a clean takes its folder off the map, which must be here to save it
+        let _map = self.hold(c).await; // a clean takes its folder off the map, which must be here to save it
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
@@ -728,6 +742,9 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
     }
     out
 }
+
+struct Hold<'a>(&'a std::sync::atomic::AtomicUsize);
+impl Drop for Hold<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
 
 /// What the weekly clean takes: the package managers' download caches the Clean list picks by
 /// default, nothing an app is using; not JetBrains (every IDE re-indexing each week), not Homebrew

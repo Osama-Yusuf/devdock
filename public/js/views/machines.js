@@ -787,7 +787,7 @@
     },
     async repair(id) {
       const token = view.querySelector('[name="repair"]')?.value || '';
-      if (await sourceAction('machines', 'repair', { id, token })) { view.querySelector('[name="repair"]').value = ''; showToast('Pairing again: DevDock will check in a few seconds'); }
+      if (await sourceAction('machines', 'repair', { id, token })) { const f = view.querySelector('[name="repair"]'); if (f) f.value = ''; showToast('Pairing again: DevDock will check in a few seconds'); }
     },
     async remove(id) {
       const m = byId(id);

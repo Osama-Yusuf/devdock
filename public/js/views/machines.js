@@ -779,7 +779,7 @@
       btn.classList.remove('busy');
       if (r) showToast(`Done: ${label}`, 'success');
     },
-    async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) { Object.assign(byId(id), patch); render(); } },
+    async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch); render(); },
     async pic(id, file) {
       const dataUrl = file ? await resize(file).catch(() => null) : null;
       if (file && !dataUrl) return showToast('That picture couldn\'t be read', 'warn');
@@ -787,7 +787,7 @@
     },
     async repair(id) {
       const token = view.querySelector('[name="repair"]')?.value || '';
-      if (await sourceAction('machines', 'repair', { id, token })) showToast('Pairing again: DevDock will check in a few seconds');
+      if (await sourceAction('machines', 'repair', { id, token })) { view.querySelector('[name="repair"]').value = ''; showToast('Pairing again: DevDock will check in a few seconds'); }
     },
     async remove(id) {
       const m = byId(id);

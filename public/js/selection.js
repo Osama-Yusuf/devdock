@@ -35,9 +35,9 @@
     paintRows();
     renderBar();
   }
-  // Views re-render whole tables on every update; put the selection back each time
+  // Views redraw on every update, rows and their classes both; put the selection back each time
   const mo = new MutationObserver(() => { if (sel.size) paint(); });
-  Object.values(ROWS).forEach(q => { const el = document.querySelector(q); if (el) mo.observe(el, { childList: true, subtree: true }); });
+  Object.values(ROWS).forEach(q => { const el = document.querySelector(q); if (el) mo.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); });
   new MutationObserver(() => clear()).observe(document.body, { attributes: true, attributeFilter: ['data-tab'] });
   document.addEventListener('devdock:source', () => { if (sel.size) paint(); else renderBar(); });
 

@@ -1320,10 +1320,17 @@
         if (!o) return live.appendChild(n);
         if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return live.replaceChild(n, o);
         if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
-        for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
-        for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
-        // what the markup says once the user has clicked: the attribute alone no longer moves it
+        // tooltip.js moved this one's title to data-tip while it was hovered: keep it there
+        if (o.hasAttribute('data-tip') && n.hasAttribute('title')) { n.dataset.tip = n.title; n.removeAttribute('title'); }
+        let changed = false;
+        for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) { o.removeAttribute(name); changed = true; }
+        for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) { o.setAttribute(name, value); changed = true; }
+        // focus stays with the item, not the spot: a re-sort put another row's button here
+        if (changed && o === document.activeElement) o.blur();
+        // what the markup says once the user has clicked or typed: the attribute alone no longer
+        // moves it. A field keeps what's being typed into it until focus leaves
         if (o.nodeName === 'INPUT' && (o.type === 'checkbox' || o.type === 'radio')) o.checked = n.hasAttribute('checked');
+        else if (o.nodeName === 'INPUT' && o.type !== 'file' && o !== document.activeElement && o.value !== n.value) o.value = n.value;
         if (o.nodeName === 'OPTION') o.selected = n.hasAttribute('selected');
         morph(o, n);
       });

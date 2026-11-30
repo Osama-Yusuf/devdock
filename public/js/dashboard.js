@@ -1304,6 +1304,31 @@
         ${act ? `<button class="btn-primary ehero-act" onclick="${esc(act[1])}">${esc(act[0])}</button>` : ''}
       </section>`;
     };
+    // Redraw a view by changing only what changed. Views refresh every few seconds; rebuilding a
+    // whole table made WebKit repaint the window and decode every icon again, about 100 MB of
+    // graphics memory churned each time. Matched by position, which is all a re-render needs.
+    // el.html = `...`: innerHTML, but only what changed
+    Object.defineProperty(Element.prototype, 'html', { configurable: true, set(html) {
+      const t = document.createElement('template');
+      t.innerHTML = html;
+      morph(this, t.content);
+    } });
+    function morph(live, next) {
+      const now = live.childNodes, want = [...next.childNodes];
+      want.forEach((n, i) => {
+        const o = now[i];
+        if (!o) return live.appendChild(n);
+        if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return live.replaceChild(n, o);
+        if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+        for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
+        for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+        // what the markup says once the user has clicked: the attribute alone no longer moves it
+        if (o.nodeName === 'INPUT' && (o.type === 'checkbox' || o.type === 'radio')) o.checked = n.hasAttribute('checked');
+        if (o.nodeName === 'OPTION') o.selected = n.hasAttribute('selected');
+        morph(o, n);
+      });
+      while (now.length > want.length) live.lastChild.remove();
+    }
     // a search or filter hides everything: say so, and offer the way back
     window.emptyMatch = (what, label = 'Clear search', clear = "document.getElementById('clearBtn')?.click()") =>
       `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="${esc(clear)}">${esc(label)}</button></div>`;

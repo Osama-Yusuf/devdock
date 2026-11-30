@@ -131,13 +131,13 @@
       document.getElementById('viewStats').innerHTML = '';
       document.getElementById('viewTools').innerHTML = '';
       setViewResult(0, 0);
-      view.innerHTML = page(m);
+      view.html = page(m);
       return;
     }
     const q = searchInput.value.trim().toLowerCase();
     const shown = list.filter(m => !q || [m.name, m.host, m.snap?.host?.distro, m.snap?.host?.hostname].join(' ').toLowerCase().includes(q));
     setViewResult(shown.length, list.length);
-    view.innerHTML = !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
+    view.html = !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
       : list.length ? `<div class="mgrid">${shown.map(card).join('')}</div>` : emptyHTML();
   }
 

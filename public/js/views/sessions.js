@@ -82,7 +82,7 @@
     const list = DevDockPatterns.filter('sessions', base.filter(s => matches(s, q)), s => s.key).sort(order);
     const idle = d.sessions.filter(s => s.idle && s.canKill);
 
-    document.getElementById('viewStats').innerHTML = `
+    document.getElementById('viewStats').html = `
       <div class="stat"><span class="stat-value">${d.sessions.length}</span><span class="stat-label">sessions</span></div>
       <div class="stat"><span class="stat-value">${d.sessions.filter(s => s.attached).length}</span><span class="stat-label">attached</span></div>
       <div class="stat"><span class="stat-value">${idle.length}</span><span class="stat-label">idle</span></div>
@@ -98,7 +98,7 @@
     const errors = d.muxes.filter(m => m.error).map(m => `${m.label}: ${m.error}`);
     const seg = kinds.length > 1 ? `<div class="subtabs" role="tablist"><button role="tab" class="txt" aria-selected="${mux === 'all'}" title="All sessions  \u23251" onclick="DevDockViews.sessions.setMux('all')">All</button>${kinds.map((k, i) => `<button role="tab" class="txt" aria-selected="${mux === k}" title="${esc(label(k))} sessions  \u2325${i + 2}" onclick="DevDockViews.sessions.setMux('${esc(k)}')">${esc(label(k))}<span class="seg-n">${d.sessions.filter(s => s.mux === k).length}</span></button>`).join('')}</div>` : '';
     const chips = seg || patterns.length ? `<div class="subbar">${seg}${patterns.length ? `<div class="patterns">${DevDockPatterns.html('sessions', patterns)}</div>` : ''}</div>` : '';
-    view.innerHTML = chips + (list.length ? `
+    view.html = chips + (list.length ? `
       <div class="scroll"><table class="sessions-table">
         <thead><tr><th>Kind</th><th>Session</th><th>Folder</th><th>Ports</th><th class="col-user">Windows</th><th class="col-user">Active</th><th class="col-user">Created</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>

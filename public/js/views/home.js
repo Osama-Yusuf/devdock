@@ -236,7 +236,7 @@
     const items = q ? all.filter(it => q.split(/\s+/).every(w => JSON.stringify([it.type, it.subject, it.subjects, it.name]).toLowerCase().includes(w))) : all;
     setViewResult(items.length, all.length);
     const snoozedCount = (d.items || []).length - all.length;
-    view.innerHTML = `<div class="home">
+    view.html = `<div class="home">
       ${hero(all)}
       <div id="hpanelSlot"></div>
       ${SECTIONS.map(([sev, title, hint]) => {

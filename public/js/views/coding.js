@@ -13,7 +13,8 @@
     force: svg('<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>'),
   };
   const STATE_ALL = svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>', 16);
-  const FILTERS = [['all', 'All'], ['working', 'Working'], ['needs-you', 'Needs you'], ['idle', 'Idle']];
+  const FILTERS = [['all', 'All'], ['working', 'Working'], ['needs-you', 'Needs you'], ['idle', 'Idle'], ['worktrees', 'Worktrees']];
+  const WT_ICON = svg('<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 9.2c0 5-6 3.8-11 7.6"/>', 13);
   let filter = 'all';
   try { filter = localStorage.getItem('devdock:coding-filter') || 'all'; } catch {}
 
@@ -100,6 +101,88 @@
     }).join('')}</div>`;
   }
 
+  // ── Worktrees: what agents (and you) left in git worktrees, and what removing each would lose ──
+  let wt = null, wtAt = 0, wtBusy = false;
+  async function loadWt(fresh) {
+    if (wtBusy) return;
+    wtBusy = true;
+    const r = await sourceAction('coding', 'worktrees', { fresh: !!fresh });
+    wtBusy = false;
+    if (r) { wt = r.worktrees; wtAt = Date.now(); }
+    if (filter === 'worktrees') render();
+  }
+  const wtName = w => w.path.slice(w.path.lastIndexOf('/') + 1);
+  const canRemove = w => !['running', 'changes'].includes(w.state) && !w.loose && !w.locked;
+  const plural = (n, s) => `${n} ${s}${n === 1 ? '' : 's'}`;
+  const WT_STATE = { running: 'Agent in it', changes: 'Changes', merged: 'In main', stale: 'Stale', active: 'Active' };
+  function wtWhat(w) {
+    if (w.state === 'running') return 'Something is working in it';
+    if (w.state === 'changes') return w.keep?.length ? `Ignored files git would delete: ${w.keep.slice(0, 3).join(', ')}${w.keep.length > 3 ? '…' : ''}` : `${plural(w.changes, 'uncommitted change')}`;
+    if (w.pr) return `PR merged into ${w.base.replace(/^origin\//, '')}`;
+    if (w.ahead == null) return `Can't compare it with ${w.base}`;
+    if (!w.ahead) return `Everything in it is in ${w.base}`;
+    return `${plural(w.ahead, 'commit')} not in ${w.base}${w.loose ? ', on no branch' : w.branch ? `, kept on ${w.branch}` : ''}`;
+  }
+  function wtWhy(w) {
+    return w.state === 'running' ? 'Something is working in it' : w.state === 'changes' ? (w.keep?.length ? `Move these out first, git would delete them: ${w.keep.join(', ')}` : 'Commit or discard its changes first') : w.locked ? "It's locked"
+      : w.loose ? "Its commits aren't on any branch: make one in it first, or they'd be lost" : '';
+  }
+  function worktreesHTML(q) {
+    if (!wt) return '<div class="empty-view">Looking for worktrees…</div>';
+    const list = wt.filter(w => !q || `${w.path} ${w.branch || ''}`.toLowerCase().includes(q));
+    if (!wt.length) return emptyHero({ title: 'No worktrees', text: 'When an agent works in a git worktree, it shows up here with what removing it would lose.', hints: [['Claude Code', 'claude --worktree'], ['git', 'git worktree add']] });
+    if (!list.length) return emptyMatch('worktrees');
+    const done = list.filter(w => w.state === 'merged' && canRemove(w));
+    const repos = [...new Set(list.map(w => w.repo))];
+    return `<div class="wt-bar"><span>${plural(list.length, 'worktree')} in ${plural(repos.length, 'repo')}</span>
+        <button class="hbtn" onclick="DevDockViews.coding.wtRefresh()">Refresh</button>
+        ${done.length ? `<button class="hbtn wt-all" onclick="DevDockViews.coding.wtRemoveMerged()">Remove ${done.length} already in main</button>` : ''}</div>
+      <div class="scroll"><table class="coding-table wt-table"><tbody>${repos.map(r => `
+        <tr class="wt-repo"><td colspan="4">${esc(tildify(r))}</td></tr>
+        ${list.filter(w => w.repo === r).map(w => `<tr>
+          <td class="wt-name"><b title="${esc(w.path)}">${esc(wtName(w))}</b><span>${esc(w.branch || `detached at ${w.head}`)}</span></td>
+          <td><span class="wt-st wt-${w.state}">${WT_STATE[w.state]}</span></td>
+          <td class="wt-what">${esc(wtWhat(w))}<span>${w.last ? esc(timeAgo(w.last)) : ''}</span></td>
+          <td class="wt-acts">${canRemove(w) ? `<button class="hbtn" data-path="${esc(w.path)}" onclick="DevDockViews.coding.wtRemove(this.dataset.path)">Remove</button>` : `<button class="hbtn" disabled title="${esc(wtWhy(w))}">Remove</button>`}</td>
+        </tr>`).join('')}`).join('')}</tbody></table></div>`;
+  }
+  // every removal reviewed first, as in Storage: what goes, what stays, the command
+  function reviewWt(plan) {
+    if (!plan.length || document.querySelector('.st-review-ov')) return;
+    const ov = document.createElement('div');
+    ov.className = 'st-review-ov';
+    ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Remove worktrees">
+      <div class="un-rv-head"><span class="un-ico un-ico-none">${WT_ICON}</span><div><h3>Remove ${plan.length === 1 ? 'this worktree' : plural(plan.length, 'worktree')}</h3><span>The folders go. Branches and commits stay in the repo</span></div><b class="un-rv-total"></b></div>
+      <div class="st-plan bin-plan wt-plan"><ul>${plan.map(w => `<li data-path="${esc(w.path)}"><i class="bin-sw wt-sw-${w.state}"></i>
+        <span class="bin-rv"><b>${esc(wtName(w))} <em>${esc(w.branch || 'detached')}</em></b><span title="${esc(w.path)}">${esc(tildify(w.path))}</span><span>${esc(wtWhat(w))}</span></span><span></span><span></span></li>`).join('')}</ul></div>
+      <p class="st-fine">Runs <code>git worktree remove &lt;folder&gt;</code> for each, without --force. DevDock checked each has no changes and no ignored files that a build doesn't make again; node_modules and build output go with it.</p>
+      <div class="st-review-btns"><button class="hbtn" id="wtCancel">Cancel</button><button class="un-danger" id="wtGo">Remove ${plan.length === 1 ? 'it' : plan.length}</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    requestAnimationFrame(() => ov.classList.add('in'));
+    const $ = s => ov.querySelector(s);
+    const close = () => { if (ov.dataset.running) return; ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const key = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', key);
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    $('#wtCancel').onclick = close;
+    $('#wtGo').onclick = async () => {
+      ov.dataset.running = '1';
+      $('.st-review-btns').innerHTML = '<span class="st-running">Removing…</span>';
+      let failed = 0;
+      for (const w of plan) {
+        const li = ov.querySelector(`li[data-path="${CSS.escape(w.path)}"]`);
+        if (await sourceAction('coding', 'worktreeRemove', { path: w.path })) li?.classList.add('done'); else { li?.classList.add('failed'); failed++; }
+      }
+      delete ov.dataset.running;
+      $('.un-rv-head h3').textContent = failed ? `${plan.length - failed} removed` : 'Removed';
+      $('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} stayed</span>` : ''}<button class="st-go" id="wtDone">Done</button>`;
+      $('#wtDone').onclick = close; $('#wtDone').focus();
+      loadWt(true);
+    };
+    $('#wtGo').focus();
+  }
+
   function render() {
     const d = data();
     const q = searchInput.value.trim().toLowerCase();
@@ -110,17 +193,18 @@
       ${count('needs-you') ? `<div class="stat stat-needs-you"><span class="stat-value">${count('needs-you')}</span><span class="stat-label">need you</span></div>` : ''}`;
     document.getElementById('viewTools').innerHTML = '';
     const f = FILTERS.some(([k]) => k === filter) ? filter : 'all';
+    if (f === 'worktrees' && !wtBusy && (!wt || Date.now() - wtAt > 30_000)) loadWt();
     const base = d.agents.filter(a => f === 'all' || a.state?.status === f);
     const patterns = DevDockPatterns.find('coding', base, a => `g:${a.pid}`, PATTERNS);
     const list = DevDockPatterns.filter('coding', base.filter(a => hit(q, a)), a => `g:${a.pid}`).sort(sorter());
     setViewResult(list.length, base.length);
     view.innerHTML = `
       <div class="subbar">
-        <div class="subtabs" role="tablist">${FILTERS.map(([k, label], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label}${k === 'all' ? ` \u00B7 ${d.agents.length}` : ` \u00B7 ${count(k)}`}  \u2325${i + 1}" onclick="DevDockViews.coding.setFilter('${k}')">${k === 'all' ? STATE_ALL : STATE_ICON[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
+        <div class="subtabs" role="tablist">${FILTERS.map(([k, label], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label}${k === 'all' ? ` \u00B7 ${d.agents.length}` : k === 'worktrees' ? (wt ? ` \u00B7 ${wt.length}` : '') : ` \u00B7 ${count(k)}`}  \u2325${i + 1}" onclick="DevDockViews.coding.setFilter('${k}')">${k === 'all' ? STATE_ALL : k === 'worktrees' ? WT_ICON : STATE_ICON[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html('coding', patterns)}</div>` : ''}
         ${limitsHTML()}
       </div>
-      ${list.length ? `<div class="scroll"><table class="coding-table">
+      ${f === 'worktrees' ? worktreesHTML(q) : list.length ? `<div class="scroll"><table class="coding-table">
         <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q ? emptyMatch('agents') : f !== 'all' ? emptyMatch('agents', 'Show all', "DevDockViews.coding.setFilter('all')")
@@ -162,6 +246,9 @@
       render();
     },
     setFilter(k) { filter = k; try { localStorage.setItem('devdock:coding-filter', k); } catch {} render(); },
+    wtRefresh: () => loadWt(true),
+    wtRemove(path) { const w = wt?.find(x => x.path === path); if (w) reviewWt([w]); },
+    wtRemoveMerged() { reviewWt((wt || []).filter(w => w.state === 'merged' && canRemove(w))); },
     stop(pid, force) { closeAllMenus(); const a = byPid(pid); if (a) stopMany([a], force); },
     // selection (js/selection.js)
     pick(key) {

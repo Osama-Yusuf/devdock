@@ -2720,3 +2720,23 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
 .bin-x { width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 1rem; }
 .bin-x:hover { background: rgba(239,68,68,.12); color: #fca5a5; }
 @media (prefers-reduced-motion: reduce) { .bin, .bin *, .bin-ghost { animation: none !important; transition: none !important; } }
+
+/* Agents → Worktrees */
+.wt-bar { display: flex; align-items: center; gap: 8px; padding: 10px 2px; font-size: .78rem; color: var(--text-dim); }
+.wt-bar span { margin-right: auto; }
+.wt-table td { vertical-align: middle; }
+.wt-repo td { padding-top: 16px; font: 600 .72rem var(--mono, ui-monospace, monospace); color: var(--text-muted); border-bottom: 1px solid var(--border); }
+.wt-name, .wt-what { min-width: 0; }
+.wt-name b { display: block; font-size: .84rem; font-weight: 600; color: var(--text); }
+.wt-name span, .wt-what span { display: block; font: .7rem var(--mono, ui-monospace, monospace); color: var(--text-dim); }
+.wt-what { font-size: .8rem; color: var(--text-muted); }
+.wt-acts { text-align: right; white-space: nowrap; }
+.wt-acts button[disabled] { opacity: .4; cursor: not-allowed; }
+.wt-st { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .7rem; font-weight: 600; border: 1px solid var(--border); color: var(--text-muted); }
+.wt-st.wt-running { color: #4ade80; border-color: rgba(74,222,128,.4); background: rgba(74,222,128,.08); }
+.wt-st.wt-changes { color: #fbbf24; border-color: rgba(251,191,36,.4); background: rgba(251,191,36,.08); }
+.wt-st.wt-merged { color: #93c5fd; border-color: rgba(96,165,250,.4); background: rgba(96,165,250,.08); }
+.wt-st.wt-stale { color: var(--text-dim); }
+.wt-sw-merged { background: #60a5fa; } .wt-sw-stale { background: #6b7280; } .wt-sw-active { background: #a78bfa; }
+.un-review .wt-plan b em { font: .72rem var(--mono, ui-monospace, monospace); color: var(--text-dim); font-style: normal; margin-left: 6px; }
+.un-review .st-fine code { font: .7rem var(--mono, ui-monospace, monospace); }

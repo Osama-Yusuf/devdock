@@ -267,7 +267,7 @@ async fn app_icon(Path(pid): Path<String>) -> Response {
     }
 }
 
-/// an installed app's icon, by its id in the Storage → Apps listing
+/// a Ports row on your phone: its LAN URL and QR, or why it can't be reached
 async fn phone(Path((pid, port)): Path<(String, u16)>) -> Response {
     // one process on 127.0.0.1:3000 and another on *:3000 can both be listed: the row's own
     match ctx().ports().into_iter().find(|p| p["port"] == port && p["pid"] == pid.as_str()) {
@@ -276,6 +276,7 @@ async fn phone(Path((pid, port)): Path<(String, u16)>) -> Response {
     }
 }
 
+/// an installed app's icon, by its id in the Storage → Apps listing
 async fn bundle_icon(Path(id): Path<String>) -> Response {
     let src = ctx().sources.storage.app_icon(&id);
     match match src { Some(s) => crate::sources::apps::png_icon(&s).await, None => None } {

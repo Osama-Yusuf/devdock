@@ -52,7 +52,7 @@ pub fn info(port: &Value) -> Value {
     // bound to one address: that's the only one that answers
     let only = port["boundIp"].as_str().map(String::from);
     let ip = only.clone().or_else(lan_ip);
-    let url = ip.as_ref().map(|ip| format!("http://{ip}:{n}"));
+    let url = ip.as_ref().map(|ip| if ip.contains(':') { format!("http://[{ip}]:{n}") } else { format!("http://{ip}:{n}") });
     let local = port["localOnly"] == true;
     let fix = local.then(|| {
         let argv = port["pid"].as_str().and_then(|p| p.parse().ok()).and_then(crate::procs::argv).unwrap_or_default();

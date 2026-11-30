@@ -124,7 +124,7 @@ impl Scanner {
     /// Every listener with everything the page shows about it
     async fn listeners(&self, t: &Table, settings: &Settings) -> Vec<Value> {
         let me = unsafe { libc::getuid() };
-        let mut found: Vec<(i32, u16, bool, Option<std::net::Ipv4Addr>)> = t.values()
+        let mut found: Vec<(i32, u16, bool, Option<std::net::IpAddr>)> = t.values()
             .filter(|p| p.uid == me && p.nfiles > 0)
             .flat_map(|p| crate::fds::listening(p.pid, p.nfiles as usize).into_iter().map(move |l| (p.pid, l.port, l.local, l.only)))
             .collect();

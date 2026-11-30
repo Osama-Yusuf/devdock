@@ -11,8 +11,8 @@ pub struct Listener {
     pub port: u16,
     /// only on loopback (127.x, ::1): nothing else on the network can reach it
     pub local: bool,
-    /// bound to one IPv4 address, not all of them (a VM bridge, one interface): reachable there only
-    pub only: Option<std::net::Ipv4Addr>,
+    /// bound to one address, not all of them (a VM bridge, one interface): reachable there only
+    pub only: Option<std::net::IpAddr>,
 }
 
 fn fds(pid: i32, max: usize) -> Vec<(i32, ProcFDType)> {
@@ -36,7 +36,7 @@ pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
         let port = u16::from_be(ini.insi_lport as u16);
         let b = unsafe { bound(ini.insi_vflag, &ini.insi_laddr) };
         let (local, any) = (b == Bound::Loopback, b == Bound::Any);
-        let only = match b { Bound::V4(ip) => Some(ip), _ => None };
+        let only = match b { Bound::One(ip) => Some(ip), _ => None };
         // IPv4 and IPv6 sockets on one port: reachable if either is, everywhere if either listens on all
         match out.iter_mut().find(|l| l.port == port) {
             Some(l) => { l.local &= local; if any { l.only = None; any_ports.push(port); } else if l.only.is_none() && !any_ports.contains(&port) { l.only = only; } }
@@ -47,22 +47,22 @@ pub fn listening(pid: i32, nfiles: usize) -> Vec<Listener> {
 }
 
 #[derive(PartialEq)]
-enum Bound { Loopback, Any, V4(std::net::Ipv4Addr), Other }
+enum Bound { Loopback, Any, One(std::net::IpAddr) }
 
 /// What address a listening socket is bound to: loopback (127/8, ::1, ::ffff:127.x), all (0.0.0.0, ::), or one
 unsafe fn bound(vflag: u8, a: &libproc::libproc::net_info::InSIAddr) -> Bound {
     const INI_IPV4: u8 = 1;
     if vflag & INI_IPV4 != 0 {
         let ip = std::net::Ipv4Addr::from(u32::from_be(unsafe { a.ina_46.i46a_addr4.s_addr }));
-        return if ip.is_loopback() { Bound::Loopback } else if ip.is_unspecified() { Bound::Any } else { Bound::V4(ip) };
+        return if ip.is_loopback() { Bound::Loopback } else if ip.is_unspecified() { Bound::Any } else { Bound::One(ip.into()) };
     }
     let ip = std::net::Ipv6Addr::from(unsafe { a.ina_6.s6_addr });
     match ip.to_ipv4_mapped() {
         Some(v4) if v4.is_loopback() => Bound::Loopback,
-        Some(v4) => Bound::V4(v4),
+        Some(v4) => Bound::One(v4.into()),
         None if ip.is_loopback() => Bound::Loopback,
         None if ip.is_unspecified() => Bound::Any,
-        None => Bound::Other,
+        None => Bound::One(ip.into()),
     }
 }
 

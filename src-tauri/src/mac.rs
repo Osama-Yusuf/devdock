@@ -57,3 +57,29 @@ pub fn notify(title: &str, body: &str) {
     let req = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSUUID::new().UUIDString(), &content, None);
     center.addNotificationRequest_withCompletionHandler(&req, None);
 }
+
+/// WebKit draws the page on the GPU by default, and then its GPU process holds ~90 MB more each
+/// time the page repaints (Apps does every few seconds), so the total swings by that much. Drawn on
+/// the CPU it looks the same and stays flat, for ~0.2% of a core. Registered, not saved: nothing
+/// lands in your preferences, and if a later WebKit drops the key this does nothing.
+pub fn draw_on_cpu() {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults};
+    let no = NSNumber::new_bool(false);
+    let v: &AnyObject = &no;
+    let d = NSDictionary::from_slices(&[&*NSString::from_str("WebKitDebugAcceleratedDrawingEnabled")], &[v]);
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn webkit_draws_on_the_cpu() {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let key = NSString::from_str("WebKitDebugAcceleratedDrawingEnabled");
+        let d = NSUserDefaults::standardUserDefaults();
+        super::draw_on_cpu();
+        assert!(d.objectForKey(&key).is_some());
+        assert!(!d.boolForKey(&key));
+    }
+}

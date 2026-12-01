@@ -236,6 +236,8 @@ impl ClaudeStates {
     #[cfg(test)]
     pub fn at(root: PathBuf) -> Self { ClaudeStates { cache: Default::default(), root: Some(root), bg: Default::default() } }
 
+    pub fn prune(&self, live: &crate::table::Table) { self.cache.lock().unwrap().retain(|pid, _| live.contains_key(pid)); }
+
     /// { status: working | needs-you | idle, since, bgShell, name } or Null
     pub fn state(&self, pid: i32) -> Value {
         let root = self.root.clone().unwrap_or_else(|| home().join(".claude"));
@@ -404,6 +406,14 @@ mod tests {
         bg_update(&mut bg, &t, parse_ts("2026-01-01T00:00:10.000Z").unwrap()); // resumed later
         assert_eq!(bg.counts(), (0, 0));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn claude_cache_keeps_only_live_pids() {
+        let s = ClaudeStates::default();
+        s.cache.lock().unwrap().extend([(7, Cached::default()), (8, Cached::default())]);
+        s.prune(&crate::table::Table::from([(8, Default::default())]));
+        assert_eq!(s.cache.lock().unwrap().keys().copied().collect::<Vec<_>>(), [8]);
     }
 
     #[test]

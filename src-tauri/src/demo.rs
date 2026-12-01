@@ -25,7 +25,10 @@ fn shift(v: &Value, now: f64, home: &str) -> Value {
         Value::String(s) if s.starts_with("/HOME") => json!(format!("{home}{}", &s[5..])),
         Value::String(s) if s.contains("/HOME/") => json!(s.replace("/HOME/", &format!("{home}/"))),
         Value::Array(a) => Value::Array(a.iter().map(|x| shift(x, now, home)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), shift(x, now, home))).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| {
+            let seconds = x.as_f64().filter(|s| matches!(k.as_str(), "start" | "finishedAt") && (s * 1000.0 - T0).abs() < SPAN);
+            (k.clone(), seconds.map(|s| json!((s + (now - T0) / 1000.0) as i64)).unwrap_or_else(|| shift(x, now, home)))
+        }).collect()),
         _ => v.clone(),
     }
 }
@@ -59,6 +62,7 @@ mod tests {
     fn times_follow_the_clock_and_paths_follow_home() {
         let v = shift(&json!({ "at": T0 - 60_000.0, "size": 2.4e9, "cwd": "/HOME/code/x", "cmd": "cd /HOME/a && ls" }), 1_000_000.0, "/Users/me");
         assert_eq!(v, json!({ "at": 940_000, "size": 2.4e9, "cwd": "/Users/me/code/x", "cmd": "cd /Users/me/a && ls" }));
+        assert_eq!(shift(&json!({"start":3999999990_i64,"finishedAt":3999999999_i64,"mem":4000000000_i64}), 100000.0, ""), json!({"start":90,"finishedAt":99,"mem":4000000000_i64}));
         let (snap, health) = ports();
         assert_eq!(snap.ports.len(), 8);
         assert!(snap.ports.iter().all(|p| p["runtimeName"].is_string() && p.get("_health").is_none()));

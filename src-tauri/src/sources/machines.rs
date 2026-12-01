@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub mod pin;
+mod history;
 
 // call doubles this to 300 s, beyond the agent’s 240 s prune plus 10 s to write the reply.
 const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
@@ -213,6 +214,8 @@ struct AgentSt { first_seen: i64, busy_since: Option<i64>, idle_since: Option<i6
 
 #[derive(Default)]
 struct Live {
+    minute_at: Option<i64>,
+    pruned: (i64, u64),
     snap: Option<Value>,
     at: Option<i64>,
     error: Option<String>,
@@ -223,7 +226,7 @@ struct Live {
 }
 
 #[derive(Default)]
-pub struct Machines { master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
+pub struct Machines { paired: Mutex<Option<Arc<[Value]>>>, master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
 
 struct Paths { dir: PathBuf, key: PathBuf, cert: PathBuf, file: PathBuf, pics: PathBuf, action_key: PathBuf }
 fn paths(data: &Path) -> Paths {
@@ -248,9 +251,12 @@ fn load(data: &Path) -> Vec<Value> {
 fn save(c: &Ctx, list: &[Value]) -> ApiResult<()> {
     if c.demo { return Ok(()); } // the demo never touches your real machines
     let p = paths(&c.data);
+    let mut paired = c.sources.machines.paired.lock().unwrap();
     let tmp = p.file.with_extension("json.tmp");
     mkdir(&p.dir).and_then(|_| write_private(&tmp, serde_json::to_string_pretty(list).unwrap().as_bytes())).and_then(|_| std::fs::rename(&tmp, &p.file))
-        .map_err(|e| ApiErr::new(500, format!("Could not save your machines: {e}")))
+        .map_err(|e| ApiErr::new(500, format!("Could not save your machines: {e}")))?;
+    *paired = Some(history::paired(list));
+    Ok(())
 }
 fn find<'a>(list: &'a mut [Value], id: &str) -> ApiResult<&'a mut Value> {
     list.iter_mut().find(|m| m.str_of("id") == id).ok_or_else(|| ApiErr::gone("That machine is gone"))
@@ -445,20 +451,25 @@ impl Machines {
         Ok(json!({ "masterFp": master.fp, "machines": out }))
     }
 
+    async fn snapshot(client: &reqwest::Client, m: &Value) -> Result<Value, String> {
+        let r = call(client, m, "GET", "/v1/snapshot", None, secs(4)).await?;
+        if r.status != 200 {
+            return Err(r.body.as_ref().and_then(|b| b["error"].as_str()).map(String::from).unwrap_or_else(|| format!("answered {}", r.status)));
+        }
+        r.body.as_ref().and_then(clean).ok_or_else(|| "Invalid snapshot".to_string())
+    }
+
     /// Read the machine's snapshot and keep its history
     async fn poll(&self, master: &Master, m: &Value, now: i64) {
         let id = m.str_of("id").to_string();
         let got = match self.client(master, m) {
-            Ok(cl) => call(&cl, m, "GET", "/v1/snapshot", None, secs(4)).await.and_then(|r| {
-                if r.status == 200 { Ok(r.body.unwrap_or(Value::Null)) } else { Err(r.body.as_ref().and_then(|b| b["error"].as_str()).map(String::from).unwrap_or_else(|| format!("answered {}", r.status))) }
-            }),
+            Ok(cl) => Self::snapshot(&cl, m).await,
             Err(e) => Err(e),
         };
         let mut live = self.live.lock().unwrap();
         let st = live.entry(id).or_default();
         match got {
-            Ok(body) => {
-                let snap = clean(&body).unwrap_or(json!({}));
+            Ok(snap) => {
                 record(st, &snap, now);
                 watch_procs(st, &snap, now);
                 st.snap = Some(snap);
@@ -538,6 +549,7 @@ impl Machines {
                 let m = find(&mut list, p.str_of("id"))?;
                 Ok(json!({ "target": ssh_target(&json!({ "host": m["host"] }), ssh_config) }))
             }
+            "usage" => self.usage(c, p).await,
             "nearby" => self.nearby(c).await,
             "add" => self.add(c, p).await,
             "act" => self.act(c, p).await,
@@ -580,9 +592,10 @@ impl Machines {
     }
 
     fn forget(&self, c: &Ctx, list: Vec<Value>, id: &str) -> ApiResult<Value> {
+        save(c, &list.into_iter().filter(|m| m.str_of("id") != id).collect::<Vec<_>>())?;
         self.live.lock().unwrap().remove(id);
         let _ = std::fs::remove_file(paths(&c.data).pics.join(format!("{id}.png")));
-        save(c, &list.into_iter().filter(|m| m.str_of("id") != id).collect::<Vec<_>>())?;
+        history::remove(&c.data, id).map_err(|e| ApiErr::new(500, e.to_string()))?;
         Ok(json!({}))
     }
 

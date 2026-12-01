@@ -124,7 +124,7 @@
     document.getElementById('viewTools').innerHTML = `<button class="btn-primary madd-icon" title="Add machine" aria-label="Add machine" onclick="DevDockViews.machines.openAdd()">${ICON.plus}</button>`;
     if (adding) renderAdd();
     const m = openId && byId(openId);
-    if (openId && !m) openId = null;
+    if (openId && !m) { DevDockViews.machines.panel?.close(); openId = null; }
     if (m) {
       // typing in a field: don't redraw under the cursor; the next scan catches up
       if (view.contains(document.activeElement) && document.activeElement.matches('input')) return;
@@ -132,6 +132,7 @@
       document.getElementById('viewTools').innerHTML = '';
       setViewResult(0, 0);
       view.html = page(m);
+      DevDockViews.machines.panel?.refresh();
       return;
     }
     const q = searchInput.value.trim().toLowerCase();
@@ -192,6 +193,7 @@
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || DevDock.tab !== 'machines' || document.querySelector('.modal-overlay[style*="flex"]:not(.msheet-overlay)')) return;
     if (adding || look) close();
+    else if (DevDockViews.machines.panel?.isOpen) return;
     else if (openId && !e.target.matches('input')) DevDockViews.machines.back();
   });
 
@@ -441,6 +443,42 @@
     return '';
   }
 
+  function liveMetric(m, by, limit) {
+    const s = m?.snap;
+    if (!s) return null;
+    const total = { cpu: (s.cpu?.usage || 0) * (s.host?.cores || 1), mem: (s.mem?.used || 0) / 1048576,
+      ...netTotal(s), diskR: s.diskIO?.read, diskW: s.diskIO?.write };
+    const groups = [];
+    let count = 0;
+    const value = row => by === 'net' ? row.rx + row.tx : row[by];
+    function rank(row) {
+      const v = value(row);
+      if (!(v > 0)) return;
+      count++;
+      if (groups.length === limit && v <= value(groups[limit - 1])) return;
+      let i = groups.length;
+      while (i && v > value(groups[i - 1])) i--;
+      groups.splice(i, 0, row);
+      if (groups.length > limit) groups.pop();
+    }
+    if (by === 'net') {
+      for (const c of s.containers || []) rank(c);
+      for (let i = 0; i < groups.length; i++) {
+        const c = groups[i];
+        groups[i] = { key: 'c:' + c.id, kind: 'container', name: c.name, rx: c.rx, tx: c.tx };
+      }
+    } else if (by !== 'disk') {
+      const names = new Map();
+      for (const p of s.processes || []) {
+        let g = names.get(p.name);
+        if (!g) { g = { key: 'p:' + p.name, kind: 'process', name: p.name, cpu: 0, mem: 0, count: 0 }; names.set(p.name, g); }
+        g.cpu += p.cpu; g.mem += p.mem / 1048576; g.count++;
+      }
+      for (const g of names.values()) rank(g);
+    }
+    return { by, groups, count, total, diskAvailable: !!s.diskIO, days: currentSettings.usageDays };
+  }
+
   function overview(m, q) {
     const s = m.snap, h = s?.host || {}, all = live(m), items = all.filter(i => i.severity !== 'done');
     const crit = items.filter(i => i.severity === 'critical').length;
@@ -463,31 +501,26 @@
     setViewResult(shown.length, all.length);
     const dockerMount = s?.dockerDisk && (s.disks || []).reduce((best, d) =>
       d.mount.length > best.length && '/var/lib/docker/'.startsWith(d.mount.endsWith('/') ? d.mount : d.mount + '/') ? d.mount : best, '');
-    const tile = metric => m.scope?.processes ? `data-metric="${metric}" role="button" tabindex="0" onclick="DevDockViews.machines.metric('${metric}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"` : '';
+    const tile = metric => `data-metric="${metric}" role="button" tabindex="0" onclick="DevDockViews.machines.metric('${metric}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"`;
     const iface = (s?.net || []).find(i => i.addrs?.length) || s?.net?.[0];
     const networkFoot = [iface?.name, ...(iface?.addrs || []).map(a => a.split('/')[0])].filter(Boolean).join(' · ');
     const working = (m.agents || []).filter(a => a.state?.status === 'working').length;
     const vitals = s ? `<div class="hvitals">
       <div class="hvital" ${tile('cpu')}><label>CPU</label><div class="hv">${Math.round(s.cpu?.usage || 0)}<small>% of ${h.cores || '?'} cores</small></div>${meter(s.cpu?.usage || 0)}${sparkline(m.spark?.cpu, { color: 'var(--accent)', w: 120, h: 26 })}</div>
       <div class="hvital" ${tile('mem')}><label>Memory</label><div class="hv">${bytes(s.mem?.used || 0)}<small> / ${bytes(s.mem?.total || 0)}</small></div>${meter(pct(s.mem?.used, s.mem?.total))}${sparkline(m.spark?.mem, { color: '#a78bfa', w: 120, h: 26 })}</div>
-      <div class="hvital"><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div>${s.diskIO ? `<div class="hvital-foot">Read ${rate(s.diskIO.read)} · Write ${rate(s.diskIO.write)}</div>` : ''}</div>
+      <div class="hvital" ${tile('disk')}><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div>${s.diskIO ? `<div class="hvital-foot">Read ${rate(s.diskIO.read)} · Write ${rate(s.diskIO.write)}</div>` : ''}</div>
       ${m.status === 'online' && m.scope?.processes && m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
-      <div class="hvital hnet"><label title="Total traffic across interfaces">Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div><div class="hnet-foot"><span class="trunc" title="${esc(networkFoot)}">${esc(networkFoot)}</span></div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
+      <div class="hvital hnet" ${tile('net')}><label title="Total traffic across interfaces">Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div><div class="hnet-foot"><span class="trunc" title="${esc(networkFoot)}">${esc(networkFoot)}</span></div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
     </div>` : '';
-    const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));
-    const about = [['System', h.distro], ['Kernel', h.kernel && `${h.kernel} · ${h.arch}`], ['Processor', h.cpuModel && `${h.cpuModel} · ${h.cores} cores`],
-      ['Memory', h.memTotal && bytes(h.memTotal)], ['Runs on', { bare: 'Hardware', vm: 'Virtual machine', container: 'Container' }[h.virt]], ['Model', h.model],
-      ['Up for', s && dur(s.uptime)], ['Agent', s?.version && `v${s.version}`]].filter(([, v]) => v);
     return `<section class="hhero sev-${sev}">
         <div class="horb">${sev === 'clear' ? ICON.check.replace('width="13" height="13"', 'width="30" height="30"') : `<span>${crit || items.length || '!'}</span>`}</div>
-        <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section>
+        <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section><div id="machinePanelSlot"></div>
       ${SECTIONS.map(([sv, title, hint]) => {
         const list = shown.filter(it => SEV[it.severity] === sv);
         return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it, dockerMount)).join('')}</div></section>` : '';
       }).join('')}
       ${(m.items || []).length > all.length ? `<div class="hfoot">${m.items.length - all.length} snoozed · <button class="link-btn" onclick="DevDockViews.machines.snooze()">show them</button></div>` : ''}
       <div class="mcols2">
-        ${about.length ? `<section class="mgroup"><h4>About</h4><dl class="mfacts">${about.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('')}${ips.length ? `<dt>Addresses</dt><dd>${ips.join('<br>')}</dd>` : ''}</dl></section>` : ''}
         ${s?.disks?.length ? `<section class="mgroup"><h4>Storage</h4>${s.disks.map(d => `<div class="mdisk"><span class="trunc">${esc(d.mount)}</span><span class="hbar"><i style="width:${pct(d.used, d.total).toFixed(1)}%;background:${pct(d.used, d.total) > 90 ? 'var(--red)' : '#34d399'}"></i></span><em>${bytes(d.total - d.used)} free</em></div>`).join('')}</section>` : ''}
       </div>
       ${s?.errors?.length ? `<p class="hcap">Couldn't read: ${esc(s.errors.join('; '))}</p>` : ''}`;
@@ -731,7 +764,13 @@
   }
 
   function settingsHTML(m) {
-    return `<div class="mcols2"><div>
+    const s = m.snap, h = s?.host || {};
+    const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));
+    const about = [['System', h.distro], ['Kernel', h.kernel && `${h.kernel} · ${h.arch}`], ['Processor', h.cpuModel && `${h.cpuModel} · ${h.cores} cores`],
+      ['Memory', h.memTotal && bytes(h.memTotal)], ['Runs on', { bare: 'Hardware', vm: 'Virtual machine', container: 'Container' }[h.virt]], ['Model', h.model],
+      ['Up for', s && dur(s.uptime)], ['Agent', s?.version && `v${s.version}`]].filter(([, v]) => v);
+    return `${about.length ? `<section class="mgroup"><h4>About</h4><dl class="mfacts">${about.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('')}${ips.length ? `<dt>Addresses</dt><dd>${ips.join('<br>')}</dd>` : ''}</dl></section>` : ''}
+      <div class="mcols2"><div>
       <section class="mgroup"><h4>Appearance</h4><div class="mlist">
         <div class="mlistrow mlook"><button class="mdpic" title="Change icon" onclick="DevDockViews.machines.lookOpen('${m.id}')">${avatar(m, 56)}<i>${ICON.edit}</i></button>
           <div><input name="mname" class="minline big" value="${esc(m.name)}" maxlength="40" onchange="DevDockViews.machines.customize('${m.id}', {name: this.value})">
@@ -796,7 +835,18 @@
       try { localStorage.setItem('devdock:machine-snooze', JSON.stringify(snoozed)); } catch {}
       badge(); render();
     },
-    metric(k) { msort.processes = { k, dir: -1 }; searchInput.value = ''; this.tab('processes'); },
+    metric(k) {
+      if (!this.panel) this.panel = vitalsPanel({
+        visible: () => DevDock.tab === 'machines' && mtab === 'overview' && !!openId,
+        stamp: () => { const m = byId(openId); return m && `${m.lastSeen}/${m.status}/${canAct(m)}/${currentSettings.usageDays}`; },
+        procs: g => (byId(openId)?.snap?.processes || []).filter(p => p.name === g.name).map(p => ({ ...p, mem: p.mem / 1048576 })),
+        cores: () => byId(openId)?.snap?.host?.cores || 1,
+        mount: el => document.getElementById('machinePanelSlot')?.replaceChildren(el),
+        read: (by, mins, limit) => mins === 'live' ? liveMetric(byId(openId), by, limit) : sourceAction('machines', 'usage', { id: openId, by, mins }),
+        stop: p => signed(byId(openId), 'process-stop', p.pid, p.name, ICON.stop, 'Stop'),
+      });
+      this.panel.tile(k);
+    },
     toggleProcess(pid) { if (!expanded.delete(pid)) expanded.add(pid); render(); },
     filterAgents(k) { agentFilter = k; render(); },
     showIssue(tab, key) {
@@ -816,10 +866,10 @@
     },
     showAgent(pid) { agentFilter = 'all'; searchInput.value = ''; revealRow('machines', `g:${pid}`, '', () => this.tab('agents')); },
     sort(k, num) { const st = msort[mtab]; msort[mtab] = { k, dir: st?.k === k ? -st.dir : num ? -1 : 1 }; render(); },
-    open(id) { expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); if (mtab === 'sessions') this.sessions(id); },
-    back() { openId = null; searchInput.value = ''; render(); },
+    open(id) { this.panel?.close(); expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); if (mtab === 'sessions') this.sessions(id); },
+    back() { this.panel?.close(); openId = null; searchInput.value = ''; render(); },
     tab(k) {
-      mtab = k;
+      this.panel?.close(); mtab = k;
       try { localStorage.setItem('devdock:machine-tab', k); } catch {}
       render();
       if (k === 'sessions' && !muxes[openId]) this.sessions(openId);

@@ -2,11 +2,13 @@
 // agent or app (home source action "top"), refreshed every 2 s while open and Home is in view. Rows
 // slide to their new rank instead of jumping, and hold still while the pointer is over the list.
 // A period other than Live ranks by the average over it, from the usage history (action "usage").
-(function () {
+function vitalsPanel(source) {
   const EVERY = 2000, EVERY_PAST = 30000, SHOWN = 10;
   const PERIODS = [['live', 'Live'], [5, '5 min'], [60, '1 hour'], [1440, '24 hours'], [10080, '7 days']];
+  const periodKey = source ? 'devdock:machine-vitals-period' : 'devdock:vitals-period';
+  const V = source ? 'DevDockViews.machines.panel' : 'DevDockViews.vitals';
   let period = 'live';
-  try { period = JSON.parse(localStorage.getItem('devdock:vitals-period')) ?? 'live'; } catch {}
+  try { period = JSON.parse(localStorage.getItem(periodKey)) ?? 'live'; } catch {}
   if (!PERIODS.some(p => p[0] === period)) period = 'live';
   const live = () => period === 'live';
   const rate = n => { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++; } return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${u[i]}/s`; };
@@ -27,7 +29,7 @@
 
   let open = null, data = null, timer = null, inflight = false, hover = false, all = false;
   const expanded = new Set(), hist = {}, widths = {};
-  let order = [];
+  let order = [], generation = 0, lastSample;
   const el = document.createElement('section');
   el.className = 'hpanel';
   el.addEventListener('pointerenter', () => { hover = true; });
@@ -36,22 +38,25 @@
   // a string for an inline handler: JSON quoting, then HTML escaping for the attribute
   const js = v => esc(JSON.stringify(String(v)));
   const still = matchMedia('(prefers-reduced-motion: reduce)');
-  const homeShown = () => DevDock.tab === 'home' && !document.hidden;
+  const homeShown = () => (source ? source.visible() : DevDock.tab === 'home') && !document.hidden;
   const value = g => METRIC[open].of(g);
 
   async function poll() {
     clearTimeout(timer);
-    if (!open) return;
-    if (homeShown() && !inflight) {
+    if (!open || inflight) return;
+    if (homeShown()) {
       inflight = true;
-      const by = open, at = period;
-      const r = await fetch(`/api/sources/home/${live() ? 'top' : 'usage'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, mins: period }) })
+      const by = open, at = period, seq = generation;
+      const r = source ? await source.read(by, at, all ? Infinity : SHOWN) : await fetch(`/api/sources/home/${live() ? 'top' : 'usage'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, mins: period }) })
         .then(x => x.ok ? x.json() : null).catch(() => null);
       inflight = false;
       // switched while it loaded: ask again for what's shown now, rather than wait a whole interval
-      if (open !== by || period !== at) return poll();
+      if (seq !== generation || open !== by || period !== at) return poll();
+      if (source && period === 10080 && r && r.days !== 7) { period = 1440; return poll(); }
+      if (source && live() && !r) { data = null; render(); }
       if (r) { data = r; if (live()) remember(); render(); }
     }
+    if (!open || (source && live())) return;
     timer = setTimeout(poll, live() ? EVERY : EVERY_PAST);
     keep();
   }
@@ -59,7 +64,7 @@
   let keepT;
   function keep() {
     clearTimeout(keepT);
-    if (open !== 'net' || live() || !homeShown() || data?.on === false) return;
+    if (source || open !== 'net' || live() || !homeShown() || data?.on === false) return;
     fetch('/api/sources/home/netKeep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
     keepT = setTimeout(keep, 5000);
   }
@@ -72,7 +77,7 @@
 
   function icon(g) {
     // a period's app may not run now: its icon comes from the running copy, if any
-    const pid = g.pid ?? (DevDock.sourceData.apps?.apps || []).find(a => a.path === g.path)?.pid;
+    const pid = g.pid ?? (g.kind === 'app' && (DevDock.sourceData.apps?.apps || []).find(a => a.path === g.path)?.pid);
     if (g.kind === 'app' && g.hasIcon && pid) return `<img class="tp-icon" src="/api/app-icon/${esc(pid)}" alt="">`;
     if (g.kind === 'server') return `<span class="tp-icon">${runtimeIconHTML(g.runtime, g.runtimeColor, '', 18)}</span>`;
     if (g.kind === 'agent') return `<span class="tp-icon">${agentHTML(g.agent, g.agent)}</span>`;
@@ -81,6 +86,7 @@
   // Apple's own services that run as you (exchangenotesd, linkd): macOS restarts them anyway
   const macOS = p => /^\/(System|usr|bin|sbin|Library\/Apple)\/|^\/private\/var\/run\/com\.apple\./.test(p || '');
   function sub(g) {
+    if (source && g.kind === 'rest') return 'Other usage on this machine';
     const n = g.count > 1 ? `${g.count} processes` : '';
     const parts = {
       server: [g.ports?.map(p => ':' + p).join(' '), g.cwd ? tildify(g.cwd) : 'dev server'],
@@ -97,9 +103,8 @@
 
   const item = (label, onclick, cls = '') => `<button class="${cls}" onclick="${onclick}">${label}</button>`;
   function menu(g) {
-    if (!live()) return '<span></span>'; // a period's groups are who, not which processes now
+    if (source || !live()) return '<span></span>'; // a period's groups are who, not which processes now
     const name = js(g.name), key = js(g.key);
-    const V = 'DevDockViews.vitals';
     const list = {
       app: [item('Show', `${V}.app('show','${g.pid}')`), g.path && item('Show in Finder', `${V}.app('reveal','${g.pid}')`),
         '<div class="actions-divider"></div>', item('Quit', `${V}.app('quit','${g.pid}')`, 'danger'), item('Force quit', `${V}.app('forceQuit','${g.pid}',${name})`, 'danger')],
@@ -125,14 +130,22 @@
   const held = (prev, list, id) => { if (!hover || !prev) return list; const at = x => { const i = prev.indexOf(id(x)); return i < 0 ? 1e9 : i; }; return [...list].sort((a, b) => at(a) - at(b)); };
   function procs(g) {
     const m = METRIC[open];
-    const list = held(procOrder[g.key], g.procs, p => p.pid);
+    const list = held(procOrder[g.key], source ? source.procs(g) : g.procs, p => p.pid);
     procOrder[g.key] = list.map(p => p.pid);
     return `<div class="tp-procs">${list.map(p => `<div class="tp-proc"><code>${esc(p.pid)}</code><span class="trunc">${esc(p.name)}</span>
-      <em>${m.show(m.of(p))}</em><span>${p.mine && g.kind !== 'system' ? `<button onclick="DevDockViews.vitals.kill('${p.pid}',false,${js(p.name)},${p.started ?? 'null'})" title="SIGTERM: ask it to stop">Quit</button><button class="danger" onclick="DevDockViews.vitals.kill('${p.pid}',true,${js(p.name)},${p.started ?? 'null'})" title="SIGKILL: stop it now">Force</button>` : ''}</span></div>`).join('')}
-      ${g.count > g.procs.length ? `<div class="tp-more">and ${g.count - g.procs.length} more</div>` : ''}</div>`;
+      <em>${m.show(m.of(p))}</em><span>${source ? source.stop(p) : p.mine && g.kind !== 'system' ? `<button onclick="DevDockViews.vitals.kill('${p.pid}',false,${js(p.name)},${p.started ?? 'null'})" title="SIGTERM: ask it to stop">Quit</button><button class="danger" onclick="DevDockViews.vitals.kill('${p.pid}',true,${js(p.name)},${p.started ?? 'null'})" title="SIGKILL: stop it now">Force</button>` : ''}</span></div>`).join('')}
+      ${g.count > list.length ? `<div class="tp-more">and ${g.count - list.length} more</div>` : ''}</div>`;
   }
 
   function summary() {
+    if (source) {
+      if (!data || (!live() && !data.covered)) return '';
+      const t = data.total, suffix = live() ? '' : ' on average';
+      if (open === 'cpu') return `<b>${Math.round(t.cpu / source.cores())}%</b> of ${source.cores()} cores busy${suffix}`;
+      if (open === 'mem') return `<b>${formatMem(t.mem)}</b> in use${suffix}`;
+      if (open === 'disk') return data.diskAvailable ? `Read <b>${rate(t.diskR)}</b> · Write <b>${rate(t.diskW)}</b>${suffix}` : '';
+      return `↓ <b>${rate(t.rx)}</b> · ↑ <b>${rate(t.tx)}</b>${suffix}`;
+    }
     const v = DevDock.sourceData.home?.vitals || {}, mc = v.machine || {};
     if (!live()) {
       const t = data?.total || {};
@@ -160,46 +173,56 @@
   // how much of the period is recorded, said plainly
   const span = s => s >= 5400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 60)} min`;
   function coverage() {
-    if (live() || !data?.groups?.length) return '';
+    if (live() || !(source ? data?.covered : data?.groups?.length)) return '';
     const of = PERIODS.find(p => p[0] === period)[1];
     const gap = data.covered < period * 60 * 0.9 ? `Recorded ${span(data.covered)} of the last ${of}: DevDock records only while it runs. ` : '';
-    const net = open === 'net' ? `Per-app traffic covers ${span(data.netCovered)}, the time this view was open; the total above is the whole Mac. ` : '';
+    const net = !source && open === 'net' ? `Per-app traffic covers ${span(data.netCovered)}, the time this view was open; the total above is the whole Mac. ` : '';
     return gap + net;
   }
   function empty(m) {
     if (!data || data.by !== open) return 'Measuring…';
+    if (source && open === 'disk' && (live() || data.covered)) return data.diskAvailable ? 'Per-process disk usage is unavailable remotely.' : 'This agent does not report disk I/O.';
     if (live()) return `Nothing is using the ${m.label.toLowerCase()} right now.`;
     if (!data.on) return 'App usage isn\'t being recorded. <button class="link-btn" onclick="DevDockViews.vitals.settings()">Turn it on in Settings</button>';
-    if (open === 'net' && !data.netCovered) return '<span class="tp-rec"><i></i>Recording per-app traffic now.</span> The first minute shows up here in about 2 minutes, and it keeps recording while this view is open. <button class="link-btn" onclick="DevDockViews.vitals.period(\'live\')">Watch it live</button>';
+    if (!source && open === 'net' && !data.netCovered) return '<span class="tp-rec"><i></i>Recording per-app traffic now.</span> The first minute shows up here in about 2 minutes, and it keeps recording while this view is open. <button class="link-btn" onclick="DevDockViews.vitals.period(\'live\')">Watch it live</button>';
     return data.covered ? `Nothing used the ${m.label.toLowerCase()} in this period.` : 'Nothing recorded yet. DevDock records once a minute: check back in a couple of minutes.';
   }
 
   function render() {
     if (!open) return;
     const m = METRIC[open];
-    let gs = (data?.by === open ? data.groups : []).filter(g => value(g) > 0);
+    const groups = data?.by === open ? data.groups : [];
+    let gs = source ? groups.slice(0, all ? groups.length : SHOWN) : groups.filter(g => value(g) > 0);
     // hold the order under the pointer: values move, rows don't
     gs = held(order, gs, g => g.key);
     order = gs.map(g => g.key);
-    const max = Math.max(...gs.map(value), 1e-9);
-    const list = all ? gs : gs.slice(0, SHOWN);
+    const list = source || all ? gs : gs.slice(0, SHOWN);
+    if (source && data && open !== 'disk' && (live() || data.covered)) {
+      const rest = { key: 'rest', kind: 'rest', name: 'Rest' };
+      for (const f of open === 'net' ? ['rx','tx'] : [open]) rest[f] = Math.max(0, (data.total[f] || 0) - list.reduce((n,g) => n + g[f], 0));
+      if (value(rest)) list.push(rest);
+    }
+    const max = list.reduce((n,g) => Math.max(n, value(g)), 1e-9);
+    const count = source && live() ? data?.count || 0 : groups.length;
+    const available = source ? count : gs.length;
+    const more = data?.count > available ? `Show top ${available} of ${data.count}` : `Show all ${available}`;
     el.className = `hpanel by-${open}`;
     const before = new Map([...el.querySelectorAll('.tp-row')].map(r => [r.dataset.key, r.getBoundingClientRect().top]));
     el.innerHTML = `
       <header class="tp-head">
-        <div class="subtabs" role="tablist">${Object.entries(METRIC).map(([k, x]) => `<button role="tab" aria-selected="${k === open}" onclick="DevDockViews.vitals.show('${k}')">${x.label}</button>`).join('')}</div>
+        <div class="subtabs" role="tablist">${Object.entries(METRIC).map(([k, x]) => `<button role="tab" aria-selected="${k === open}" onclick="${V}.show('${k}')">${x.label}</button>`).join('')}</div>
         <span class="tp-sum">${summary()}</span>
         <span class="tp-periods" role="radiogroup" aria-label="Period">${PERIODS.filter(([p]) => p !== 10080 || data?.days === 7 || period === 10080)
-          .map(([p, label]) => `<button role="radio" aria-checked="${p === period}" onclick="DevDockViews.vitals.period(${JSON.stringify(p).replace(/"/g, "'")})" title="${p === 'live' ? 'The last 2 seconds, refreshed every 2' : `Average over the last ${label}, from the usage history`}">${p === 'live' ? '<i></i>' : ''}${label}</button>`).join('')}</span>
-        <button class="tp-x" title="Close (Esc)" onclick="DevDockViews.vitals.close()">${GLYPH.close}</button>
+          .map(([p, label]) => `<button role="radio" aria-checked="${p === period}" onclick="${V}.period(${JSON.stringify(p).replace(/"/g, "'")})" title="${p === 'live' ? (source ? 'Latest machine snapshot' : 'The last 2 seconds, refreshed every 2') : `Average over the last ${label}, from the usage history`}">${p === 'live' ? '<i></i>' : ''}${label}</button>`).join('')}</span>
+        <button class="tp-x" title="Close (Esc)" onclick="${V}.close()">${GLYPH.close}</button>
       </header>
-      ${!data || data.by !== open || !gs.length ? `<div class="tp-empty">${empty(m)}</div>` : `
+      ${!data || data.by !== open || !list.length ? `<div class="tp-empty">${empty(m)}</div>` : `
       <div class="tp-list">${list.map(g => {
         const v = value(g), w = (v / max * 100).toFixed(1), was = widths[g.key] ?? 0, isOpen = expanded.has(g.key);
         widths[g.key] = w;
         return `<div class="tp-row kind-${g.kind}${isOpen ? ' is-open' : ''}" data-key="${esc(g.key)}">
-          <button class="tp-main" ${live() ? `onclick="DevDockViews.vitals.toggle(${js(g.key)})" title="${isOpen ? 'Hide' : 'Show'} its processes"` : 'tabindex="-1"'}>
-            <span class="tp-chev">${live() && (g.count > 1 || g.kind !== 'rest') ? GLYPH.chev : ''}</span>${icon(g)}
+          <button class="tp-main" ${live() && (!source || g.kind === 'process') ? `onclick="${V}.toggle(${js(g.key)})" title="${isOpen ? 'Hide' : 'Show'} its processes"` : 'tabindex="-1"'}>
+            <span class="tp-chev">${live() && (!source || g.kind === 'process') && (g.count > 1 || g.kind !== 'rest') ? GLYPH.chev : ''}</span>${icon(g)}
             <span class="tp-name"><b class="trunc">${esc(g.name)}</b><small class="trunc">${esc(sub(g))}</small></span>
           </button>
           <span class="tp-bar"><i style="width:${was}%" data-w="${w}"></i></span>
@@ -208,9 +231,9 @@
           ${menu(g)}
         </div>${live() && isOpen && g.kind !== 'rest' ? procs(g) : ''}`;
       }).join('')}</div>
-      ${gs.length > SHOWN ? `<button class="link-btn tp-all" onclick="DevDockViews.vitals.all()">${all ? 'Show fewer' : data.count > gs.length ? `Show top ${gs.length} of ${data.count}` : `Show all ${gs.length}`}</button>` : ''}`}
-      <p class="tp-note">${coverage()}${NOTE[open]}</p>`;
-    if (open === 'disk') el.querySelector('.tp-head').insertAdjacentHTML('afterend', space());
+      ${available > SHOWN ? `<button class="link-btn tp-all" onclick="${V}.all()">${all ? 'Show fewer' : more}</button>` : ''}`}
+      <p class="tp-note">${coverage()}${source ? ({ cpu: 'CPU is shown per core, grouped by process name.', mem: 'Resident memory by process name.', net: 'Traffic by container across all interfaces.' }[open] || '') : NOTE[open]}</p>`;
+    if (!source && open === 'disk') el.querySelector('.tp-head').insertAdjacentHTML('afterend', space());
     // slide rows from where they were (FLIP), then grow the bars to their new size
     for (const r of el.querySelectorAll('.tp-row')) {
       const top = before.get(r.dataset.key);
@@ -242,7 +265,8 @@
     </div>`;
   }
   const gb = b => b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : b >= 1e9 ? `${b >= 1e11 ? Math.round(b / 1e9) : (b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
-  const lit = () => document.querySelectorAll('.hvital[data-metric]').forEach(t => t.classList.toggle('is-open', t.dataset.metric === open));
+  const tiles = () => document.querySelectorAll(source ? '#machinesView .hvital[data-metric]' : '#homeView .hvital[data-metric]');
+  const lit = () => tiles().forEach(t => t.classList.toggle('is-open', t.dataset.metric === open));
 
   function show(metric) {
     if (open === metric) return;
@@ -251,31 +275,40 @@
     for (const k in widths) delete widths[k];
     expanded.clear();
     el.innerHTML = '';
-    DevDockViews.home.render();
+    if (source) { source.mount(el); lastSample = source.stamp(); } else DevDockViews.home.render();
     render();
     poll();
   }
   function close() {
+    generation++; lastSample = undefined;
     open = null; data = null; clearTimeout(timer);
     el.remove();
-    document.querySelectorAll('.hvital.is-open').forEach(t => t.classList.remove('is-open'));
+    if (source) el.replaceChildren();
+    tiles().forEach(t => t.classList.remove('is-open'));
   }
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && open && !document.querySelector('.actions-menu.open, #floatingMenu.open')) close(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && open && (!source || homeShown()) && !document.querySelector('.actions-menu.open, #floatingMenu.open')) close(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && open) poll(); });
 
   const after = async ok => { if (ok) setTimeout(poll, 400); };
-  DevDockViews.vitals = {
+  return {
+    get isOpen() { return !!open; },
+    refresh() {
+      if (!open || !source.visible()) return;
+      source.mount(el); lit();
+      const stamp = source.stamp();
+      if (live() && stamp !== lastSample) { lastSample = stamp; poll(); }
+    },
     show, close,
     period(p) {
       if (p === period) return;
       period = p; data = null; all = false; order = [];
-      try { localStorage.setItem('devdock:vitals-period', JSON.stringify(p)); } catch {}
+      try { localStorage.setItem(periodKey, JSON.stringify(p)); } catch {}
       render(); poll();
     },
     settings() { document.getElementById('settingsBtn').click(); document.querySelector('#settingsNav [data-pane=history]')?.click(); },
     toggle: key => { expanded.has(key) ? expanded.delete(key) : expanded.add(key); render(); },
     tile: metric => open === metric ? close() : show(metric),
-    all: () => { all = !all; render(); },
+    all: () => { all = !all; if (source && live()) poll(); else render(); },
     // Home re-renders its whole view: put the same panel back, as it was
     mount() {
       const slot = document.getElementById('hpanelSlot');
@@ -312,4 +345,5 @@
       after(await sourceAction('coding', 'stop', { pid }));
     },
   };
-})();
+}
+DevDockViews.vitals = vitalsPanel();

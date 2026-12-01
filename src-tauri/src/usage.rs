@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 const FILE: &str = "usage.jsonl";
 const KEYS: &str = "usage-keys.json";
-const KEEP: usize = 25; // groups kept a minute, per measure
+pub(crate) const KEEP: usize = 25; // groups kept a minute, per measure
 const SPARK: usize = 30;
 
 #[derive(Default)]
@@ -149,17 +149,7 @@ impl Usage {
         let mut k = self.keys.lock().unwrap();
         if let Some((line, who)) = entry {
             std::fs::create_dir_all(dir)?;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).read(true).open(&path)?;
-            // a line cut short (a crash, a full disk) stays on its own, not glued to this one
-            let len = f.metadata()?.len();
-            if len > 0 {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut last = [0u8];
-                f.seek(SeekFrom::Start(len - 1))?;
-                f.read_exact(&mut last)?;
-                if last[0] != b'\n' { writeln!(f)?; }
-            }
-            writeln!(f, "{line}")?;
+            append(&path, &line)?;
             let keys = Self::keys(dir, &mut k);
             new = who.iter().any(|(key, _)| !keys.contains_key(key));
             for (key, meta) in who { keys.insert(key, meta); }
@@ -180,9 +170,28 @@ impl Usage {
 
 }
 
+pub(crate) fn append(path: &Path, line: &Value) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).read(true).open(path)?;
+    // a line cut short (a crash, a full disk) stays on its own, not glued to this one
+    let len = f.metadata()?.len();
+    if len > 0 {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut last = [0u8];
+        f.seek(SeekFrom::Start(len - 1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' { writeln!(f)?; }
+    }
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+
 /// Drops minutes older than `cutoff`, and who's no longer in what's left
 fn prune(dir: &Path, keys: &mut Map<String, Value>, cutoff: i64) -> std::io::Result<()> {
-    let path = dir.join(FILE);
+    prune_file(&dir.join(FILE), cutoff, Some(keys))?;
+    std::fs::write(dir.join(KEYS), serde_json::to_vec(&*keys)?)
+}
+
+pub(crate) fn prune_file(path: &Path, cutoff: i64, keys: Option<&mut Map<String, Value>>) -> std::io::Result<()> {
     let keep = |l: &str| t_of(l).is_some_and(|t| t >= cutoff);
     // line by line, never the whole file: who's in what stays, and whether anything goes.
     // A read that fails (invalid UTF-8 too) counts as an empty file, as reading it whole did
@@ -191,6 +200,7 @@ fn prune(dir: &Path, keys: &mut Map<String, Value>, cutoff: i64) -> std::io::Res
         for line in std::io::BufReader::new(f).lines() {
             let Ok(line) = line else { seen.clear(); dropped = false; break };
             if !keep(&line) { dropped = true; continue; }
+            if keys.is_none() { continue; }
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 for key in v["g"].as_array().into_iter().flatten().filter_map(|e| e[0].as_str()) { seen.insert(key.to_string()); }
             }
@@ -204,18 +214,29 @@ fn prune(dir: &Path, keys: &mut Map<String, Value>, cutoff: i64) -> std::io::Res
         w.into_inner().map_err(|e| e.into_error())?;
         std::fs::rename(tmp, &path)?;
     }
-    keys.retain(|k, _| seen.contains(k));
-    std::fs::write(dir.join(KEYS), serde_json::to_vec(&*keys)?)
+    if let Some(k) = keys { k.retain(|k, _| seen.contains(k)); }
+    Ok(())
 }
 
 impl Usage {
     /// Who used the most `by` over the last `mins`: averages and the busiest minute.
     /// ponytail: reads the file each time (7 days is about 25 MB); an index if it gets slow.
     pub fn query(&self, dir: &Path, by: &str, mins: i64) -> Value {
+        let mut k = self.keys.lock().unwrap();
+        Self::query_file(&dir.join(FILE), Self::keys(dir, &mut k), by, mins)
+    }
+
+    pub(crate) fn query_file(path: &Path, keys: &Map<String, Value>, by: &str, mins: i64) -> Value {
         let now = now_ms();
         let from = now - mins * 60_000;
-        let lines = std::fs::File::open(dir.join(FILE)).into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
+        let lines = std::fs::File::open(path).into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
             .filter(|l| t_of(l).is_some_and(|t| t > from)).filter_map(|l| serde_json::from_str::<Value>(&l).ok());
+        Self::rank(lines, keys, by, mins, now)
+    }
+
+    pub(crate) fn rank(lines: impl Iterator<Item=Value>, keys: &Map<String, Value>, by: &str, mins: i64, now: i64) -> Value {
+        let from = now - mins * 60_000;
+        let mut machine = [0.0; 4]; // memory, reads, writes, disk coverage
         let net = by == "net";
         let (mut covered, mut net_covered, mut since) = (0.0, 0.0, None::<i64>);
         let (mut tot_cpu, mut tot_rx, mut tot_tx, mut if_secs) = (0.0, 0.0, 0.0, 0.0);
@@ -226,6 +247,8 @@ impl Usage {
             let (t, s, ns) = (l["t"].as_i64().unwrap_or(0), l.f64_of("s"), l.f64_of("ns"));
             let start = t - (s * 1000.0) as i64;
             since = Some(since.map_or(start, |x| x.min(start)));
+            machine[0] += l.f64_of("mem") * s;
+            if l["diskR"].is_number() { machine[1] += l.f64_of("diskR") * s; machine[2] += l.f64_of("diskW") * s; machine[3] += s; }
             covered += s; net_covered += ns;
             tot_cpu += l.f64_of("cpu") * s;
             if l["rx"].is_number() { tot_rx += l.f64_of("rx") * s; tot_tx += l.f64_of("tx") * s; if_secs += s; }
@@ -243,8 +266,6 @@ impl Usage {
             }
         }
         let avg = |sum: f64, secs: f64| if secs > 0.0 { round1(sum / secs) } else { 0.0 };
-        let mut k = self.keys.lock().unwrap();
-        let keys = Self::keys(dir, &mut k);
         let mut groups: Vec<(f64, Value)> = agg.into_iter().map(|(key, (sum, peak, spark))| {
             let mut g = keys.get(&key).cloned().unwrap_or_else(|| json!({ "kind": "process", "name": key.split_once(':').map_or(key.as_str(), |x| x.1) }));
             g["key"] = json!(key);
@@ -257,9 +278,16 @@ impl Usage {
         groups.sort_by(|a, b| b.0.total_cmp(&a.0));
         let count = groups.len();
         let sum = |f: &str| round1(groups.iter().map(|g| g.1.f64_of(f)).sum());
-        json!({ "by": by, "mins": mins, "count": count, "since": since, "covered": round1(covered), "netCovered": round1(net_covered),
+        let mut result = json!({ "by": by, "mins": mins, "count": count, "since": since, "covered": round1(covered), "netCovered": round1(net_covered),
             "total": { "cpu": avg(tot_cpu, covered), "diskR": sum("diskR"), "diskW": sum("diskW"), "rx": avg(tot_rx, if_secs), "tx": avg(tot_tx, if_secs) },
-            "groups": groups.into_iter().take(40).map(|g| g.1).collect::<Vec<_>>() })
+            "groups": groups.into_iter().take(40).map(|g| g.1).collect::<Vec<_>>() });
+        if machine[0] > 0.0 { result["total"]["mem"] = json!(avg(machine[0], covered)); }
+        if machine[3] > 0.0 {
+            result["diskAvailable"] = json!(true);
+            result["total"]["diskR"] = json!(avg(machine[1], machine[3]));
+            result["total"]["diskW"] = json!(avg(machine[2], machine[3]));
+        }
+        result
     }
 
     /// What's stored, for Settings

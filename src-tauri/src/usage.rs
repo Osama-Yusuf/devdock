@@ -183,15 +183,25 @@ impl Usage {
 /// Drops minutes older than `cutoff`, and who's no longer in what's left
 fn prune(dir: &Path, keys: &mut Map<String, Value>, cutoff: i64) -> std::io::Result<()> {
     let path = dir.join(FILE);
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let kept: Vec<&str> = text.lines().filter(|l| t_of(l).is_some_and(|t| t >= cutoff)).collect();
-    if kept.len() != text.lines().count() {
+    let mut seen = HashSet::new();
+    if let Ok(f) = std::fs::File::open(&path) {
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, kept.iter().map(|l| format!("{l}\n")).collect::<String>())?;
-        std::fs::rename(tmp, &path)?;
+        let mut out = std::fs::File::create(&tmp).map(std::io::BufWriter::new);
+        let created = out.is_ok();
+        let mut dropped = false;
+        for line in std::io::BufReader::new(f).lines() {
+            // A failed read (including invalid UTF-8) used to yield an empty file.
+            let Ok(line) = line else { seen.clear(); dropped = false; break };
+            if !t_of(&line).is_some_and(|t| t >= cutoff) { dropped = true; continue; }
+            if let Ok(w) = &mut out { if let Err(e) = writeln!(w, "{line}") { out = Err(e); } }
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                for key in v["g"].as_array().into_iter().flatten().filter_map(|e| e[0].as_str()) { seen.insert(key.to_string()); }
+            }
+        }
+        // A temporary write error matters only if the original actually needs replacing.
+        if dropped { out?.flush()?; std::fs::rename(&tmp, &path)?; }
+        else if created { drop(out); let _ = std::fs::remove_file(tmp); }
     }
-    let seen: HashSet<String> = kept.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .flat_map(|v| v["g"].as_array().cloned().unwrap_or_default()).filter_map(|e| e[0].as_str().map(String::from)).collect();
     keys.retain(|k, _| seen.contains(k));
     std::fs::write(dir.join(KEYS), serde_json::to_vec(&*keys)?)
 }
@@ -202,15 +212,15 @@ impl Usage {
     pub fn query(&self, dir: &Path, by: &str, mins: i64) -> Value {
         let now = now_ms();
         let from = now - mins * 60_000;
-        let lines: Vec<Value> = std::fs::File::open(dir.join(FILE)).map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok)
-            .filter(|l| t_of(l).is_some_and(|t| t > from)).filter_map(|l| serde_json::from_str(&l).ok()).collect()).unwrap_or_default();
+        let lines = std::fs::File::open(dir.join(FILE)).into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
+            .filter(|l| t_of(l).is_some_and(|t| t > from)).filter_map(|l| serde_json::from_str::<Value>(&l).ok());
         let net = by == "net";
         let (mut covered, mut net_covered, mut since) = (0.0, 0.0, None::<i64>);
         let (mut tot_cpu, mut tot_rx, mut tot_tx, mut if_secs) = (0.0, 0.0, 0.0, 0.0);
         let mut bucket_secs = [0.0; SPARK];
         // per group: sums of value x seconds for the six measures, its busiest minute, its sparkline
         let mut agg: HashMap<String, ([f64; 6], f64, [f64; SPARK])> = HashMap::new();
-        for l in &lines {
+        for l in lines {
             let (t, s, ns) = (l["t"].as_i64().unwrap_or(0), l.f64_of("s"), l.f64_of("ns"));
             let start = t - (s * 1000.0) as i64;
             since = Some(since.map_or(start, |x| x.min(start)));
@@ -315,6 +325,57 @@ mod tests {
         u.store(&dir, None, 1).unwrap();
         assert!(!dir.join(KEYS).exists(), "with nothing recorded, nothing is written");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_weights_each_group_in_file_order() {
+        let dir = std::env::temp_dir().join(format!("devdock-usage-query-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let now = now_ms();
+        let line = |ago, s, ns, g: Value| json!({ "t": now - ago * 60_000i64, "s": s, "ns": ns, "cpu": 10, "rx": 100, "tx": 10, "g": g });
+        let lines = [
+            line(5i64, 60, 0, json!([["a", 1.25, 10, 2, 3, 0, 0]])),
+            line(3, 30, 30, json!([["a", 1.5, 10, 2, 3, 100, 10], ["b", 20, 20, 5, 10, 30, 3]])),
+            line(1, 60, 15, json!([["a", 2.25, 10, 2, 3, 400, 40]])),
+        ];
+        let mut f = std::fs::File::create(dir.join(FILE)).unwrap();
+        for l in lines { writeln!(f, "{l}").unwrap(); }
+        let q = Usage::default().query(&dir, "net", 60);
+        assert_eq!(q.to_string(), json!({ "by": "net", "mins": 60, "count": 2, "since": now - 360_000, "covered": 150.0, "netCovered": 45.0,
+            "total": { "cpu": 10.0, "diskR": 3.0, "diskW": 5.0, "rx": 100.0, "tx": 10.0 },
+            "groups": [
+                { "kind": "process", "name": "a", "key": "a", "cpu": 1.7, "mem": 10.0, "diskR": 2.0, "diskW": 3.0, "rx": 200.0, "tx": 20.0, "peak": 110.0, "spark": [110.0, 440.0] },
+                { "kind": "process", "name": "b", "key": "b", "cpu": 4.0, "mem": 4.0, "diskR": 1.0, "diskW": 2.0, "rx": 20.0, "tx": 2.0, "peak": 33.0, "spark": [33.0, 0.0] }
+            ] }).to_string());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prune_replaces_only_when_lines_drop_and_retains_their_keys() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("devdock-usage-prune-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let kept = "{\"t\":2, \"g\":[[\"b\"],[\"c\"]]}\n{\"t\":3, \"g\":[]}\n";
+        std::fs::write(&path, format!("{{\"t\":1,\"g\":[[\"a\"]]}}\n{}", kept.replace('\n', "\r\n"))).unwrap();
+        let mut keys = json!({ "a": 1, "b": 2, "c": 3 }).as_object().unwrap().clone();
+        prune(&dir, &mut keys, 2).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), kept.as_bytes());
+        assert_eq!(std::fs::read(dir.join(KEYS)).unwrap(), br#"{"b":2,"c":3}"#);
+        let ino = std::fs::metadata(&path).unwrap().ino();
+        prune(&dir, &mut keys, 2).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), ino);
+        assert!(!path.with_extension("tmp").exists());
+
+        let invalid = [kept.as_bytes(), b"junk\n\xff"].concat();
+        std::fs::write(&path, &invalid).unwrap();
+        prune(&dir, &mut keys, 2).unwrap();
+        assert!(keys.is_empty());
+        assert_eq!(std::fs::read(dir.join(KEYS)).unwrap(), b"{}");
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), ino);
+        assert!(!path.with_extension("tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

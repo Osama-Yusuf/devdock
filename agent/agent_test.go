@@ -239,9 +239,20 @@ func TestIdleCodingAgentsStayInTheList(t *testing.T) {
 func TestListenerUsers(t *testing.T) {
 	users := passwdNames("root:x:0:0::/:/bin/sh\nsvc:x:101:101::/:/bin/false")
 	sockets := map[string]Port{}
-	tcpListeners("0: 0100007F:1F90 0:0 0A 0:0 0:0 0 101 0 222\n1: 0:0016 0:0 0A 0:0 0:0 0 999 0 333\n2: 0:0001 0:0 01 0:0 0:0 0 0 0 444", users, sockets)
-	if len(sockets) != 2 || sockets["222"] != (Port{Port: 8080, Proto: "tcp", User: "svc"}) || sockets["333"].User != "999" {
+	tcpListeners("0: 0100007F:1F90 0:0 0A 0:0 0:0 0 101 0 222\n1: B80D0120000000000000000001000000:0016 0:0 0A 0:0 0:0 0 999 0 333\n2: 0:0001 0:0 01 0:0 0:0 0 0 0 444", users, sockets)
+	if len(sockets) != 2 || sockets["222"] != (Port{Port: 8080, Proto: "tcp", User: "svc", Addr: "127.0.0.1"}) || sockets["333"].User != "999" || sockets["333"].Addr != "2001:db8::1" {
 		t.Fatal(sockets)
+	}
+}
+
+func TestDualStackListeners(t *testing.T) {
+	sockets := map[string]Port{}
+	tcpListeners("0: 00000000:0050 0:0 0A 0:0 0:0 0 101 0 1\n1: 0100007F:0050 0:0 0A 0:0 0:0 0 101 0 2", nil, sockets)
+	tcpListeners("0: 00000000000000000000000000000000:0050 0:0 0A 0:0 0:0 0 101 0 3\n1: 00000000000000000000000001000000:0050 0:0 0A 0:0 0:0 0 101 0 4", nil, sockets)
+	rows := uniqueListeners(sockets)
+	if len(sockets) != 4 || len(rows) != 3 || sockets["1"].Addr != "" || sockets["3"].Addr != "" ||
+		sockets["2"].Addr != "127.0.0.1" || sockets["4"].Addr != "::1" {
+		t.Fatal(rows)
 	}
 }
 
@@ -281,11 +292,27 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 func TestContainerPublishedPorts(t *testing.T) {
 	d := NewDocker()
 	d.client = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
-		body := `[{"Id":"123456789abc","Ports":[{"PrivatePort":80},{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"PublicPort":5353,"Type":"udp"}]}]`
+		body := `[{"Id":"123456789abc","Ports":[{"PrivatePort":80},{"PrivatePort":80,"PublicPort":8080,"Type":"tcp","IP":"192.0.2.1"},{"PublicPort":5353,"Type":"udp"}]}]`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	list, err := d.Containers()
-	if err != nil || len(list) != 1 || len(list[0].Ports) != 2 || list[0].Ports[0] != (publishedPort{8080, "tcp"}) || list[0].Ports[1] != (publishedPort{5353, "udp"}) {
+	if err != nil || len(list) != 1 || len(list[0].Ports) != 2 || list[0].Ports[0] != (publishedPort{"192.0.2.1", 8080, "tcp"}) || list[0].Ports[1] != (publishedPort{"", 5353, "udp"}) {
 		t.Fatal(list, err)
+	}
+}
+
+func TestLsofListenerNamesAndAddresses(t *testing.T) {
+	data := "p12\nc2.1.322\nLsvc\nn[::1]:53\nn127.0.0.1:53\np13\ncserver\nn*:80"
+	calls := 0
+	ports := lsofListeners(data, func(pid int) string {
+		calls++
+		if pid != 12 {
+			t.Fatalf("unexpected ps lookup for %d", pid)
+		}
+		return "/opt/claude/versions/2.1.322"
+	})
+	if calls != 1 || len(ports) != 3 || ports[0].Name != "claude" || ports[0].Addr != "::1" ||
+		ports[1].Addr != "127.0.0.1" || ports[2].Name != "server" || ports[2].Addr != "" {
+		t.Fatal(ports)
 	}
 }

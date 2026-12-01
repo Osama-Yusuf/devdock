@@ -20,6 +20,7 @@ import (
 )
 
 type publishedPort struct {
+	IP         string `json:"ip,omitempty"`
 	PublicPort int    `json:"publicPort"`
 	Type       string `json:"type"`
 }
@@ -142,6 +143,9 @@ func (d *Docker) Containers() ([]Container, error) {
 			Project: c.Labels["com.docker.compose.project"], Service: c.Labels["com.docker.compose.service"], Dir: c.Labels["com.docker.compose.project.working_dir"]}
 		for _, port := range c.Ports {
 			if port.PublicPort > 0 {
+				if ip := net.ParseIP(port.IP); ip != nil {
+					port.IP = ip.String()
+				}
 				out[i].Ports = append(out[i].Ports, port)
 			}
 		}

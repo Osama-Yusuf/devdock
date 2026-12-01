@@ -493,7 +493,7 @@
       c => c.image && { id: `i:${c.image}`, label: c.image.replace(/:[^:/]*$/, '').split('/').pop(), title: `Containers from ${c.image}`, min: 3 },
       c => c.state !== 'running' && { id: 'stopped', label: 'not running', title: 'Stopped or exited containers' }],
   };
-  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `${p.port}/${p.proto}`, containers: c => c.id };
+  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `o:${p.port}/${p.proto}/${p.addr || ''}/${p.pid || 0}/${p.user || ''}`, containers: c => c.id };
   function chips(all) {
     const scope = `machines:${mtab}`, seen = new Set();
     // "book" as a project and as a name stem is one group, not two chips
@@ -577,18 +577,19 @@
     }
     if (mtab === 'ports') {
       const publishers = new Map();
+      const endpoint = (proto, port, addr) => `${proto}/${port}/${addr === '0.0.0.0' || addr === '::' ? '' : addr || ''}`;
       for (const c of s.containers || []) for (const port of c.ports || []) {
-        const key = `${port.type}:${port.publicPort}`;
-        // Different bind addresses can share a port. Only offer actions for a unique owner.
+        const key = endpoint(port.type, port.publicPort, port.ip);
+        // Only offer actions for a unique publisher.
         publishers.set(key, publishers.has(key) && publishers.get(key) !== c ? null : c);
       }
       const ports = s.ports.map(p => {
-        const container = !p.pid && publishers.get(`${p.proto}:${p.port}`);
+        const container = !p.pid && publishers.get(endpoint(p.proto, p.port, p.addr));
         return { ...p, container, name: container?.name || p.name };
       });
       const ch = chips(ports);
       const rows = sorted(ch.pick(ports.sort((a, b) => a.port - b.port))).filter(p => matches(q, p.port, p.name, p.pid, p.user))
-        .map((p, i) => `<tr data-key="o:${p.port}:${esc(p.user || '')}:${p.pid || 0}"><td class="mono"><b>${p.port}</b></td><td>${esc(p.name || (p.user ? '' : '–'))}</td><td>${esc(p.user || '')}</td><td class="num dim">${p.pid || ''}</td><td class="dim">${esc(p.proto)}</td>
+        .map((p, i) => `<tr data-key="${esc(MKEY.ports(p))}"><td class="mono" title="${esc(p.addr || '')}"><b>${p.port}</b></td><td>${esc(p.name || (p.user ? '' : '–'))}</td><td>${esc(p.user || '')}</td><td class="num dim">${p.pid || ''}</td><td class="dim">${esc(p.proto)}</td>
           ${rowMenu(`mo-${p.port}-${i}`, [p.proto === 'tcp' && `<button data-u="http://${esc(m.host)}:${p.port}" onclick="closeAllMenus();window.open(this.dataset.u)">${ICON.jump}Open in browser</button>`,
             copyItem(`${m.host}:${p.port}`, 'address'), ...(p.container ? containerItems(m, p.container) : []), p.pid && signed(m, 'process-stop', p.pid, p.name || `port ${p.port}`, ICON.stop, `Stop ${esc(p.name || 'its process')}`, 'danger')])}</tr>`);
       return ch.html + table([['Port', '', 'port'], ['Process / container', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['Protocol', '', 'proto'], ['']], rows, 'Nothing listening matches');

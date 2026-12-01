@@ -121,14 +121,14 @@ pub fn clean(b: &Value) -> Option<Value> {
         "addrs": i["addrs"].as_array().map(|a| a.iter().take(16).map(|x| t(x, 64)).collect::<Vec<_>>()).unwrap_or_default() })));
     o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
     o.insert("ports".into(), l(&b["ports"], 256, |p| {
-        let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
+        let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "addr": t(&p["addr"], 64), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
         let pid = int(&p["pid"]);
         if pid != 0.0 { v["pid"] = num(pid); }
         v
     }));
     o.insert("containers".into(), l(&b["containers"], 256, |c| json!({ "id": t(&c["id"], 128), "name": t(&c["name"], 128), "image": t(&c["image"], 200),
         "state": json!(t(&c["state"], 16).as_str().unwrap().chars().filter(|x| x.is_ascii_lowercase()).collect::<String>()), "status": t(&c["status"], 64),
-        "ports": l(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": t(&p["type"], 8) })),
+        "ports": l(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": t(&p["type"], 8), "ip": t(&p["ip"], 64) })),
         "created": nv(&c["created"]), "project": t(&c["project"], 64), "service": t(&c["service"], 64), "dir": t(&c["dir"], 256),
         "cpu": nv(&c["cpu"]), "mem": nv(&c["mem"]), "limit": nv(&c["limit"]), "rx": nv(&c["rx"]), "tx": nv(&c["tx"]) })));
     o.insert("errors".into(), json!(b["errors"].as_array().map(|a| a.iter().take(16).map(|e| t(e, 200)).collect::<Vec<_>>()).unwrap_or_default()));
@@ -913,10 +913,12 @@ mod tests {
 
     #[test]
     fn listener_metadata_survives_cleaning() {
-        let s = clean(&json!({ "ports": [{"user":"svc"}, {}], "containers": [{"ports":[{"publicPort":8080,"type":"tcp","extra":1}]}, {}] })).unwrap();
+        let s = clean(&json!({ "ports": [{"user":"svc","addr":"::1"}, {}], "containers": [{"ports":[{"publicPort":8080,"type":"tcp","ip":"::1","extra":1}]}, {}] })).unwrap();
         assert_eq!(s["ports"][0]["user"], "svc");
         assert_eq!(s["ports"][1]["user"], "");
-        assert_eq!(s["containers"][0]["ports"], json!([{"publicPort":8080,"type":"tcp"}]));
+        assert_eq!(s["ports"][0]["addr"], "::1");
+        assert_eq!(s["ports"][1]["addr"], "");
+        assert_eq!(s["containers"][0]["ports"], json!([{"publicPort":8080,"type":"tcp","ip":"::1"}]));
         assert_eq!(s["containers"][1]["ports"], json!([]));
     }
 

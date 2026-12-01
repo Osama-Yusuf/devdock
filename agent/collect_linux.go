@@ -253,14 +253,18 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 		if u := kv(d+"/status", ":")["Uid"]; u != "" {
 			uid = strings.Fields(u)[0]
 		}
-		name := stat[open+1 : close]
-		if versionName.MatchString(name) {
-			name = procName(name, readFile(d+"/cmdline"))
-		}
+		name := linuxProcName(d, stat[open+1:close])
 		list = append(list, Proc{PID: pid, Name: name, User: userName(uid), CPU: cpu, Mem: rss * page})
 	}
 	c.prevProc = seen
 	return topProcs(list, 20), nil
+}
+
+func linuxProcName(dir, name string) string {
+	if versionName.MatchString(name) {
+		return procName(name, readFile(dir+"/cmdline"))
+	}
+	return name
 }
 
 // Listening TCP ports from /proc/net/tcp{,6}; the owning process only when its file
@@ -280,17 +284,10 @@ func ports() ([]Port, error) {
 		inode := l[8 : len(l)-1]
 		if p, ok := inodes[inode]; ok {
 			p.PID, _ = strconv.Atoi(strings.Split(fd, "/")[2])
-			p.Name = readFile(fmt.Sprintf("/proc/%d/comm", p.PID))
+			dir := fmt.Sprintf("/proc/%d", p.PID)
+			p.Name = linuxProcName(dir, readFile(dir+"/comm"))
 			inodes[inode] = p
 		}
 	}
-	seen := map[Port]bool{}
-	var out []Port
-	for _, p := range inodes {
-		if !seen[p] {
-			out = append(out, p)
-			seen[p] = true
-		}
-	}
-	return out, nil
+	return uniqueListeners(inodes), nil
 }

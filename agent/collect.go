@@ -5,6 +5,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"os"
@@ -70,6 +71,7 @@ type Proc struct {
 }
 
 type Port struct {
+	Addr  string `json:"addr,omitempty"`
 	User  string `json:"user,omitempty"`
 	Port  int    `json:"port"`
 	Proto string `json:"proto"`
@@ -250,15 +252,77 @@ func tcpListeners(data string, users map[string]string, sockets map[string]Port)
 		if len(p) < 10 || p[3] != "0A" {
 			continue
 		}
-		_, hexPort, _ := strings.Cut(p[1], ":")
+		addrHex, hexPort, _ := strings.Cut(p[1], ":")
 		port, err := strconv.ParseUint(hexPort, 16, 16)
 		if err != nil {
 			continue
+		}
+		ip, err := hex.DecodeString(addrHex)
+		if err != nil || (len(ip) != net.IPv4len && len(ip) != net.IPv6len) {
+			continue
+		}
+		for i := 0; i < len(ip); i += 4 { // /proc prints each 32-bit word in host byte order
+			binary.BigEndian.PutUint32(ip[i:], binary.NativeEndian.Uint32(ip[i:]))
 		}
 		user := users[p[7]]
 		if user == "" {
 			user = p[7]
 		}
-		sockets[p[9]] = Port{Port: int(port), Proto: "tcp", User: user}
+		addr := ""
+		if !net.IP(ip).IsUnspecified() {
+			addr = net.IP(ip).String()
+		}
+		sockets[p[9]] = Port{Port: int(port), Proto: "tcp", User: user, Addr: addr}
 	}
+}
+
+func uniqueListeners(inodes map[string]Port) []Port {
+	seen := map[Port]bool{}
+	var out []Port
+	for _, p := range inodes {
+		if !seen[p] {
+			out = append(out, p)
+			seen[p] = true
+		}
+	}
+	return out
+}
+
+func lsofListeners(data string, command func(int) string) []Port {
+	var out []Port
+	seen := map[Port]bool{}
+	var pid int
+	var name, user string
+	for _, l := range strings.Split(data, "\n") {
+		if l == "" {
+			continue
+		}
+		switch l[0] {
+		case 'p':
+			pid, _ = strconv.Atoi(l[1:])
+			user = ""
+		case 'L':
+			user = l[1:]
+		case 'c':
+			name = l[1:]
+			if versionName.MatchString(name) {
+				name = procName(name, command(pid))
+			}
+		case 'n':
+			addr, number, err := net.SplitHostPort(l[1:])
+			if err != nil {
+				continue
+			}
+			if addr == "*" {
+				addr = ""
+			}
+			port, _ := strconv.Atoi(number)
+			p := Port{Port: port, Proto: "tcp", PID: pid, Name: name, User: user, Addr: addr}
+			if port > 0 && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }

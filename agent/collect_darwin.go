@@ -157,29 +157,8 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 }
 
 func ports() ([]Port, error) {
-	var out []Port
-	seen := map[int]bool{}
-	var pid int
-	var name, user string
-	for _, l := range strings.Split(cmd("/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcLn"), "\n") {
-		if l == "" {
-			continue
-		}
-		switch l[0] {
-		case 'p':
-			pid, _ = strconv.Atoi(l[1:])
-			user = ""
-		case 'L':
-			user = l[1:]
-		case 'c':
-			name = l[1:]
-		case 'n':
-			port, _ := strconv.Atoi(l[strings.LastIndex(l, ":")+1:])
-			if port > 0 && !seen[port] {
-				seen[port] = true
-				out = append(out, Port{Port: port, Proto: "tcp", PID: pid, Name: name, User: user})
-			}
-		}
-	}
-	return out, nil
+	data := cmd("/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcLn")
+	return lsofListeners(data, func(pid int) string {
+		return strings.TrimSpace(cmd("/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid)))
+	}), nil
 }

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PINNED_API: f64 = 1.47; // stable /system/df shape; older daemons get their own version
@@ -47,7 +47,7 @@ pub struct Containers {
     inspect: Mutex<HashMap<String, (String, Option<i64>)>>, // id -> (state, when it last ran)
     usage: Mutex<HashMap<String, Vec<Usage>>>,              // running id -> the last 15 min
     raw: Mutex<HashMap<String, Reading>>,                    // id -> previous reading
-    df: Mutex<Option<(i64, Value)>>,                         // when /system/df was read, and what it said
+    df: Mutex<Option<(i64, Arc<Value>)>>,                    // when /system/df was read, and what it said
 }
 
 fn err(status: u16, msg: impl Into<String>) -> ApiErr { ApiErr::new(status, msg) }
@@ -89,7 +89,7 @@ fn docker_time(v: &Value) -> Option<i64> { v.as_str().filter(|s| !s.starts_with(
 
 /// /system/df walks every image layer and volume (36 ms against 4 for the plain list, with 4
 /// images here), so it's read once a minute, or sooner when a container comes or goes
-fn df_stale(df: Option<&(i64, Value)>, list: &[Value], now: i64) -> bool {
+fn df_stale(df: Option<&(i64, Arc<Value>)>, list: &[Value], now: i64) -> bool {
     let ids = |v: &[Value]| v.iter().map(|c| c.str_of("Id").to_string()).collect::<HashSet<_>>();
     df.is_none_or(|(at, d)| now - at >= DF_EVERY_MS || ids(d["Containers"].as_array().map_or(&[][..], |v| v)) != ids(list))
 }
@@ -320,13 +320,14 @@ impl Containers {
         };
         let (status, list) = api(&conn, "GET", "/containers/json?all=1", 30).await;
         if status != 200 { return down(&list); }
-        let mut raw = list.as_array().cloned().unwrap_or_default();
+        let mut raw = match list { Value::Array(a) => a, _ => vec![] };
         let cached = self.df.lock().unwrap().clone().filter(|df| !df_stale(Some(df), &raw, now_ms()));
         let d = match cached {
             Some((_, d)) => d,
             None => {
                 let (status, d) = api(&conn, "GET", "/system/df", 30).await;
                 if status != 200 { return down(&d); }
+                let d = Arc::new(d);
                 *self.df.lock().unwrap() = Some((now_ms(), d.clone()));
                 d
             }
@@ -634,7 +635,7 @@ mod tests {
     #[test]
     fn disk_usage_is_reused_until_a_minute_passes_or_containers_change() {
         let list = vec![df_container("a", "running", json!({})), df_container("b", "exited", json!({}))];
-        let df = (1_000, json!({ "Containers": list.clone() }));
+        let df = (1_000, Arc::new(json!({ "Containers": list })));
         assert!(df_stale(None, &list, 1_000), "nothing fetched yet");
         assert!(!df_stale(Some(&df), &list, 60_999), "within the minute");
         assert!(df_stale(Some(&df), &list, 61_000), "a minute on");

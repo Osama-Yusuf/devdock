@@ -224,6 +224,14 @@ mod tests {
         assert!(!path.exists());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, b"fixture").unwrap();
+        let local = dir.join("usage.jsonl");
+        std::fs::write(&local, b"local").unwrap();
+        for action in ["usageClear", "usageReveal"] {
+            assert_eq!(c.sources.action(c, "home", action, &json!({})).await.unwrap(), json!({"ok": true}));
+            assert_eq!(std::fs::read(&local).unwrap(), b"local");
+            assert_eq!(std::fs::read(&path).unwrap(), b"fixture");
+        }
+        std::fs::remove_file(local).unwrap();
         c.sources.machines.forget(c, vec![json!({"id":id})], id.as_str().unwrap()).unwrap();
         assert!(!path.exists());
         std::fs::remove_dir(&dir).unwrap();

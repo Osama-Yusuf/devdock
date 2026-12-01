@@ -1540,8 +1540,9 @@
     .hvital label { display: block; font-size: .68rem; text-transform: uppercase; letter-spacing: .07em; color: var(--text-dim); }
     .hv { font-size: 1.25rem; font-weight: 650; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
     .hv small { font-size: .74rem; font-weight: 500; color: var(--text-dim); }
-    .hmeter { height: 4px; border-radius: 4px; background: var(--border-row); margin-top: 8px; overflow: hidden; position: relative; z-index: 1; }
+    .hmeter { display: flex; height: 4px; border-radius: 4px; background: var(--border-row); margin-top: 8px; overflow: hidden; position: relative; z-index: 1; }
     .hmeter i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width .6s ease; }
+    .hmeter .hcache { opacity: .4; }
     .hvital .hspark { position: absolute; right: 8px; top: 10px; opacity: .55; }
     .hagents { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; font-size: .76rem; color: var(--text-muted); }
     .hagents span { display: inline-flex; align-items: center; gap: 5px; }

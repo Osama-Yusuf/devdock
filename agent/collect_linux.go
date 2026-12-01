@@ -122,15 +122,27 @@ func (c *Collector) cpu(secs float64) (*CPU, error) {
 }
 
 func memory() (*Mem, error) {
-	m := kv("/proc/meminfo", ":")
-	kb := func(k string) uint64 {
-		n, _ := strconv.ParseUint(strings.TrimSuffix(m[k], " kB"), 10, 64)
-		return n * 1024
+	return readMeminfo("/proc/meminfo")
+}
+
+func readMeminfo(path string) (*Mem, error) {
+	m := kv(path, ":")
+	parseKB := func(k string) (uint64, error) {
+		n, err := strconv.ParseUint(strings.TrimSuffix(m[k], " kB"), 10, 64)
+		return n * 1024, err
 	}
+	kb := func(k string) uint64 { n, _ := parseKB(k); return n }
 	if kb("MemTotal") == 0 {
 		return nil, fmt.Errorf("no /proc/meminfo")
 	}
 	out := &Mem{Total: kb("MemTotal"), Available: kb("MemAvailable"), SwapTotal: kb("SwapTotal")}
+	buffers, eb := parseKB("Buffers")
+	cached, ec := parseKB("Cached")
+	reclaimable, er := parseKB("SReclaimable")
+	if eb == nil && ec == nil && er == nil {
+		cache := buffers + cached + reclaimable
+		out.Cache = &cache
+	}
 	out.Used = out.Total - out.Available
 	out.SwapUsed = out.SwapTotal - kb("SwapFree")
 	return out, nil

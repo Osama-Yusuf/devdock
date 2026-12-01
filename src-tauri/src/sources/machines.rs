@@ -122,7 +122,9 @@ pub fn clean(b: &Value) -> Option<Value> {
         o.insert("cpu".into(), json!({ "usage": nv(&c["usage"]), "load": load }));
     }
     if let Some(m) = obj(&b["mem"]) {
-        o.insert("mem".into(), json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) }));
+        let mut mem = json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) });
+        if !m["cache"].is_null() { mem["cache"] = nv(&m["cache"]); }
+        o.insert("mem".into(), mem);
     }
     let bounded = |x: &Value, cap: f64| num(n(x).clamp(0.0, cap));
     let bytes = |x: &Value| bounded(x, 9_007_199_254_740_991.0);
@@ -979,7 +981,8 @@ mod tests {
 
     #[test]
     fn remote_metrics_are_optional_and_bounded() {
-        let absent = clean(&json!({"processes":[{}], "containers":[{}]})).unwrap();
+        let absent = clean(&json!({"mem":{"total":100}, "processes":[{}], "containers":[{}]})).unwrap();
+        assert!(absent["mem"].get("cache").is_none());
         assert_eq!(absent["services"], json!([]));
         assert!(absent["diskIO"].is_null() && absent["dockerDisk"].is_null());
         assert_eq!(absent["processes"][0]["ppid"], 0);
@@ -989,11 +992,12 @@ mod tests {
         for (n, large) in [(7.0, false), (1e24, true)] {
             let bucket = json!({"total":n,"reclaimable":n});
             let svc = json!({"name":"a".repeat(300),"cpu":n,"mem":n,"pids":n});
-            let s = clean(&json!({"services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
+            let s = clean(&json!({"mem":{"cache":n}, "services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
                 "containers":[{"finishedAt":n}], "dockerDisk":{"images":bucket,"containers":bucket,"buildCache":bucket}})).unwrap();
             let bytes = if large { 9_007_199_254_740_991.0 } else { n };
             let count = if large { i32::MAX as f64 } else { n };
             let stamp = if large { 253_402_300_799.0 } else { n };
+            assert_eq!(s["mem"]["cache"], num(n));
             assert_eq!(s["services"].as_array().unwrap().len(), 40);
             let service = &s["services"][0];
             assert_eq!(service["name"].as_str().unwrap().len(), 256);

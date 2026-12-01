@@ -60,15 +60,20 @@ impl Utf8Stream {
 
 const BLOCKED: &str = "\r\n\x1b[33mmacOS kept DevDock off your local network. Turn on DevDock in System Settings > Privacy & Security > Local Network, then try again.\x1b[0m\r\n";
 
+fn send(out: &UnboundedSender<String>, generation: Option<u64>, mut msg: Value) {
+    if let Some(g) = generation { msg["gen"] = json!(g); }
+    let _ = out.send(msg.to_string());
+}
+
 /// Open the source's terminal for this page; messages go out through `out`
 pub async fn open(c: &Ctx, m: &Value, out: UnboundedSender<String>) -> Option<Term> {
-    let send = |v: Value| { let _ = out.send(v.to_string()); };
+    let generation = m["gen"].as_u64();
     let params = m.get("params").cloned().unwrap_or(json!({}));
     let spec = if c.demo { Ok(None) } else { c.sources.terminal(c, m["source"].as_str().unwrap_or(""), &params).await };
     let spec = match spec {
         Ok(Some(s)) => s,
-        Ok(None) => { send(json!({ "type": "term-exit", "reason": "This session is gone" })); return None; }
-        Err(e) => { send(json!({ "type": "term-exit", "reason": e.msg })); return None; }
+        Ok(None) => { send(&out, generation, json!({ "type": "term-exit", "reason": "This session is gone" })); return None; }
+        Err(e) => { send(&out, generation, json!({ "type": "term-exit", "reason": e.msg })); return None; }
     };
     let size = PtySize { cols: m["cols"].as_u64().unwrap_or(80).max(20) as u16, rows: m["rows"].as_u64().unwrap_or(24).max(5) as u16, pixel_width: 0, pixel_height: 0 };
     let started = native_pty_system().openpty(size).map_err(|e| e.to_string()).and_then(|pair| {
@@ -86,14 +91,14 @@ pub async fn open(c: &Ctx, m: &Value, out: UnboundedSender<String>) -> Option<Te
     });
     let (master, child, mut reader, writer) = match started {
         Ok(x) => x,
-        Err(e) => { send(json!({ "type": "term-exit", "reason": format!("Could not start: {e}") })); return None; }
+        Err(e) => { send(&out, generation, json!({ "type": "term-exit", "reason": format!("Could not start: {e}") })); return None; }
     };
     let term = Term { master, writer: Arc::new(Mutex::new(writer)), child: Arc::new(Mutex::new(child)), open: Arc::new(AtomicBool::new(true)) };
 
     // typed in, so it never shows in a command line; input_when waits until the far side is ready
     let mut input = spec.input.clone();
     if spec.input_when.is_none() { if let Some(i) = input.take() { term.write(&i); } }
-    send(json!({ "type": "term-start" }));
+    let _ = out.send(json!({ "type": "term-start" }).to_string());
 
     let (writer, child, open) = (term.writer.clone(), term.child.clone(), term.open.clone());
     let (when, keep) = (spec.input_when.clone(), spec.keep);
@@ -110,7 +115,7 @@ pub async fn open(c: &Ctx, m: &Value, out: UnboundedSender<String>) -> Option<Te
                 if let Some(i) = input.take() { let _ = writer.lock().unwrap().write_all(i.as_bytes()); }
             }
             if !open.load(Ordering::SeqCst) { return; }
-            let _ = out.send(json!({ "type": "term-out", "data": data }).to_string());
+            send(&out, generation, json!({ "type": "term-out", "data": data }));
         }
         // a one-shot command (an install) or a failure keeps its output on screen; a detach just closes
         // never block holding the child: closing the page kills it through the same lock
@@ -122,7 +127,7 @@ pub async fn open(c: &Ctx, m: &Value, out: UnboundedSender<String>) -> Option<Te
         }
         if open.load(Ordering::SeqCst) {
             let reason = if keep || code != 0 { "Ended" } else { "Detached" };
-            let _ = out.send(json!({ "type": "term-exit", "reason": reason, "code": code }).to_string());
+            send(&out, generation, json!({ "type": "term-exit", "reason": reason, "code": code }));
         }
     });
     Some(term)
@@ -131,6 +136,20 @@ pub async fn open(c: &Ctx, m: &Value, out: UnboundedSender<String>) -> Option<Te
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_messages_keep_the_generation_of_their_terminal() {
+        let (out, mut q) = tokio::sync::mpsc::unbounded_channel();
+        let data = json!({ "type": "term-out", "data": "hello" });
+        let exit = json!({ "type": "term-exit", "reason": "Detached", "code": 0 });
+        send(&out, Some(2), data.clone());
+        send(&out, Some(1), exit.clone());
+        send(&out, None, data.clone());
+        for (mut expected, generation) in [(data.clone(), Some(2)), (exit, Some(1)), (data, None)] {
+            if let Some(g) = generation { expected["gen"] = json!(g); }
+            assert_eq!(q.try_recv().unwrap(), expected.to_string());
+        }
+    }
+
     #[test]
     fn split_characters_wait_for_their_other_half() {
         let mut s = Utf8Stream::default();

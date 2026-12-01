@@ -124,10 +124,10 @@
     }
 
     // ── Logs ──────────────────────────────────────────────────────────
-    let logsTimer = null;
+    let logsTimer = null, logsToken = 0;
     // ── Sessions inside DevDock: xterm.js on a pty the server runs (tmux attach, ...) ──
     const DETACH_KEYS = { tmux: 'Prefix + d', zellij: 'Ctrl+o d', screen: 'Ctrl+a d', herdr: 'Ctrl+b q' };
-    let term = null;
+    let term = null, termGen = 0;
     // Size the terminal to the modal, so the attached client gets the real grid.
     function fitTerm() {
       const cell = term._core._renderService.dimensions.css.cell; // ponytail: private xterm 5.5 API, swap for @xterm/addon-fit if it breaks
@@ -157,7 +157,7 @@
       term.onData(data => ws.send(JSON.stringify({ type: 'term-in', data })));
       term.onResize(({ cols, rows }) => ws.send(JSON.stringify({ type: 'term-resize', cols, rows })));
       term.focus();
-      ws.send(JSON.stringify({ type: 'term-open', source, params, cols: term.cols, rows: term.rows }));
+      ws.send(JSON.stringify({ type: 'term-open', gen: ++termGen, source, params, cols: term.cols, rows: term.rows }));
     }
     // A server's tmux pane: session name plus "session:window.pane"
     function attachTmux(session, target) {
@@ -171,7 +171,7 @@
       $('termModal').style.display = 'none';
     }
     function handleTermMessage(m) {
-      if (!term) return;
+      if (!term || m.gen !== termGen) return;
       if (m.type === 'term-out') term.write(m.data);
       else if (m.type === 'term-exit') {
         if (m.reason === 'Detached') return closeTerm(); // detach key, like a real terminal
@@ -211,14 +211,19 @@
     }
 
     async function openLogs(pid, port) {
+      const token = ++logsToken;
+      let pending = false;
       $('logsTitle').textContent = `Logs \u00B7 :${port} \u00B7 pid ${pid}`;
       $('logsBody').textContent = 'Loading\u2026';
       $('logsMeta').textContent = '';
       $('logsModal').style.display = 'flex';
       const body = $('logsBody');
       const tick = async () => {
+        if (token !== logsToken || pending) return;
+        pending = true;
         const d = await fetch(`/api/logs/${pid}`).then(r => r.json()).catch(() => null);
-        if (!d) return;
+        pending = false;
+        if (token !== logsToken || !d) return;
         if (!d.logs.length) {
           clearInterval(logsTimer);
           $('logsMeta').textContent = '';
@@ -236,10 +241,11 @@
       };
       clearInterval(logsTimer);
       await tick();
+      if (token !== logsToken) return;
       body.scrollTop = body.scrollHeight;
       logsTimer = setInterval(tick, 1000);
     }
-    function closeLogs() { clearInterval(logsTimer); $('logsModal').style.display = 'none'; }
+    function closeLogs() { ++logsToken; clearInterval(logsTimer); $('logsModal').style.display = 'none'; }
     $('logsClose').addEventListener('click', closeLogs);
     $('helpClose').addEventListener('click', () => { $('helpModal').style.display = 'none'; });
     $('helpModal').addEventListener('click', (e) => { if (e.target === $('helpModal')) $('helpModal').style.display = 'none'; });

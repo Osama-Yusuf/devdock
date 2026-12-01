@@ -255,6 +255,10 @@ fn save(c: &Ctx, list: &[Value]) -> ApiResult<()> {
 fn find<'a>(list: &'a mut [Value], id: &str) -> ApiResult<&'a mut Value> {
     list.iter_mut().find(|m| m.str_of("id") == id).ok_or_else(|| ApiErr::gone("That machine is gone"))
 }
+fn default_name(host: &str) -> &str {
+    let addr = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    if addr.parse::<std::net::IpAddr>().is_ok() { host } else { host.split('.').next().unwrap_or(host) }
+}
 fn ssh_target(m: &Value, config: impl FnOnce() -> String) -> String {
     let (ssh, host) = (m.str_of("ssh"), m.str_of("host"));
     if !ssh.is_empty() { return ssh.into(); }
@@ -380,10 +384,10 @@ impl Machines {
     fn install_shell(url: &str, sha: &str, args: &str, token: &str, via_ssh: bool) -> String {
         let run = format!(concat!(r#"d=$(mktemp -d) || exit 1; {{ curl -fsSLo "$d/i.sh" {url} || wget -qO "$d/i.sh" {url}; }} 2>/dev/null; "#,
             r#"if (sha256sum "$d/i.sh" 2>/dev/null || shasum -a 256 "$d/i.sh") | grep -q "^{sha} "; then "#,
-            r#"install() {{ if [ "$(id -u)" = 0 ]; then set -- sh; "#,
+            r#"if [ "$(id -u)" = 0 ]; then set -- sh; "#,
             r#"elif command -v sudo >/dev/null; then set -- sudo sh; elif command -v doas >/dev/null; then set -- doas sh; "#,
-            r#"else echo "Installing needs root: log in as root, or install sudo or doas, then run this again" >&2; return 1; fi; "#,
-            r#"printf "%s\n" "$t" | "$@" "$d/i.sh" {args}; }}; install; "#,
+            r#"else echo "Installing needs root: log in as root, or install sudo or doas, then run this again" >&2; false; fi && "#,
+            r#"printf "%s\n" "$t" | "$@" "$d/i.sh" {args}; "#,
             r#"else echo "That installer is not the one this DevDock ships: not running it." >&2; false; fi; "#,
             r#"rc=$?; rm -rf "$d"; exit "$rc""#), url=url, sha=sha, args=args);
         // Keep exits and positional parameters local, including when pasted interactively.
@@ -592,7 +596,7 @@ impl Machines {
         let mut found: Vec<Value> = vec![];
         let mut add = |host: &str, name: &str, from: &str| {
             if !host.is_empty() && ok.is_match(host) && !found.iter().any(|f| f.str_of("host") == host) {
-                let name = if name.is_empty() { host.split('.').next().unwrap_or(host) } else { name };
+                let name = if name.is_empty() { default_name(host) } else { name };
                 found.push(json!({ "host": host, "name": name, "from": from }));
             }
         };
@@ -629,7 +633,7 @@ impl Machines {
         if truthy(&scope["actions"]) && master.action_key.is_none() { return Err(bad("Actions need Touch ID, and this Mac's Secure Enclave key couldn't be made")); }
         let mut list = load(&c.data);
         if list.iter().any(|m| m.str_of("host") == host && m["port"].as_f64() == Some(port)) { return Err(bad(format!("{host}:{port} is already in your machines"))); }
-        let name = match &p["name"] { Value::String(s) if !s.is_empty() => s.clone(), _ => host.split('.').next().unwrap_or("").to_string() };
+        let name = match &p["name"] { Value::String(s) if !s.is_empty() => s.clone(), _ => default_name(&host).to_string() };
         let mut sc = Map::new();
         for k in SCOPES { sc.insert(k.into(), json!(truthy(&scope[k]))); }
         let m = json!({
@@ -732,6 +736,7 @@ pub fn ssh_config_hosts(cfg: &str) -> Vec<(String, String)> {
         let mut f = line.split_whitespace();
         let key = f.next().unwrap_or("").to_lowercase();
         let v: Vec<&str> = f.collect();
+        if key == "match" { alias = None; }
         if key == "host" { alias = (v.len() == 1 && !v[0].contains(['*', '?', '!'])).then(|| v[0].to_string()); }
         if key == "hostname" { if let Some(a) = alias.take() { out.push((v.first().copied().unwrap_or("").to_string(), a)); } }
     }
@@ -1039,7 +1044,7 @@ mod tests {
     #[test]
     fn targets_use_only_a_unique_literal_alias() {
         let m = json!({ "host": "Example.local" });
-        let cfg = "Host *.local\n HostName example.local\nHost a b\n HostName example.local\n";
+        let cfg = "Host ignored\n Match all\n HostName example.local\nHost *.local\n HostName example.local\nHost a b\n HostName example.local\n";
         assert_eq!(ssh_target(&m, || cfg.into()), "Example.local");
         let cfg = format!("{cfg}Host lab\n HostName example.local\n");
         assert_eq!(ssh_target(&m, || cfg.clone()), "lab");
@@ -1051,6 +1056,7 @@ mod tests {
     fn install_shell_keeps_status_and_token_local() {
         for ssh in [false, true] {
             let cmd = Machines::install_shell("example", "abcd", "--port 7337", "sampletoken", ssh);
+            assert!(!re(r"\bfunction\s|\b\w+\s*\(\s*\)").is_match(&cmd));
             assert!(cmd.contains(r#"if [ "$(id -u)" = 0 ]; then set -- sh"#));
             assert!(cmd.contains("then set -- sudo sh") && cmd.contains("then set -- doas sh"));
             assert!(cmd.contains(r#"rc=$?; rm -rf "$d"; exit "$rc""#));
@@ -1062,6 +1068,12 @@ mod tests {
                 assert_eq!(cmd.matches("sampletoken").count(), 1);
             }
         }
+    }
+
+    #[test]
+    fn default_names_keep_ip_addresses() {
+        for host in ["192.0.2.10", "2001:db8::10", "2001:db8::192.0.2.10", "[2001:db8::192.0.2.10]"] { assert_eq!(default_name(host), host); }
+        assert_eq!(default_name("lab.example"), "lab");
     }
 
     #[test]

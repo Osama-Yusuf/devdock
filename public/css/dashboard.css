@@ -1365,8 +1365,8 @@
     .app-letter { display: inline-grid; place-items: center; font-size: .7rem; font-weight: 700; color: var(--text-muted); background: var(--bg-hover); text-transform: uppercase; }
     .app-twisty { width: 18px; height: 18px; display: inline-grid; place-items: center; border: none; background: none; color: var(--text-dim); cursor: pointer; border-radius: 4px; flex-shrink: 0; transition: transform .15s; }
     .app-twisty:hover { color: var(--text); background: var(--bg-hover); }
-    .apps-table tr.is-open .app-twisty { transform: rotate(90deg); }
-    .apps-table td.hot { color: #f59e0b; }
+    :is(.apps-table, .mtable) tr.is-open .app-twisty { transform: rotate(90deg); }
+    :is(.apps-table, .mtable) td.hot { color: #f59e0b; }
     .apps-table th.sortable { cursor: pointer; }
     .apps-table th.sorted { color: var(--text); }
     .apps-table th.sorted::after { content: ' \2193'; }

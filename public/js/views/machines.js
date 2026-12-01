@@ -403,11 +403,11 @@
   const agentName = name => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', aider: 'Aider', amp: 'Amp', opencode: 'OpenCode', 'cursor-agent': 'Cursor' })[name] || name;
   const logo = name => agentHTML(agentName(name), agentName(name));
   const snoozeBtn = (it, ms = 3600000, label = 'Snooze 1h') => `<button class="hbtn ghost" data-sid="${esc(it.id)}" onclick="DevDockViews.machines.snooze(this.dataset.sid, ${ms})">${label}</button>`;
-  function issue(m, it) {
+  function issue(m, it, dockerMount) {
     const s = it.subject || {};
     const card = (kicker, title, viz, actions = '', meta = '') => `<article data-key="${esc(it.id)}" class="hcard sev-${SEV[it.severity]}"><div class="hcard-main">
       <div class="hcard-kicker">${ICON.warn}<span>${kicker}</span>${it.since ? `<em>for ${dur((Date.now() - it.since) / 1000)}</em>` : ''}</div>
-      <div class="hcard-title">${title}</div>${meta}<div class="hcard-actions">${actions}${it.type === 'offline' ? '' : snoozeBtn(it)}</div></div>${viz ? `<div class="hcard-viz">${viz}</div>` : ''}</article>`;
+      <div class="hcard-title">${title}</div>${meta}<div class="hcard-actions">${actions}${snoozeBtn(it)}</div></div>${viz ? `<div class="hcard-viz">${viz}</div>` : ''}</article>`;
     const show = (mt, key) => `<button class="hbtn" data-mt="${mt}" data-key="${esc(key)}" onclick="DevDockViews.machines.showIssue(this.dataset.mt, this.dataset.key)">${ICON.jump}Show in ${mt === 'processes' ? 'Processes' : 'Containers'}</button>`;
     const stop = (s.pid ? show('processes', `p:${s.pid}`) : '') + (m.scope?.actions ? actBtn(m, 'process-stop', s.pid, s.name, 'hbtn danger', `${ICON.stop}Stop`) : '');
     const line = (v, color, cap) => `<div class="hval">${v}</div>${sparkline(it.spark, { color, limit: it.type === 'cpu' ? 200 : undefined })}<div class="hcap">${cap}</div>`;
@@ -418,7 +418,7 @@
       case 'crash': return card('Crash loop', `Container <b>${esc(s.name)}</b> keeps restarting`, `<div class="hval">${it.value || '?'}<small> restarts</small></div><div class="hdots">${Array.from({ length: Math.min(12, it.value || 1) }, (_, i) => `<i style="animation-delay:${90 * i}ms"></i>`).join('')}</div>`, show('containers', `c:${s.id}`) + (m.scope?.actions ? actBtn(m, 'container-stop', s.id, s.name, 'hbtn danger', `${ICON.stop}Stop it`) : ''), `<div class="hcard-meta"><span class="trunc">${esc(s.image || '')}</span><span class="trunc">${esc(it.status || '')}</span></div>`);
       case 'disk': {
         const reclaim = Object.values(m.snap?.dockerDisk || {}).reduce((n, b) => n + (b.reclaimable || 0), 0);
-        return card(it.severity === 'critical' ? 'Disk almost full' : 'Disk filling up', `<b>${esc(s.mount)}</b> is ${Math.round(it.value)}% full, ${bytes(it.free)} left${reclaim ? ` · ${bytes(reclaim)} reclaimable in Docker` : ''}`, `<div class="hval">${Math.round(it.value)}<small>%</small></div>`);
+        return card(it.severity === 'critical' ? 'Disk almost full' : 'Disk filling up', `<b>${esc(s.mount)}</b> is ${Math.round(it.value)}% full, ${bytes(it.free)} left${reclaim && s.mount === dockerMount ? ` · ${bytes(reclaim)} reclaimable in Docker` : ''}`, `<div class="hval">${Math.round(it.value)}<small>%</small></div>`);
       }
       case 'pressure': return card('Out of memory', `Memory has been over 90% for 5 minutes`, line(`${Math.round(it.value)}<small>%</small>`, 'var(--red)', 'last 5 min'));
       case 'finished': return `<div data-key="${esc(it.id)}" class="hrow hdone sev-done${Date.now() - it.since < 120000 ? ' fresh' : ''}">
@@ -454,6 +454,8 @@
     const d = rootDisk(s), n = netTotal(s);
     const shown = q ? all.filter(i => matches(q, LABEL[i.type], i.type, JSON.stringify([i.subject, i.subjects]))) : all;
     setViewResult(shown.length, all.length);
+    const dockerMount = s?.dockerDisk && (s.disks || []).reduce((best, d) =>
+      d.mount.length > best.length && '/var/lib/docker/'.startsWith(d.mount.endsWith('/') ? d.mount : d.mount + '/') ? d.mount : best, '');
     const tile = metric => m.scope?.processes ? `data-metric="${metric}" role="button" tabindex="0" onclick="DevDockViews.machines.metric('${metric}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"` : '';
     const iface = (s?.net || []).find(i => i.addrs?.length) || s?.net?.[0];
     const networkFoot = [iface?.name, ...(iface?.addrs || []).map(a => a.split('/')[0])].filter(Boolean).join(' · ');
@@ -462,7 +464,7 @@
       <div class="hvital" ${tile('cpu')}><label>CPU</label><div class="hv">${Math.round(s.cpu?.usage || 0)}<small>% of ${h.cores || '?'} cores</small></div>${meter(s.cpu?.usage || 0)}${sparkline(m.spark?.cpu, { color: 'var(--accent)', w: 120, h: 26 })}</div>
       <div class="hvital" ${tile('mem')}><label>Memory</label><div class="hv">${bytes(s.mem?.used || 0)}<small> / ${bytes(s.mem?.total || 0)}</small></div>${meter(pct(s.mem?.used, s.mem?.total))}${sparkline(m.spark?.mem, { color: '#a78bfa', w: 120, h: 26 })}</div>
       <div class="hvital"><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div>${s.diskIO ? `<div class="hvital-foot">Read ${rate(s.diskIO.read)} · Write ${rate(s.diskIO.write)}</div>` : ''}</div>
-      ${m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
+      ${m.scope?.processes && m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
       <div class="hvital hnet"><label title="Total traffic across interfaces">Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div><div class="hnet-foot"><span class="trunc" title="${esc(networkFoot)}">${esc(networkFoot)}</span></div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
     </div>` : '';
     const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));
@@ -474,7 +476,7 @@
         <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section>
       ${SECTIONS.map(([sv, title, hint]) => {
         const list = shown.filter(it => SEV[it.severity] === sv);
-        return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it)).join('')}</div></section>` : '';
+        return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it, dockerMount)).join('')}</div></section>` : '';
       }).join('')}
       ${(m.items || []).length > all.length ? `<div class="hfoot">${m.items.length - all.length} snoozed · <button class="link-btn" onclick="DevDockViews.machines.snooze()">show them</button></div>` : ''}
       <div class="mcols2">
@@ -507,10 +509,9 @@
   const age = start => start ? dur(Math.max(0, Date.now() / 1000 - start)).replace(/([mhd])$/, ' $1') : '—';
   function processRows(list) {
     const nodes = new Map(list.map(p => [p.pid, { ...p, children: [] }]));
-    for (const pid of expanded) if (!nodes.has(pid)) expanded.delete(pid);
     const roots = [];
     for (const p of nodes.values()) {
-      const parent = nodes.get(p.ppid);
+      const parent = p.ppid > 2 && nodes.get(p.ppid);
       if (parent && parent !== p) parent.children.push(p); else roots.push(p);
     }
     const seen = new Set();
@@ -534,6 +535,10 @@
     const st = msort[mtab];
     if (!st) return list;
     return [...list].sort((a, b) => {
+      if (st.k === 'start') {
+        if (!a.start || !b.start) return Number(!a.start) - Number(!b.start);
+        return (b.start - a.start) * st.dir; // compare elapsed time
+      }
       const x = val(a, st.k), y = val(b, st.k);
       return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * st.dir;
     });
@@ -629,14 +634,15 @@
         if (!ports.has(p.pid)) ports.set(p.pid, new Set());
         ports.get(p.pid).add(p.port);
       }
+      const names = new Map(s.processes.map(p => [p.pid, p.name]));
       const ch = chips(s.processes);
       const list = processRows(ch.pick(s.processes).filter(p => matches(q, p.name, p.user, p.pid, [...(ports.get(p.pid) || [])].join(' '))));
       const started = list.some(p => p.start);
       const max = Math.max(100, ...list.map(p => p.cpu));
       const rows = list.map(p => `<tr class="${expanded.has(p.pid) ? 'is-open' : ''}" data-key="p:${p.pid}"><td style="padding-left:${8 + p.depth * 12}px">${p.children.length ? `<button class="app-twisty" aria-label="Toggle child processes" aria-expanded="${expanded.has(p.pid)}" onclick="DevDockViews.machines.toggleProcess(${p.pid})">›</button>` : ''}<b>${esc(p.name)}</b> ${[...(ports.get(p.pid) || [])].map(port => `<span class="chip">:${port}</span>`).join(' ')}</td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
         <td class="num"><span class="mcpu"><span class="mcpubar"><i style="width:${(p.cpu / max * 100).toFixed(1)}%"></i></span>${p.cpu.toFixed(1)}%</span></td>
-        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num code ${p.mem >= 1073741824 ? 'hot' : ''}">${bytes(p.mem)}</td>${started ? `<td class="num">${age(p.start)}</td>` : ''}${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), reloadable.test(p.name) && signed(m, 'process-hup', p.pid, p.name, ICON.redo, 'Send reload signal (SIGHUP)'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ...(started ? [['Started', 'num', 'start']] : []), ['']], rows, 'No processes match', 'mtable apps-table') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
+        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num code ${p.mem >= 1073741824 ? 'hot' : ''}">${bytes(p.mem)}</td>${started ? `<td class="num">${age(p.start)}</td>` : ''}${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), reloadable.test(p.name) && names.get(p.ppid) !== p.name && signed(m, 'process-hup', p.pid, p.name, ICON.redo, 'Send reload signal (SIGHUP)'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
+      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ...(started ? [['Started', 'num', 'start']] : []), ['']], rows, 'No processes match') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
     }
     if (mtab === 'services') {
       const rows = sorted(s.services.filter(v => matches(q, v.name))).map(v => `<tr data-key="service:${esc(v.name)}"><td><b>${esc(v.name)}</b></td><td class="num">${pctText(v.cpu)}</td><td class="num">${bytes(v.mem)}</td><td class="num">${v.pids}</td></tr>`);
@@ -792,6 +798,7 @@
         let pid = Number(key.slice(2));
         while (parents.has(pid)) {
           const parent = parents.get(pid);
+          if (!(parent > 2)) break;
           parents.delete(pid);
           if (parents.has(parent)) expanded.add(parent);
           pid = parent;

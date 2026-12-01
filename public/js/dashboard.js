@@ -1061,7 +1061,7 @@
       updateRuntimePills();
       updateOrphans();
       updateIdle();
-      if (document.hidden) held = true; else renderTable();
+      if (document.hidden || pressing) held = true; else renderTable();
     }
 
     async function loadPorts(force) {
@@ -1414,6 +1414,10 @@
     const release = () => { pressing = false; if (held) setTimeout(catchUp); };
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
+    // A context menu takes the button's up event on a Mac, so it ends the press too
+    document.addEventListener('contextmenu', release, true);
+    // So do a window drag from the title bar and a native drag: the first move with no button down ends it
+    document.addEventListener('pointermove', (e) => { if (pressing && !e.buttons) release(); }, true);
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !pressing && held) catchUp(); });
     function renderActiveView(fromData) {
       if (fromData && (pressing || document.hidden)) { held = true; return; }

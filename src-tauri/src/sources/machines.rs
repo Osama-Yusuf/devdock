@@ -121,13 +121,14 @@ pub fn clean(b: &Value) -> Option<Value> {
         "addrs": i["addrs"].as_array().map(|a| a.iter().take(16).map(|x| t(x, 64)).collect::<Vec<_>>()).unwrap_or_default() })));
     o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
     o.insert("ports".into(), l(&b["ports"], 256, |p| {
-        let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "name": t(&p["name"], 64) });
+        let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "addr": t(&p["addr"], 64), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
         let pid = int(&p["pid"]);
         if pid != 0.0 { v["pid"] = num(pid); }
         v
     }));
     o.insert("containers".into(), l(&b["containers"], 256, |c| json!({ "id": t(&c["id"], 128), "name": t(&c["name"], 128), "image": t(&c["image"], 200),
         "state": json!(t(&c["state"], 16).as_str().unwrap().chars().filter(|x| x.is_ascii_lowercase()).collect::<String>()), "status": t(&c["status"], 64),
+        "ports": l(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": t(&p["type"], 8), "ip": t(&p["ip"], 64) })),
         "created": nv(&c["created"]), "project": t(&c["project"], 64), "service": t(&c["service"], 64), "dir": t(&c["dir"], 256),
         "cpu": nv(&c["cpu"]), "mem": nv(&c["mem"]), "limit": nv(&c["limit"]), "rx": nv(&c["rx"]), "tx": nv(&c["tx"]) })));
     o.insert("errors".into(), json!(b["errors"].as_array().map(|a| a.iter().take(16).map(|e| t(e, 200)).collect::<Vec<_>>()).unwrap_or_default()));
@@ -805,7 +806,7 @@ fn watch_procs(st: &mut Live, s: &Value, now: i64) {
         l.retain(|x| now - x.t <= KEEP);
         seen.insert(key);
     }
-    st.procs.retain(|k, _| seen.contains(k)); // ponytail: out of the top 20 = history lost
+    st.procs.retain(|k, _| seen.contains(k)); // ponytail: history covers up to 40 CPU/memory leaders plus coding agents
 }
 
 /// Only what needs you, like Home: each rule waits for its condition to hold
@@ -911,6 +912,17 @@ mod tests {
     }
 
     #[test]
+    fn listener_metadata_survives_cleaning() {
+        let s = clean(&json!({ "ports": [{"user":"svc","addr":"::1"}, {}], "containers": [{"ports":[{"publicPort":8080,"type":"tcp","ip":"::1","extra":1}]}, {}] })).unwrap();
+        assert_eq!(s["ports"][0]["user"], "svc");
+        assert_eq!(s["ports"][1]["user"], "");
+        assert_eq!(s["ports"][0]["addr"], "::1");
+        assert_eq!(s["ports"][1]["addr"], "");
+        assert_eq!(s["containers"][0]["ports"], json!([{"publicPort":8080,"type":"tcp","ip":"::1"}]));
+        assert_eq!(s["containers"][1]["ports"], json!([]));
+    }
+
+    #[test]
     fn docker_commands_for_ssh_refuse_names_that_could_escape_the_remote_shell() {
         let ok = json!({ "id": "a".repeat(64), "name": "web", "state": "running", "project": "shop", "dir": "/srv/shop" });
         assert!(re("exec -it a{64} sh -c").is_match(&docker_command(std::slice::from_ref(&ok), "container-shell", ok.str_of("id")).unwrap()));
@@ -950,6 +962,17 @@ mod tests {
         assert_eq!(parse_sessions("tmux main 3 1\nzellij dev\ntmux bad;name 1 0\nnoise\n"), [
             json!({ "mux": "tmux", "name": "main", "windows": 3, "attached": true }), json!({ "mux": "zellij", "name": "dev", "windows": 1, "attached": false })]);
         assert_eq!(series(&(0..100).map(|x| x as f64 / 3.0).collect::<Vec<_>>()).len(), 51);
+    }
+
+    #[test]
+    fn disk_alerts_use_the_reported_available_space() {
+        for (used, severity) in [(85, "warning"), (95, "critical")] {
+            let mut st = Live::default();
+            st.snap = clean(&json!({"disks": [{"mount": "/", "total": 100, "used": used}]}));
+            let items = attention(&json!({"id": "m"}), &mut st, "online", 0);
+            assert_eq!(items[0]["severity"], severity);
+            assert_eq!(items[0]["free"], json!((100 - used) as f64));
+        }
     }
 
     #[test]

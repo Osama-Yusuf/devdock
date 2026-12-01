@@ -113,7 +113,8 @@ func disks() ([]Disk, error) {
 			continue
 		}
 		avail, _ := strconv.ParseUint(f[3], 10, 64)
-		out = append(out, Disk{Mount: mount, FS: "apfs", Total: total * 1024, Used: (total - min(avail, total)) * 1024})
+		size, used := diskUsage(total, avail, 1024)
+		out = append(out, Disk{Mount: mount, FS: "apfs", Total: size, Used: used})
 	}
 	return out, nil
 }
@@ -149,32 +150,15 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 		pid, _ := strconv.Atoi(f[0])
 		cpu, _ := strconv.ParseFloat(f[2], 64)
 		rss, _ := strconv.ParseUint(f[3], 10, 64)
-		list = append(list, Proc{PID: pid, User: f[1], CPU: cpu, Mem: rss * 1024, Name: filepath.Base(strings.Join(f[4:], " "))})
+		path := strings.Join(f[4:], " ")
+		list = append(list, Proc{PID: pid, User: f[1], CPU: cpu, Mem: rss * 1024, Name: procName(filepath.Base(path), path)})
 	}
 	return topProcs(list, 20), nil
 }
 
 func ports() ([]Port, error) {
-	var out []Port
-	seen := map[int]bool{}
-	var pid int
-	var name string
-	for _, l := range strings.Split(cmd("/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"), "\n") {
-		if l == "" {
-			continue
-		}
-		switch l[0] {
-		case 'p':
-			pid, _ = strconv.Atoi(l[1:])
-		case 'c':
-			name = l[1:]
-		case 'n':
-			port, _ := strconv.Atoi(l[strings.LastIndex(l, ":")+1:])
-			if port > 0 && !seen[port] {
-				seen[port] = true
-				out = append(out, Port{Port: port, Proto: "tcp", PID: pid, Name: name})
-			}
-		}
-	}
-	return out, nil
+	data := cmd("/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcLn")
+	return lsofListeners(data, func(pid int) string {
+		return strings.TrimSpace(cmd("/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid)))
+	}), nil
 }

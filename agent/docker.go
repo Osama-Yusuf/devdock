@@ -19,6 +19,12 @@ import (
 	"time"
 )
 
+type publishedPort struct {
+	IP         string `json:"ip,omitempty"`
+	PublicPort int    `json:"publicPort"`
+	Type       string `json:"type"`
+}
+
 type Container struct {
 	ID      string  `json:"id"`
 	Name    string  `json:"name"`
@@ -34,6 +40,8 @@ type Container struct {
 	Limit   uint64  `json:"limit"`
 	RX      float64 `json:"rx"`
 	TX      float64 `json:"tx"`
+
+	Ports []publishedPort `json:"ports,omitempty"`
 }
 
 type Docker struct {
@@ -115,6 +123,7 @@ func (d *Docker) Containers() ([]Container, error) {
 	}
 	var list []struct {
 		Id, Image, State, Status string
+		Ports                    []publishedPort
 		Names                    []string
 		Created                  int64
 		Labels                   map[string]string
@@ -132,6 +141,14 @@ func (d *Docker) Containers() ([]Container, error) {
 		}
 		out[i] = Container{ID: c.Id, Name: name, Image: c.Image, State: c.State, Status: c.Status, Created: c.Created,
 			Project: c.Labels["com.docker.compose.project"], Service: c.Labels["com.docker.compose.service"], Dir: c.Labels["com.docker.compose.project.working_dir"]}
+		for _, port := range c.Ports {
+			if port.PublicPort > 0 {
+				if ip := net.ParseIP(port.IP); ip != nil {
+					port.IP = ip.String()
+				}
+				out[i].Ports = append(out[i].Ports, port)
+			}
+		}
 		if c.State != "running" || c.Labels["io.kubernetes.docker.type"] == "podsandbox" {
 			continue
 		}

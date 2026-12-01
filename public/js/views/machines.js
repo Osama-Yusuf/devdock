@@ -39,7 +39,7 @@
   const COLORS = ['#60a5fa', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#22d3ee', '#fb7185', '#94a3b8'];
   const SCOPES = [
     ['system', 'System', 'CPU, memory, disks, network speed, and host details like OS and model', true],
-    ['processes', 'Processes', 'The 20 busiest processes and who runs them', true],
+    ['processes', 'Processes', 'Top CPU and memory users and coding agents, with their owners', true],
     ['ports', 'Listening ports', 'Which ports are open and what holds them', true],
     ['containers', 'Containers', 'Docker containers and their usage. Needs Docker access, which is root-level on most machines', false],
     ['actions', 'Actions', 'Stop processes; start, stop and restart containers. Each one asks for Touch ID on this Mac, and the machine checks it', false],
@@ -493,7 +493,7 @@
       c => c.image && { id: `i:${c.image}`, label: c.image.replace(/:[^:/]*$/, '').split('/').pop(), title: `Containers from ${c.image}`, min: 3 },
       c => c.state !== 'running' && { id: 'stopped', label: 'not running', title: 'Stopped or exited containers' }],
   };
-  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `${p.port}/${p.proto}`, containers: c => c.id };
+  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `o:${p.port}/${p.proto}/${p.addr || ''}/${p.pid || 0}/${p.user || ''}`, containers: c => c.id };
   function chips(all) {
     const scope = `machines:${mtab}`, seen = new Set();
     // "book" as a project and as a name stem is one group, not two chips
@@ -533,6 +533,11 @@
           on && signed(m, 'stack-stop', name, name, ICON.stop, 'Stop', 'danger')])}</tr>`);
     return table([['Stack', '', 'name'], ['Services'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Last ran', '', 'on'], ['']], rows, 'No Docker Compose stacks match.', 'ctr-table stk-table mstk');
   }
+  function containerItems(m, c) {
+    const on = c.state === 'running';
+    return [on && termItem(m, 'container-shell', c.id, ICON.term, 'Open a shell'), !on && signed(m, 'container-start', c.id, c.name, ICON.play, 'Start'),
+      on && signed(m, 'container-restart', c.id, c.name, ICON.redo, 'Restart'), copyItem(c.id.slice(0, 12), 'ID'), on && signed(m, 'container-stop', c.id, c.name, ICON.stop, 'Stop', 'danger')];
+  }
   function containersBody(m, list, q) {
     const rows = list.filter(c => matches(q, c.name, c.image, c.state, c.project)).map(c => {
       const on = c.state === 'running', sp = m.ctrSpark?.[c.id] || {};
@@ -543,8 +548,7 @@
         ${on ? stat(pctText(c.cpu), sp.cpu, 'var(--accent)', `${c.cpu.toFixed(1)}% of one core`) + stat(bytes(c.mem), sp.mem, '#a78bfa', `${bytes(c.mem)}${c.limit ? ` of ${bytes(c.limit)} allowed` : ''}`)
           + `<td><div class="unet"><span class="code${c.rx < 1 ? ' zero' : ''}">↓ ${rate(c.rx)}</span><span class="code${c.tx < 1 ? ' zero' : ''}">↑ ${rate(c.tx)}</span></div></td>` : '<td><span class="code">—</span></td>'.repeat(3)}
         <td title="${esc(c.status)}">${on ? runChip : `<span class="code">${esc(c.state)}</span>`}</td>
-        ${rowMenu(`mc-${c.id.slice(0, 12)}`, [on && termItem(m, 'container-shell', c.id, ICON.term, 'Open a shell'), !on && signed(m, 'container-start', c.id, c.name, ICON.play, 'Start'),
-          on && signed(m, 'container-restart', c.id, c.name, ICON.redo, 'Restart'), copyItem(c.id.slice(0, 12), 'ID'), on && signed(m, 'container-stop', c.id, c.name, ICON.stop, 'Stop', 'danger')])}</tr>`;
+        ${rowMenu(`mc-${c.id.slice(0, 12)}`, containerItems(m, c))}</tr>`;
     });
     return table([['Name', '', 'name'], ['Image', '', 'image'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Network', '', 'net'], ['Last ran', '', 'state'], ['']], rows, 'No containers match.', 'ctr-table mctr');
   }
@@ -560,7 +564,7 @@
       const rows = sorted(ch.pick(s.processes)).filter(p => matches(q, p.name, p.user, p.pid)).map(p => `<tr data-key="p:${p.pid}"><td><b>${esc(p.name)}</b></td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
         <td class="num"><span class="mcpu"><span class="mcpubar"><i style="width:${(p.cpu / max * 100).toFixed(1)}%"></i></span>${p.cpu.toFixed(1)}%</span></td>
         <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num">${bytes(p.mem)}</td>${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ['']], rows, 'No processes match') + '<p class="hcap mnote">The 20 busiest processes, refreshed every 3 seconds.</p>';
+      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ['']], rows, 'No processes match') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
     }
     if (mtab === 'agents') {
       const rows = sorted(m.agents || []).filter(a => matches(q, a.name, a.user, a.pid, a.state.status)).map(a => `<tr data-key="g:${a.pid}">
@@ -572,12 +576,23 @@
         m.agents?.length ? 'No agents match.' : 'No coding agents running here.', 'mtable magents') + '<p class="hcap mnote">Working means it\'s using CPU. Over SSH DevDock can\'t tell when one is waiting on you.</p>';
     }
     if (mtab === 'ports') {
-      const ch = chips(s.ports);
-      const rows = sorted(ch.pick([...s.ports].sort((a, b) => a.port - b.port))).filter(p => matches(q, p.port, p.name, p.pid))
-        .map(p => `<tr data-key="o:${p.port}"><td class="mono"><b>${p.port}</b></td><td>${esc(p.name || '–')}</td><td class="num dim">${p.pid || ''}</td><td class="dim">${esc(p.proto)}</td>
-          ${rowMenu(`mo-${p.port}-${p.proto}`, [p.proto === 'tcp' && `<button data-u="http://${esc(m.host)}:${p.port}" onclick="closeAllMenus();window.open(this.dataset.u)">${ICON.jump}Open in browser</button>`,
-            copyItem(`${m.host}:${p.port}`, 'address'), p.pid && signed(m, 'process-stop', p.pid, p.name || `port ${p.port}`, ICON.stop, `Stop ${esc(p.name || 'its process')}`, 'danger')])}</tr>`);
-      return ch.html + table([['Port', '', 'port'], ['Process', '', 'name'], ['PID', 'num', 'pid'], ['Protocol', '', 'proto'], ['']], rows, 'Nothing listening matches');
+      const publishers = new Map();
+      const endpoint = (proto, port, addr) => `${proto}/${port}/${addr === '0.0.0.0' || addr === '::' ? '' : addr || ''}`;
+      for (const c of s.containers || []) for (const port of c.ports || []) {
+        const key = endpoint(port.type, port.publicPort, port.ip);
+        // Only offer actions for a unique publisher.
+        publishers.set(key, publishers.has(key) && publishers.get(key) !== c ? null : c);
+      }
+      const ports = s.ports.map(p => {
+        const container = !p.pid && publishers.get(endpoint(p.proto, p.port, p.addr));
+        return { ...p, container, name: container?.name || p.name };
+      });
+      const ch = chips(ports);
+      const rows = sorted(ch.pick(ports.sort((a, b) => a.port - b.port))).filter(p => matches(q, p.port, p.name, p.pid, p.user))
+        .map((p, i) => `<tr data-key="${esc(MKEY.ports(p))}"><td class="mono" title="${esc(p.addr || '')}"><b>${p.port}</b></td><td>${esc(p.name || (p.user ? '' : '–'))}</td><td>${esc(p.user || '')}</td><td class="num dim">${p.pid || ''}</td><td class="dim">${esc(p.proto)}</td>
+          ${rowMenu(`mo-${p.port}-${i}`, [p.proto === 'tcp' && `<button data-u="http://${esc(m.host)}:${p.port}" onclick="closeAllMenus();window.open(this.dataset.u)">${ICON.jump}Open in browser</button>`,
+            copyItem(`${m.host}:${p.port}`, 'address'), ...(p.container ? containerItems(m, p.container) : []), p.pid && signed(m, 'process-stop', p.pid, p.name || `port ${p.port}`, ICON.stop, `Stop ${esc(p.name || 'its process')}`, 'danger')])}</tr>`);
+      return ch.html + table([['Port', '', 'port'], ['Process / container', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['Protocol', '', 'proto'], ['']], rows, 'Nothing listening matches');
     }
     if (mtab === 'containers') {
       if (!s.containers) return `<div class="empty-view">${esc((s.errors || []).find(e => /docker/i.test(e)) || 'No Docker here')}</div>`;

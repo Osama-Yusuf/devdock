@@ -5,11 +5,17 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -66,6 +72,8 @@ type Proc struct {
 }
 
 type Port struct {
+	Addr  string `json:"addr,omitempty"`
+	User  string `json:"user,omitempty"`
 	Port  int    `json:"port"`
 	Proto string `json:"proto"`
 	PID   int    `json:"pid,omitempty"`
@@ -169,10 +177,15 @@ func topProcs(list []Proc, n int) []Proc {
 	if len(list) <= n {
 		return list
 	}
-	// coding agents always ride along: idle ones fall out of the top, and idle is what DevDock watches for
-	top := append([]Proc(nil), list[:n]...)
+	byMem := append([]Proc(nil), list...)
+	sort.SliceStable(byMem, func(i, j int) bool { return byMem[i].Mem > byMem[j].Mem })
+	heavy := map[int]bool{}
+	for _, p := range byMem[:n] {
+		heavy[p.PID] = true
+	}
+	top := list[:n]
 	for _, p := range list[n:] {
-		if codingAgents[p.Name] {
+		if heavy[p.PID] || codingAgents[p.Name] {
 			top = append(top, p)
 		}
 	}
@@ -207,4 +220,120 @@ func addrsOf(name string) []string {
 		out = append(out, x.String())
 	}
 	return out
+}
+
+var versionName = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
+
+func procName(name, command string) string {
+	path, _, _ := strings.Cut(command, "\x00")
+	if versionName.MatchString(filepath.Base(path)) && strings.EqualFold(filepath.Base(filepath.Dir(filepath.Dir(path))), "claude") {
+		return "claude"
+	}
+	return name
+}
+
+func diskUsage(blocks, available, size uint64) (uint64, uint64) {
+	return blocks * size, (blocks - min(available, blocks)) * size
+}
+
+func passwdNames(data string) map[string]string {
+	names := map[string]string{}
+	for _, line := range strings.Split(data, "\n") {
+		f := strings.SplitN(line, ":", 4)
+		if len(f) == 4 {
+			names[f[2]] = f[0]
+		}
+	}
+	return names
+}
+
+func tcpListeners(data string, users map[string]string, sockets map[string]Port) {
+	for _, line := range strings.Split(data, "\n") {
+		p := strings.Fields(line)
+		if len(p) < 10 || p[3] != "0A" {
+			continue
+		}
+		addrHex, hexPort, _ := strings.Cut(p[1], ":")
+		port, err := strconv.ParseUint(hexPort, 16, 16)
+		if err != nil {
+			continue
+		}
+		ip, err := hex.DecodeString(addrHex)
+		if err != nil || (len(ip) != net.IPv4len && len(ip) != net.IPv6len) {
+			continue
+		}
+		for i := 0; i < len(ip); i += 4 { // /proc prints each 32-bit word in host byte order
+			binary.BigEndian.PutUint32(ip[i:], binary.NativeEndian.Uint32(ip[i:]))
+		}
+		user := users[p[7]]
+		if user == "" {
+			user = p[7]
+		}
+		addr := ""
+		if !net.IP(ip).IsUnspecified() {
+			addr = net.IP(ip).String()
+		}
+		sockets[p[9]] = Port{Port: int(port), Proto: "tcp", User: user, Addr: addr}
+	}
+}
+
+func preferIPv4Loopback(rows []Port, seen map[Port]bool) []Port {
+	return slices.DeleteFunc(rows, func(p Port) bool {
+		if p.Addr != "::1" {
+			return false
+		}
+		p.Addr = "127.0.0.1"
+		return seen[p]
+	})
+}
+
+func uniqueListeners(inodes map[string]Port) []Port {
+	seen := map[Port]bool{}
+	var out []Port
+	for _, p := range inodes {
+		if !seen[p] {
+			out = append(out, p)
+			seen[p] = true
+		}
+	}
+	return preferIPv4Loopback(out, seen)
+}
+
+func lsofListeners(data string, command func(int) string) []Port {
+	var out []Port
+	seen := map[Port]bool{}
+	var pid int
+	var name, user string
+	for _, l := range strings.Split(data, "\n") {
+		if l == "" {
+			continue
+		}
+		switch l[0] {
+		case 'p':
+			pid, _ = strconv.Atoi(l[1:])
+			user = ""
+		case 'L':
+			user = l[1:]
+		case 'c':
+			name = l[1:]
+			if versionName.MatchString(name) {
+				name = procName(name, command(pid))
+			}
+		case 'n':
+			addr, number, err := net.SplitHostPort(l[1:])
+			if err != nil {
+				continue
+			}
+			if addr == "*" {
+				addr = ""
+			}
+			port, _ := strconv.Atoi(number)
+			p := Port{Port: port, Proto: "tcp", PID: pid, Name: name, User: user, Addr: addr}
+			if port > 0 && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return preferIPv4Loopback(out, seen)
 }

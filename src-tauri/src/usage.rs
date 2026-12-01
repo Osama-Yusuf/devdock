@@ -183,24 +183,26 @@ impl Usage {
 /// Drops minutes older than `cutoff`, and who's no longer in what's left
 fn prune(dir: &Path, keys: &mut Map<String, Value>, cutoff: i64) -> std::io::Result<()> {
     let path = dir.join(FILE);
-    let mut seen = HashSet::new();
+    let keep = |l: &str| t_of(l).is_some_and(|t| t >= cutoff);
+    // line by line, never the whole file: who's in what stays, and whether anything goes.
+    // A read that fails (invalid UTF-8 too) counts as an empty file, as reading it whole did
+    let (mut seen, mut dropped) = (HashSet::new(), false);
     if let Ok(f) = std::fs::File::open(&path) {
-        let tmp = path.with_extension("tmp");
-        let mut out = std::fs::File::create(&tmp).map(std::io::BufWriter::new);
-        let created = out.is_ok();
-        let mut dropped = false;
         for line in std::io::BufReader::new(f).lines() {
-            // A failed read (including invalid UTF-8) used to yield an empty file.
             let Ok(line) = line else { seen.clear(); dropped = false; break };
-            if !t_of(&line).is_some_and(|t| t >= cutoff) { dropped = true; continue; }
-            if let Ok(w) = &mut out { if let Err(e) = writeln!(w, "{line}") { out = Err(e); } }
+            if !keep(&line) { dropped = true; continue; }
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 for key in v["g"].as_array().into_iter().flatten().filter_map(|e| e[0].as_str()) { seen.insert(key.to_string()); }
             }
         }
-        // A temporary write error matters only if the original actually needs replacing.
-        if dropped { out?.flush()?; std::fs::rename(&tmp, &path)?; }
-        else if created { drop(out); let _ = std::fs::remove_file(tmp); }
+    }
+    // rewritten only when something went, so a young history isn't copied every hour
+    if dropped {
+        let tmp = path.with_extension("tmp");
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        for line in std::io::BufReader::new(std::fs::File::open(&path)?).lines() { let line = line?; if keep(&line) { writeln!(w, "{line}")?; } }
+        w.into_inner().map_err(|e| e.into_error())?;
+        std::fs::rename(tmp, &path)?;
     }
     keys.retain(|k, _| seen.contains(k));
     std::fs::write(dir.join(KEYS), serde_json::to_vec(&*keys)?)

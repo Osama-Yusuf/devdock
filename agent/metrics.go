@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,7 +69,7 @@ func psSeconds(v string) (float64, error) {
 	return total + clock, nil
 }
 
-func (c *Collector) psRows(data string, now int64, secs float64) []Proc {
+func (c *Collector) psRows(data string, now, boot int64, secs float64) []Proc {
 	var out []Proc
 	seen := map[int]uint64{}
 	for _, line := range strings.Split(data, "\n") {
@@ -86,7 +87,7 @@ func (c *Collector) psRows(data string, now int64, secs float64) []Proc {
 		}
 		path := strings.Join(f[6:], " ")
 		ticks := uint64(cpu*100 + 0.5)
-		p := Proc{PID: pid, PPID: ppid, Start: now - int64(age), User: f[2], Mem: rss * 1024, Name: procName(filepath.Base(path), path)}
+		p := Proc{PID: pid, PPID: ppid, Start: max(boot, now-int64(age)), User: f[2], Mem: rss * 1024, Name: procName(filepath.Base(path), path)}
 		if prev, ok := c.prevProc[pid]; ok {
 			p.CPU = rate(ticks, prev, secs)
 		}
@@ -174,13 +175,18 @@ func (c *Collector) diskRates(cur diskCounts, secs float64) *DiskIO {
 }
 
 func (c *Collector) services(root string, secs float64) ([]Service, error) {
-	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+	controllers, err := os.ReadFile(filepath.Join(root, "cgroup.controllers"))
+	if os.IsNotExist(err) || (err == nil && !slices.Contains(strings.Fields(string(controllers)), "memory")) {
+		c.prevService = nil
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	var out []Service
 	seen := map[string]uint64{}
 	var readErr error
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			readErr = err
 			return nil
@@ -199,6 +205,9 @@ func (c *Collector) services(root string, secs float64) ([]Service, error) {
 			return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 		}
 		pids, e := number("pids.current")
+		if os.IsNotExist(e) {
+			return filepath.SkipDir
+		}
 		if e != nil {
 			readErr = e
 			return filepath.SkipDir
@@ -207,6 +216,9 @@ func (c *Collector) services(root string, secs float64) ([]Service, error) {
 			return filepath.SkipDir
 		}
 		mem, e := number("memory.current")
+		if os.IsNotExist(e) {
+			return filepath.SkipDir
+		}
 		if e != nil {
 			readErr = e
 			return filepath.SkipDir

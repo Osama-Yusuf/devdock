@@ -5,10 +5,12 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -155,7 +157,14 @@ func (c *Collector) network(secs float64) ([]Iface, error) {
 
 func (c *Collector) processes(secs float64) ([]Proc, error) {
 	data := cmd("/bin/ps", "-Ao", "pid=,ppid=,user=,etime=,time=,rss=,comm=")
-	return c.psRows(data, time.Now().Unix(), secs), nil
+	var boot int64
+	if c.host != nil {
+		boot = c.host.BootTime
+	} else if raw, err := syscall.Sysctl("kern.boottime"); err == nil && len(raw) >= 8 {
+		// kern.boottime is a timeval; the first native word holds Unix seconds.
+		boot = int64(binary.NativeEndian.Uint64([]byte(raw)))
+	}
+	return c.psRows(data, time.Now().Unix(), boot, secs), nil
 }
 
 func ports() ([]Port, error) {

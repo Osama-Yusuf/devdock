@@ -351,13 +351,17 @@ func TestProcessMetrics(t *testing.T) {
 	}
 	c := NewCollector()
 	row := "13 7 svc 1-02:03:04 12:34.50 8 /some path/svc"
-	got := c.psRows(row, 200000, 0)
+	got := c.psRows(row, 200000, 100000, 0)
 	if len(got) != 1 || got[0].Start != 106216 || got[0].Mem != 8192 || got[0].PPID != 7 || got[0].CPU != 0 {
 		t.Fatal(got)
 	}
-	got = c.psRows(strings.Replace(row, "34.50", "35.00", 1), 200002, 2)
+	got = c.psRows(strings.Replace(row, "34.50", "35.00", 1), 200002, 100000, 2)
 	if got[0].CPU != 25 {
 		t.Fatal(got)
+	}
+	early := c.psRows("1 0 root 19000-00:00:00 0:00.00 8 /kernel", 1700000000, 1699990000, 0)
+	if len(early) != 1 || early[0].Start != 1699990000 {
+		t.Fatal(early)
 	}
 	list := []Proc{{PID: 1, CPU: 4}, {PID: 2, CPU: 1, Mem: 8}, {PID: 3, Mem: 99}}
 	ports := []Port{{PID: 2}, {PID: 2}, {PID: 9}, {}}
@@ -382,8 +386,10 @@ func TestServiceMetrics(t *testing.T) {
 		}
 	}
 	c := NewCollector()
-	if _, err := c.services(root, 0); err == nil {
-		t.Fatal("missing controllers")
+	for _, path := range []string{root, filepath.Join(root, "absent.slice")} {
+		if got, err := c.services(path, 0); err != nil || len(got) != 0 {
+			t.Fatal(got, err)
+		}
 	}
 	put("cgroup.controllers", "cpu memory pids")
 	for _, name := range []string{"a.service", "b.service"} {
@@ -404,6 +410,15 @@ func TestServiceMetrics(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	}
+	put("a.service/memory.current", "invalid")
+	if _, err := c.services(root, 1); err == nil {
+		t.Fatal("invalid memory counter")
+	}
+	put("cgroup.controllers", "cpu pids")
+	if got, err := c.services(root, 1); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+
 }
 
 func TestMachineDiskMetrics(t *testing.T) {
@@ -445,6 +460,7 @@ func TestMachineDiskMetrics(t *testing.T) {
 func TestDockerMetrics(t *testing.T) {
 	d := NewDocker()
 	state := "exited"
+	finishTime := "2020-01-01T00:00:00.123Z"
 	inspects := 0
 	var calls atomic.Int32
 	response := make(chan int, 2)
@@ -452,21 +468,27 @@ func TestDockerMetrics(t *testing.T) {
 		body := ""
 		switch r.URL.Path {
 		case "/system/df":
+			if !slices.Equal(r.URL.Query()["type"], []string{"image", "container", "build-cache"}) {
+				t.Error(r.URL.RawQuery)
+			}
 			calls.Add(1)
 			select {
 			case status := <-response:
+				if status == 409 {
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"message":"a disk usage operation is already running"}`))}, nil
+				}
 				if status != 200 {
 					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 				}
 			case <-time.After(2 * time.Second):
 				return nil, fmt.Errorf("snapshot blocked on disk refresh")
 			}
-			body = `{"Images":[{"Id":"used","Size":20},{"Id":"free","Size":32,"SharedSize":7}],"Containers":[{"ImageID":"used","State":"paused","SizeRw":9},{"State":"exited","SizeRw":11}],"Volumes":[{"UsageData":{"Size":-1}},{"UsageData":{"Size":30,"RefCount":1}},{"UsageData":{"Size":12,"RefCount":0}}],"BuildCache":[{"Size":4},{"Size":6,"InUse":true}]}`
+			body = `{"LayersSize":40,"Images":[{"Id":"used","Size":20},{"Id":"free","Size":32,"SharedSize":7}],"Containers":[{"ImageID":"used","State":"paused","SizeRw":9},{"State":"exited","SizeRw":11}],"BuildCache":[{"Size":4},{"Size":6,"InUse":true}]}`
 		case "/containers/json":
 			body = `[{"Id":"123456789abc","State":"` + state + `","Created":7}]`
 		case "/containers/123456789abc/json":
 			inspects++
-			body = `{"State":{"FinishedAt":"2020-01-01T00:00:00.123Z"}}`
+			body = `{"State":{"FinishedAt":"` + finishTime + `"}}`
 		case "/containers/123456789abc/stats":
 			body = "{}"
 		default:
@@ -500,13 +522,20 @@ func TestDockerMetrics(t *testing.T) {
 	response <- 200
 	awaitRefresh()
 	s := snapshot()
-	wantDisk := DockerDisk{diskBucket{52, 25}, diskBucket{20, 11}, diskBucket{42, 12}, diskBucket{10, 4}}
+	wantDisk := DockerDisk{diskBucket{40, 25}, diskBucket{20, 11}, diskBucket{10, 4}}
 	if s.DockerDisk == nil || *s.DockerDisk != wantDisk || len(s.Errors) != 0 || calls.Load() != 1 {
 		t.Fatal(s, calls.Load())
 	}
+	ageDisk := func(age time.Duration) { d.diskMu.Lock(); d.diskAt = time.Now().Add(-age); d.diskMu.Unlock() }
+	ageDisk(9 * time.Minute)
+	snapshot()
 	d.diskMu.Lock()
-	d.diskAt = time.Now().Add(-time.Minute)
+	refreshing := d.diskRefreshing
 	d.diskMu.Unlock()
+	if refreshing {
+		t.Fatal("early disk refresh")
+	}
+	ageDisk(10 * time.Minute)
 	if stale := snapshot(); stale.DockerDisk != s.DockerDisk || len(stale.Errors) != 0 {
 		t.Fatal(stale)
 	}
@@ -514,6 +543,13 @@ func TestDockerMetrics(t *testing.T) {
 	awaitRefresh()
 	if failed := snapshot(); failed.DockerDisk != s.DockerDisk || !slices.Equal(failed.Errors, []string{"dockerDisk: docker answered 500"}) || calls.Load() != 2 {
 		t.Fatal(failed, calls.Load())
+	}
+	ageDisk(10 * time.Minute)
+	snapshot()
+	response <- 409
+	awaitRefresh()
+	if skipped := snapshot(); skipped.DockerDisk != s.DockerDisk || len(skipped.Errors) != 0 || calls.Load() != 3 {
+		t.Fatal(skipped)
 	}
 	for i, s := range []string{"exited", "exited", "running", "exited"} {
 		state = s
@@ -526,6 +562,39 @@ func TestDockerMetrics(t *testing.T) {
 			t.Fatal(got, err, inspects)
 		}
 	}
+	cached := d.finished["123456789abc"]
+	finishTime = "2020-01-01T00:00:01Z"
+	for _, age := range []time.Duration{9 * time.Minute, 10 * time.Minute} {
+		cached.checked = time.Now().Add(-age)
+		d.finished["123456789abc"] = cached
+		got, err := d.Containers()
+		want := int64(1577836800)
+		if age == 10*time.Minute {
+			want++
+		}
+		if err != nil || len(got) != 1 || got[0].FinishedAt != want {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestDockerImageTotalFallback(t *testing.T) {
+	for _, tc := range []struct {
+		json  string
+		total int64
+	}{
+		{`{"Images":[{"Size":12},{"Size":8}]}`, 20},
+		{`{"LayersSize":0,"Images":[{"Size":12}]}`, 0},
+	} {
+		var df engineDF
+		if err := json.Unmarshal([]byte(tc.json), &df); err != nil {
+			t.Fatal(err)
+		}
+		if got := df.summary().Images.Total; got != tc.total {
+			t.Fatal(got)
+		}
+	}
+
 }
 
 func TestPruneReplies(t *testing.T) {

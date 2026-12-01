@@ -23,8 +23,8 @@ use std::time::Duration;
 
 pub mod pin;
 
-// Agent prune deadline is four minutes, plus ten seconds to write the reply.
-const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+// call doubles this to 300 s, beyond the agent’s 240 s prune plus 10 s to write the reply.
+const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEP: i64 = 15 * 60 * 1000;
 // what people compare by eye: the agent prints the same groups when it installs (agent keyCode)
 const READY: &str = "devdock-install";
@@ -36,7 +36,7 @@ const AGENTS: [&str; 7] = ["claude", "codex", "gemini", "aider", "opencode", "am
 fn action_label(a: &str) -> Option<&'static str> {
     Some(match a {
         "process-stop" | "container-stop" | "stack-stop" => "Stop",
-        "process-hup" => "Reload",
+        "process-hup" => "Send reload signal (SIGHUP) to",
         "docker-prune-images" => "Remove unused images",
         "docker-prune-dangling" => "Remove dangling images",
         "docker-prune-build" => "Remove unused build cache",
@@ -129,7 +129,7 @@ pub fn clean(b: &Value) -> Option<Value> {
     o.insert("services".into(), l(&b["services"], 40, |v| json!({ "name": t(&v["name"], 256), "mem": bytes(&v["mem"]),
         "cpu": bounded(&v["cpu"], 6_553_600.0), "pids": bounded(&v["pids"], i32::MAX as f64) })));
     o.insert("diskIO".into(), obj(&b["diskIO"]).map(|v| json!({"read": bytes(&v["read"]), "write": bytes(&v["write"])})).unwrap_or(Value::Null));
-    o.insert("dockerDisk".into(), obj(&b["dockerDisk"]).map(|v| Value::Object(["images","containers","volumes","buildCache"].into_iter()
+    o.insert("dockerDisk".into(), obj(&b["dockerDisk"]).map(|v| Value::Object(["images","containers","buildCache"].into_iter()
         .map(|k| (k.into(), json!({"total": bytes(&v[k]["total"]), "reclaimable": bytes(&v[k]["reclaimable"])}))).collect())).unwrap_or(Value::Null));
     o.insert("disks".into(), l(&b["disks"], 32, |d| json!({ "mount": t(&d["mount"], 128), "fs": t(&d["fs"], 32), "total": nv(&d["total"]), "used": nv(&d["used"]) })));
     o.insert("net".into(), l(&b["net"], 32, |i| json!({ "name": t(&i["name"], 32), "rx": nv(&i["rx"]), "tx": nv(&i["tx"]),
@@ -298,7 +298,7 @@ fn url(m: &Value, path: &str) -> String {
 /// One HTTPS call to an agent. After pairing, only the certificate it paired with is
 /// accepted: its fingerprint is checked during the handshake, before a single byte is sent.
 async fn call(client: &reqwest::Client, m: &Value, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Resp, String> {
-    let mut req = client.request(method.parse().unwrap(), url(m, path)).timeout(timeout); // a hard deadline, so a dripping server can't hold the poll
+    let mut req = client.request(method.parse().unwrap(), url(m, path)).timeout(timeout * 2); // a hard deadline, so a dripping server can't hold the poll
     if let Some(b) = body { req = req.header("Content-Type", "application/json").body(b.to_string()); }
     let mut res = req.send().await.map_err(|e| pin::describe(&e))?;
     let status = res.status().as_u16();
@@ -649,7 +649,7 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
             }
         };
         let safe: String = what.chars().filter(|ch| ch.is_ascii_alphanumeric() || " _.()/:@-".contains(*ch)).take(80).collect();
-        let reason = format!("{} on {}", format!("{} {safe}", label.to_lowercase()).trim_end(), m.str_of("name"));
+        let reason = format!("{} on {}", format!("{}{} {safe}", label[..1].to_ascii_lowercase(), &label[1..]).trim_end(), m.str_of("name"));
         let sig = keytool(c, &["sign", &paths(&c.data).action_key.to_string_lossy(), &reason], Some(&text)).await?;
         let req = json!({ "action": action, "target": target, "nonce": nonce, "expires": expires, "sig": sig });
         let client = self.client(&master, &m).map_err(|e| ApiErr::new(500, e))?;
@@ -949,7 +949,7 @@ mod tests {
             let bucket = json!({"total":n,"reclaimable":n});
             let svc = json!({"name":"a".repeat(300),"cpu":n,"mem":n,"pids":n});
             let s = clean(&json!({"services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
-                "containers":[{"finishedAt":n}], "dockerDisk":{"images":bucket,"containers":bucket,"volumes":bucket,"buildCache":bucket}})).unwrap();
+                "containers":[{"finishedAt":n}], "dockerDisk":{"images":bucket,"containers":bucket,"buildCache":bucket}})).unwrap();
             let bytes = if large { 9_007_199_254_740_991.0 } else { n };
             let count = if large { i32::MAX as f64 } else { n };
             let stamp = if large { 253_402_300_799.0 } else { n };
@@ -967,7 +967,7 @@ mod tests {
             assert_eq!(s["processes"][0]["start"], num(stamp));
             assert_eq!(s["containers"][0]["finishedAt"], num(stamp));
             assert_eq!(s["diskIO"], json!({"read":num(bytes),"write":num(bytes)}));
-            for k in ["images","containers","volumes","buildCache"] {
+            for k in ["images","containers","buildCache"] {
                 assert_eq!(s["dockerDisk"][k], json!({"total":num(bytes),"reclaimable":num(bytes)}));
             }
         }

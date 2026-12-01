@@ -95,6 +95,10 @@ func (d *Docker) connect() error {
 	return errors.New("no Docker socket found")
 }
 
+const diskUsagePath = "/system/df?type=image&type=container&type=build-cache"
+
+var errDiskBusy = errors.New("disk usage operation is already running")
+
 func dockerGet(client *http.Client, path string, v any) error {
 	r, err := client.Get("http://docker" + path)
 	if err != nil {
@@ -102,6 +106,12 @@ func dockerGet(client *http.Client, path string, v any) error {
 	}
 	defer r.Body.Close()
 	if r.StatusCode != 200 {
+		if path == diskUsagePath {
+			var body struct{ Message string }
+			if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body) == nil && strings.Contains(strings.ToLower(body.Message), errDiskBusy.Error()) {
+				return errDiskBusy
+			}
+		}
 		return fmt.Errorf("docker answered %d", r.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(v)
@@ -168,7 +178,7 @@ func (d *Docker) Containers() ([]Container, error) {
 		}
 		if c.State != "running" && c.State != "" && containerRe.MatchString(c.Id) {
 			cached, ok := d.finished[c.Id]
-			if ok && cached.state == c.State {
+			if ok && cached.state == c.State && time.Since(cached.checked) < 10*time.Minute {
 				finishes[i] = cached
 			} else {
 				wg.Add(1)
@@ -261,11 +271,11 @@ type diskBucket struct {
 type DockerDisk struct {
 	Images     diskBucket `json:"images,omitempty"`
 	Containers diskBucket `json:"containers,omitempty"`
-	Volumes    diskBucket `json:"volumes,omitempty"`
 	BuildCache diskBucket `json:"buildCache,omitempty"`
 }
 type engineDF struct {
-	Images []struct {
+	LayersSize *int64
+	Images     []struct {
 		Id         string
 		Size       int64
 		SharedSize int64
@@ -273,17 +283,6 @@ type engineDF struct {
 	Containers []struct {
 		ImageID, State string
 		SizeRw         int64
-		Mounts         []struct {
-			Name string
-			Type string
-		}
-	}
-	Volumes []struct {
-		Name      string
-		UsageData struct {
-			Size     int64
-			RefCount *int64
-		}
 	}
 	BuildCache []struct {
 		Size  int64
@@ -294,14 +293,8 @@ type engineDF struct {
 func (df *engineDF) summary() *DockerDisk {
 	out := &DockerDisk{}
 	images := map[string]bool{}
-	volumes := map[string]bool{}
 	for _, c := range df.Containers {
 		images[c.ImageID] = true
-		for _, m := range c.Mounts {
-			if m.Type == "volume" {
-				volumes[m.Name] = true
-			}
-		}
 		size := max(0, c.SizeRw)
 		out.Containers.Total += size
 		if c.State != "running" && c.State != "paused" && c.State != "restarting" {
@@ -311,19 +304,12 @@ func (df *engineDF) summary() *DockerDisk {
 	for _, i := range df.Images {
 		out.Images.Total += max(0, i.Size)
 		if !images[i.Id] {
+			// ponytail: layers shared only between unused images are counted once per image
 			out.Images.Reclaimable += max(0, i.Size-max(0, i.SharedSize))
 		}
 	}
-	for _, v := range df.Volumes {
-		size := max(0, v.UsageData.Size)
-		out.Volumes.Total += size
-		used := volumes[v.Name]
-		if refs := v.UsageData.RefCount; refs != nil {
-			used = *refs != 0
-		}
-		if !used {
-			out.Volumes.Reclaimable += size
-		}
+	if df.LayersSize != nil {
+		out.Images.Total = max(0, *df.LayersSize)
 	}
 	for _, b := range df.BuildCache {
 		size := max(0, b.Size)
@@ -339,20 +325,23 @@ func (df *engineDF) summary() *DockerDisk {
 func (d *Docker) diskUsage() (*DockerDisk, error) {
 	d.diskMu.Lock()
 	defer d.diskMu.Unlock()
-	if !d.diskRefreshing && time.Since(d.diskAt) >= time.Minute {
+	if !d.diskRefreshing && time.Since(d.diskAt) >= 10*time.Minute {
 		d.diskRefreshing = true
 		client := &http.Client{Transport: d.client.Transport, Timeout: 30 * time.Second}
 		go func() {
 			var df engineDF
-			err := dockerGet(client, "/system/df", &df)
+			err := dockerGet(client, diskUsagePath, &df)
 			var sample *DockerDisk
 			if err == nil {
 				sample = df.summary()
 			}
 			d.diskMu.Lock()
 			defer d.diskMu.Unlock()
-			if err == nil {
+			if sample != nil {
 				d.disk = sample
+			}
+			if err == errDiskBusy {
+				err = nil
 			}
 			d.diskAt, d.diskErr, d.diskRefreshing = time.Now(), err, false
 		}()
@@ -361,8 +350,9 @@ func (d *Docker) diskUsage() (*DockerDisk, error) {
 }
 
 type finished struct {
-	state string
-	at    int64
+	checked time.Time
+	state   string
+	at      int64
 }
 
 func (d *Docker) inspectFinish(id, state string) (finished, error) {
@@ -374,7 +364,7 @@ func (d *Docker) inspectFinish(id, state string) (finished, error) {
 	if err != nil {
 		return finished{}, err
 	}
-	return finished{state: state, at: max(0, at.Unix())}, nil
+	return finished{checked: time.Now(), state: state, at: max(0, at.Unix())}, nil
 }
 
 func (d *Docker) prune(path string) (uint64, error) {

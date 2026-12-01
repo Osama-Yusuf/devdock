@@ -235,3 +235,57 @@ func TestIdleCodingAgentsStayInTheList(t *testing.T) {
 		t.Fatalf("got %+v", top)
 	}
 }
+
+func TestListenerUsers(t *testing.T) {
+	users := passwdNames("root:x:0:0::/:/bin/sh\nsvc:x:101:101::/:/bin/false")
+	sockets := map[string]Port{}
+	tcpListeners("0: 0100007F:1F90 0:0 0A 0:0 0:0 0 101 0 222\n1: 0:0016 0:0 0A 0:0 0:0 0 999 0 333\n2: 0:0001 0:0 01 0:0 0:0 0 0 0 444", users, sockets)
+	if len(sockets) != 2 || sockets["222"] != (Port{Port: 8080, Proto: "tcp", User: "svc"}) || sockets["333"].User != "999" {
+		t.Fatal(sockets)
+	}
+}
+
+func TestTopMemoryAndCPU(t *testing.T) {
+	list := []Proc{{PID: 1, CPU: 9, Mem: 8}, {PID: 2, CPU: 7}, {PID: 3, Mem: 9}, {PID: 4, Name: "claude"}, {PID: 5}}
+	got := topProcs(list, 2)
+	if len(got) != 4 || got[0].PID != 1 || got[1].PID != 2 || got[2].PID != 3 || got[3].PID != 4 {
+		t.Fatal(got)
+	}
+}
+
+func TestClaudeVersionName(t *testing.T) {
+	path := "/home/dev/.local/share/claude/versions/2.1.322"
+	for _, cmd := range []string{path, path + "\x00--flag\x00"} {
+		if procName("2.1.322", cmd) != "claude" {
+			t.Fatal(cmd)
+		}
+	}
+	for _, cmd := range []string{path + "-beta", "/opt/other/versions/2.1.322", "/bin/tool\x00" + path} {
+		if procName("other", cmd) != "other" {
+			t.Fatal(cmd)
+		}
+	}
+}
+
+func TestDiskAvailable(t *testing.T) {
+	total, used := diskUsage(100, 5, 4096)
+	if total != 100*4096 || used != 95*4096 || total-used != 5*4096 {
+		t.Fatal(total, used)
+	}
+}
+
+type fixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestContainerPublishedPorts(t *testing.T) {
+	d := NewDocker()
+	d.client = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		body := `[{"Id":"123456789abc","Ports":[{"PrivatePort":80},{"PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"PublicPort":5353,"Type":"udp"}]}]`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	list, err := d.Containers()
+	if err != nil || len(list) != 1 || len(list[0].Ports) != 2 || list[0].Ports[0] != (publishedPort{8080, "tcp"}) || list[0].Ports[1] != (publishedPort{5353, "udp"}) {
+		t.Fatal(list, err)
+	}
+}

@@ -8,8 +8,12 @@ import (
 	"encoding/hex"
 	"net"
 	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -66,6 +70,7 @@ type Proc struct {
 }
 
 type Port struct {
+	User  string `json:"user,omitempty"`
 	Port  int    `json:"port"`
 	Proto string `json:"proto"`
 	PID   int    `json:"pid,omitempty"`
@@ -169,10 +174,15 @@ func topProcs(list []Proc, n int) []Proc {
 	if len(list) <= n {
 		return list
 	}
-	// coding agents always ride along: idle ones fall out of the top, and idle is what DevDock watches for
-	top := append([]Proc(nil), list[:n]...)
+	byMem := append([]Proc(nil), list...)
+	sort.SliceStable(byMem, func(i, j int) bool { return byMem[i].Mem > byMem[j].Mem })
+	heavy := map[int]bool{}
+	for _, p := range byMem[:n] {
+		heavy[p.PID] = true
+	}
+	top := list[:n]
 	for _, p := range list[n:] {
-		if codingAgents[p.Name] {
+		if heavy[p.PID] || codingAgents[p.Name] {
 			top = append(top, p)
 		}
 	}
@@ -207,4 +217,48 @@ func addrsOf(name string) []string {
 		out = append(out, x.String())
 	}
 	return out
+}
+
+var versionName = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
+
+func procName(name, command string) string {
+	path, _, _ := strings.Cut(command, "\x00")
+	if versionName.MatchString(filepath.Base(path)) && strings.EqualFold(filepath.Base(filepath.Dir(filepath.Dir(path))), "claude") {
+		return "claude"
+	}
+	return name
+}
+
+func diskUsage(blocks, available, size uint64) (uint64, uint64) {
+	return blocks * size, (blocks - min(available, blocks)) * size
+}
+
+func passwdNames(data string) map[string]string {
+	names := map[string]string{}
+	for _, line := range strings.Split(data, "\n") {
+		f := strings.SplitN(line, ":", 4)
+		if len(f) == 4 {
+			names[f[2]] = f[0]
+		}
+	}
+	return names
+}
+
+func tcpListeners(data string, users map[string]string, sockets map[string]Port) {
+	for _, line := range strings.Split(data, "\n") {
+		p := strings.Fields(line)
+		if len(p) < 10 || p[3] != "0A" {
+			continue
+		}
+		_, hexPort, _ := strings.Cut(p[1], ":")
+		port, err := strconv.ParseUint(hexPort, 16, 16)
+		if err != nil {
+			continue
+		}
+		user := users[p[7]]
+		if user == "" {
+			user = p[7]
+		}
+		sockets[p[9]] = Port{Port: int(port), Proto: "tcp", User: user}
+	}
 }

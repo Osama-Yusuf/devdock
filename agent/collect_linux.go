@@ -160,8 +160,8 @@ func disks() ([]Disk, error) {
 			continue
 		}
 		seen[p[0]] = true
-		bs := uint64(st.Bsize)
-		out = append(out, Disk{Mount: p[1], FS: p[2], Total: st.Blocks * bs, Used: (st.Blocks - st.Bfree) * bs})
+		total, used := diskUsage(st.Blocks, st.Bavail, uint64(st.Bsize))
+		out = append(out, Disk{Mount: p[1], FS: p[2], Total: total, Used: used})
 	}
 	return out, nil
 }
@@ -253,7 +253,11 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 		if u := kv(d+"/status", ":")["Uid"]; u != "" {
 			uid = strings.Fields(u)[0]
 		}
-		list = append(list, Proc{PID: pid, Name: stat[open+1 : close], User: userName(uid), CPU: cpu, Mem: rss * page})
+		name := stat[open+1 : close]
+		if versionName.MatchString(name) {
+			name = procName(name, readFile(d+"/cmdline"))
+		}
+		list = append(list, Proc{PID: pid, Name: name, User: userName(uid), CPU: cpu, Mem: rss * page})
 	}
 	c.prevProc = seen
 	return topProcs(list, 20), nil
@@ -262,42 +266,30 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 // Listening TCP ports from /proc/net/tcp{,6}; the owning process only when its file
 // descriptors are readable (the agent's own user, unless it runs with more rights).
 func ports() ([]Port, error) {
-	inodes := map[string]int{} // socket inode -> port
+	inodes := map[string]Port{}
+	users := passwdNames(readFile("/etc/passwd"))
 	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		lines := strings.Split(readFile(f), "\n")
-		for _, l := range lines[min(1, len(lines)):] {
-			p := strings.Fields(l)
-			if len(p) < 10 || p[3] != "0A" { // 0A = LISTEN
-				continue
-			}
-			_, hexPort, _ := strings.Cut(p[1], ":")
-			n, _ := strconv.ParseUint(hexPort, 16, 32)
-			inodes[p[9]] = int(n)
-		}
+		tcpListeners(readFile(f), users, inodes)
 	}
-	owner := map[int]Port{}
 	fds, _ := filepath.Glob("/proc/[0-9]*/fd/*")
 	for _, fd := range fds {
 		l, err := os.Readlink(fd)
 		if err != nil || !strings.HasPrefix(l, "socket:[") {
 			continue
 		}
-		if port, ok := inodes[l[8:len(l)-1]]; ok {
-			pid, _ := strconv.Atoi(strings.Split(fd, "/")[2])
-			owner[port] = Port{Port: port, Proto: "tcp", PID: pid, Name: readFile(fmt.Sprintf("/proc/%d/comm", pid))}
+		inode := l[8 : len(l)-1]
+		if p, ok := inodes[inode]; ok {
+			p.PID, _ = strconv.Atoi(strings.Split(fd, "/")[2])
+			p.Name = readFile(fmt.Sprintf("/proc/%d/comm", p.PID))
+			inodes[inode] = p
 		}
 	}
-	seen := map[int]bool{}
+	seen := map[Port]bool{}
 	var out []Port
-	for _, port := range inodes {
-		if seen[port] {
-			continue
-		}
-		seen[port] = true
-		if p, ok := owner[port]; ok {
+	for _, p := range inodes {
+		if !seen[p] {
 			out = append(out, p)
-		} else {
-			out = append(out, Port{Port: port, Proto: "tcp"})
+			seen[p] = true
 		}
 	}
 	return out, nil

@@ -42,11 +42,12 @@ type CPU struct {
 }
 
 type Mem struct {
-	Total     uint64 `json:"total"`
-	Used      uint64 `json:"used"`
-	Available uint64 `json:"available"`
-	SwapTotal uint64 `json:"swapTotal"`
-	SwapUsed  uint64 `json:"swapUsed"`
+	Total     uint64  `json:"total"`
+	Used      uint64  `json:"used"`
+	Cache     *uint64 `json:"cache,omitempty"`
+	Available uint64  `json:"available"`
+	SwapTotal uint64  `json:"swapTotal"`
+	SwapUsed  uint64  `json:"swapUsed"`
 }
 
 type Disk struct {

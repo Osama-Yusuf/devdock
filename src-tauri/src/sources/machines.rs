@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub mod pin;
+mod history;
 
 // call doubles this to 300 s, beyond the agent’s 240 s prune plus 10 s to write the reply.
 const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
@@ -121,7 +122,9 @@ pub fn clean(b: &Value) -> Option<Value> {
         o.insert("cpu".into(), json!({ "usage": nv(&c["usage"]), "load": load }));
     }
     if let Some(m) = obj(&b["mem"]) {
-        o.insert("mem".into(), json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) }));
+        let mut mem = json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) });
+        if !m["cache"].is_null() { mem["cache"] = nv(&m["cache"]); }
+        o.insert("mem".into(), mem);
     }
     let bounded = |x: &Value, cap: f64| num(n(x).clamp(0.0, cap));
     let bytes = |x: &Value| bounded(x, 9_007_199_254_740_991.0);
@@ -213,6 +216,8 @@ struct AgentSt { first_seen: i64, busy_since: Option<i64>, idle_since: Option<i6
 
 #[derive(Default)]
 struct Live {
+    minute_at: Option<i64>,
+    pruned: (i64, u64),
     snap: Option<Value>,
     at: Option<i64>,
     error: Option<String>,
@@ -223,7 +228,7 @@ struct Live {
 }
 
 #[derive(Default)]
-pub struct Machines { master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
+pub struct Machines { paired: Mutex<Option<Arc<[Value]>>>, master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
 
 struct Paths { dir: PathBuf, key: PathBuf, cert: PathBuf, file: PathBuf, pics: PathBuf, action_key: PathBuf }
 fn paths(data: &Path) -> Paths {
@@ -247,10 +252,24 @@ fn load(data: &Path) -> Vec<Value> {
 }
 fn save(c: &Ctx, list: &[Value]) -> ApiResult<()> {
     if c.demo { return Ok(()); } // the demo never touches your real machines
-    let p = paths(&c.data);
+    save_locked(&c.data, list, &mut c.sources.machines.paired.lock().unwrap())
+}
+fn save_locked(dir: &Path, list: &[Value], paired: &mut Option<Arc<[Value]>>) -> ApiResult<()> {
+    let p = paths(dir);
     let tmp = p.file.with_extension("json.tmp");
     mkdir(&p.dir).and_then(|_| write_private(&tmp, serde_json::to_string_pretty(list).unwrap().as_bytes())).and_then(|_| std::fs::rename(&tmp, &p.file))
-        .map_err(|e| ApiErr::new(500, format!("Could not save your machines: {e}")))
+        .map_err(|e| ApiErr::new(500, format!("Could not save your machines: {e}")))?;
+    *paired = Some(history::paired(list));
+    Ok(())
+}
+fn merge_pairings(list: &mut [Value], results: Vec<(Value, Value)>) {
+    for (token, paired) in results {
+        if let Some(m) = list.iter_mut().find(|m| m["id"] == paired["id"] && m["token"] == token && !has(m, "agentFp")
+            && m["host"] == paired["host"] && m["port"] == paired["port"]) {
+            for k in ["agentFp", "agentCert", "pairedAt", "confirmed"] { m[k] = paired[k].clone(); }
+            m.as_object_mut().unwrap().remove("token");
+        }
+    }
 }
 fn find<'a>(list: &'a mut [Value], id: &str) -> ApiResult<&'a mut Value> {
     list.iter_mut().find(|m| m.str_of("id") == id).ok_or_else(|| ApiErr::gone("That machine is gone"))
@@ -431,34 +450,45 @@ impl Machines {
         let now = now_ms();
         // pending machines pair first (rare, and pairing writes the list)
         let mut pending: HashMap<String, String> = HashMap::new();
-        let mut changed = false;
+        let mut results = Vec::new();
         for m in list.iter_mut().filter(|m| !has(m, "agentFp")) {
+            let token = m["token"].clone();
             match self.try_pair(&master, m).await? {
                 Some(note) => { pending.insert(m.str_of("id").to_string(), note); }
-                None => changed = true,
+                None => results.push((token, m.clone())),
             }
         }
-        if changed { save(c, &list)?; }
-        let polls = list.iter().filter(|m| !pending.contains_key(m.str_of("id")) && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
+        if !results.is_empty() {
+            let mut paired = self.paired.lock().unwrap();
+            list = load(&c.data);
+            merge_pairings(&mut list, results);
+            save_locked(&c.data, &list, &mut paired)?;
+        }
+        let polls = list.iter().filter(|m| has(m, "agentFp") && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
         futures_util::future::join_all(polls).await;
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
         Ok(json!({ "masterFp": master.fp, "machines": out }))
+    }
+
+    async fn snapshot(client: &reqwest::Client, m: &Value) -> Result<Value, String> {
+        let r = call(client, m, "GET", "/v1/snapshot", None, secs(4)).await?;
+        if r.status != 200 {
+            return Err(r.body.as_ref().and_then(|b| b["error"].as_str()).map(String::from).unwrap_or_else(|| format!("answered {}", r.status)));
+        }
+        r.body.as_ref().and_then(clean).ok_or_else(|| "Invalid snapshot".to_string())
     }
 
     /// Read the machine's snapshot and keep its history
     async fn poll(&self, master: &Master, m: &Value, now: i64) {
         let id = m.str_of("id").to_string();
         let got = match self.client(master, m) {
-            Ok(cl) => call(&cl, m, "GET", "/v1/snapshot", None, secs(4)).await.and_then(|r| {
-                if r.status == 200 { Ok(r.body.unwrap_or(Value::Null)) } else { Err(r.body.as_ref().and_then(|b| b["error"].as_str()).map(String::from).unwrap_or_else(|| format!("answered {}", r.status))) }
-            }),
+            Ok(cl) => Self::snapshot(&cl, m).await,
             Err(e) => Err(e),
         };
         let mut live = self.live.lock().unwrap();
         let st = live.entry(id).or_default();
         match got {
-            Ok(body) => {
-                let snap = clean(&body).unwrap_or(json!({}));
+            Ok(snap) => {
                 record(st, &snap, now);
                 watch_procs(st, &snap, now);
                 st.snap = Some(snap);
@@ -481,10 +511,10 @@ impl Machines {
         base.insert("pairedAt".into(), or_null("pairedAt"));
         base.insert("ssh".into(), json!(m.str_of("ssh")));
         let with = |mut extra: Value| { for (k, v) in &base { if extra.get(k).is_none() { extra[k] = v.clone(); } } extra };
-        if let Some(note) = pending {
+        if !has(m, "agentFp") {
             let mut v = Value::Object(base.clone());
             v["status"] = json!("pending");
-            v["note"] = json!(note);
+            v["note"] = json!(pending.map(String::as_str).unwrap_or("Waiting for the agent…"));
             v["expires"] = json!(m["addedAt"].as_i64().unwrap_or(0) + 3_600_000);
             v["command"] = json!(Self::install_command(c, master, m, false));
             return v;
@@ -538,6 +568,7 @@ impl Machines {
                 let m = find(&mut list, p.str_of("id"))?;
                 Ok(json!({ "target": ssh_target(&json!({ "host": m["host"] }), ssh_config) }))
             }
+            "usage" => self.usage(c, p).await,
             "nearby" => self.nearby(c).await,
             "add" => self.add(c, p).await,
             "act" => self.act(c, p).await,
@@ -580,9 +611,10 @@ impl Machines {
     }
 
     fn forget(&self, c: &Ctx, list: Vec<Value>, id: &str) -> ApiResult<Value> {
+        save(c, &list.into_iter().filter(|m| m.str_of("id") != id).collect::<Vec<_>>())?;
         self.live.lock().unwrap().remove(id);
         let _ = std::fs::remove_file(paths(&c.data).pics.join(format!("{id}.png")));
-        save(c, &list.into_iter().filter(|m| m.str_of("id") != id).collect::<Vec<_>>())?;
+        history::remove(&c.data, id).map_err(|e| ApiErr::new(500, e.to_string()))?;
         Ok(json!({}))
     }
 
@@ -966,7 +998,8 @@ mod tests {
 
     #[test]
     fn remote_metrics_are_optional_and_bounded() {
-        let absent = clean(&json!({"processes":[{}], "containers":[{}]})).unwrap();
+        let absent = clean(&json!({"mem":{"total":100}, "processes":[{}], "containers":[{}]})).unwrap();
+        assert!(absent["mem"].get("cache").is_none());
         assert_eq!(absent["services"], json!([]));
         assert!(absent["diskIO"].is_null() && absent["dockerDisk"].is_null());
         assert_eq!(absent["processes"][0]["ppid"], 0);
@@ -976,11 +1009,12 @@ mod tests {
         for (n, large) in [(7.0, false), (1e24, true)] {
             let bucket = json!({"total":n,"reclaimable":n});
             let svc = json!({"name":"a".repeat(300),"cpu":n,"mem":n,"pids":n});
-            let s = clean(&json!({"services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
+            let s = clean(&json!({"mem":{"cache":n}, "services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
                 "containers":[{"finishedAt":n}], "dockerDisk":{"images":bucket,"containers":bucket,"buildCache":bucket}})).unwrap();
             let bytes = if large { 9_007_199_254_740_991.0 } else { n };
             let count = if large { i32::MAX as f64 } else { n };
             let stamp = if large { 253_402_300_799.0 } else { n };
+            assert_eq!(s["mem"]["cache"], num(n));
             assert_eq!(s["services"].as_array().unwrap().len(), 40);
             let service = &s["services"][0];
             assert_eq!(service["name"].as_str().unwrap().len(), 256);
@@ -1122,6 +1156,18 @@ mod tests {
         assert_eq!(crash["severity"], "critical");
         st.at = Some(now);
         assert_eq!(attention(&m, &mut st, "offline", now)[0]["type"], "offline");
+    }
+
+    #[test]
+    fn pairing_preserves_concurrent_edits_and_removals() {
+        let result = |id| (json!("original"), json!({"id":id,"agentFp":"fp","confirmed":false}));
+        let mut list = vec![json!({"id":"keep","token":"original","name":"renamed"}), json!({"id":"retry","token":"new"})];
+        merge_pairings(&mut list, vec![result("gone"), result("keep"), result("retry")]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["name"], "renamed");
+        assert_eq!(list[0]["agentFp"], "fp");
+        assert!(list[0].get("token").is_none());
+        assert_eq!(list[1], json!({"id":"retry","token":"new"}));
     }
 
     #[test]

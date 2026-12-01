@@ -81,7 +81,9 @@ func memory() (*Mem, error) {
 	pages := map[string]uint64{}
 	for _, l := range strings.Split(vm, "\n") {
 		if k, v, ok := strings.Cut(l, ":"); ok {
-			pages[k], _ = strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(v), "."), 10, 64)
+			if n, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(v), "."), 10, 64); err == nil {
+				pages[k] = n
+			}
 		}
 	}
 	counts := strings.Fields(cmd("/usr/sbin/sysctl", "-n", "hw.memsize", "vm.page_pageable_internal_count", "vm.page_purgeable_count"))
@@ -93,6 +95,10 @@ func memory() (*Mem, error) {
 	purgeable, _ := strconv.ParseUint(counts[2], 10, 64)
 	used := (internal - min(internal, purgeable) + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * page
 	out := &Mem{Total: total, Used: min(used, total)}
+	if n, ok := pages["File-backed pages"]; ok && page > 0 {
+		cache := n * page
+		out.Cache = &cache
+	}
 	out.Available = total - out.Used
 	sw := cmd("/usr/sbin/sysctl", "-n", "vm.swapusage") // "total = 2048.00M  used = 1024.50M  free = ..."
 	mb := func(k string) uint64 {

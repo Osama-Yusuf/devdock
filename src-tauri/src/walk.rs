@@ -98,13 +98,14 @@ impl Tree {
 
     /// None for a missing, older or damaged file: the page just offers a scan
     pub fn load(path: &std::path::Path) -> Option<(Tree, [i64; 3])> {
-        let b = std::fs::read(path).ok()?;
-        let mut r = Rd { b: &b, at: 0 };
-        if r.take(6)? != MAGIC { return None; }
+        let f = std::fs::File::open(path).ok()?;
+        let file_len = f.metadata().ok()?.len() as usize;
+        let mut r = Rd(std::io::BufReader::new(f));
+        if &r.take()? != MAGIC { return None; }
         let meta = [r.u64()? as i64, r.u64()? as i64, r.u64()? as i64];
         let show = r.str()?;
         let len = r.u32()? as usize;
-        let mut nodes = Vec::with_capacity(len.min(b.len() / 60));
+        let mut nodes = Vec::with_capacity(len.min(file_len / 60));
         for _ in 0..len {
             let name = r.str()?.into();
             let v: Vec<u64> = (0..7).map(|_| r.u64()).collect::<Option<_>>()?;
@@ -122,12 +123,20 @@ impl Tree {
     }
 }
 
-struct Rd<'a> { b: &'a [u8], at: usize }
-impl<'a> Rd<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> { let s = self.b.get(self.at..self.at.checked_add(n)?)?; self.at += n; Some(s) }
-    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?)) }
-    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
-    fn str(&mut self) -> Option<String> { let n = self.u32()? as usize; String::from_utf8(self.take(n)?.to_vec()).ok() }
+struct Rd(std::io::BufReader<std::fs::File>);
+impl Rd {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        use std::io::Read;
+        let mut b = [0; N]; self.0.read_exact(&mut b).ok()?; Some(b)
+    }
+    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take()?)) }
+    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take()?)) }
+    fn str(&mut self) -> Option<String> {
+        use std::io::Read;
+        let n = self.u32()? as u64;
+        let mut s = String::new();
+        (self.0.by_ref().take(n).read_to_string(&mut s).ok()? as u64 == n).then_some(s)
+    }
 }
 
 struct Shared {
@@ -366,10 +375,23 @@ mod tests {
         }
         assert_eq!(back.find(&format!("{root}/app/node_modules")), Some(nm));
         let bytes = fs::read(&f).unwrap();
-        fs::write(&f, &bytes[..bytes.len() - 3]).unwrap();
-        assert!(Tree::load(&f).is_none(), "cut short");
+        for end in [0, MAGIC.len() - 1, 15, 32, bytes.len() / 2, bytes.len() - 1] {
+            fs::write(&f, &bytes[..end]).unwrap();
+            assert!(Tree::load(&f).is_none(), "cut short at {end}");
+        }
+        let mut extra = bytes.clone();
+        extra.extend_from_slice(b"trailing bytes");
+        fs::write(&f, &extra).unwrap();
+        assert!(Tree::load(&f).is_some());
+        extra[0] ^= 1;
+        fs::write(&f, &extra).unwrap();
+        assert!(Tree::load(&f).is_none(), "bad magic");
         let mut looped = Tree { nodes: back.nodes.clone(), show: back.show.clone() };
         let last = looped.nodes.len() - 1;
+        looped.nodes[0].kids.push(last as u32 + 1);
+        looped.save(&f, [0; 3]).unwrap();
+        assert!(Tree::load(&f).is_none(), "a missing child");
+        looped.nodes[0].kids.pop();
         looped.nodes[1].parent = last as u32;
         looped.save(&f, [0; 3]).unwrap();
         assert!(Tree::load(&f).is_none(), "a parent loop");

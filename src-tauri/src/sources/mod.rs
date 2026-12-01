@@ -48,7 +48,7 @@ pub struct Sources {
     pub home: home::Home,
     pub machines: machines::Machines,
     pub storage: storage::Storage,
-    latest: Mutex<HashMap<&'static str, (String, Arc<str>)>>,
+    latest: Mutex<HashMap<&'static str, Arc<str>>>,
     pokes: [Notify; 9],
 }
 
@@ -112,19 +112,22 @@ impl Sources {
     pub fn poke(&self, id: &str) { if let Some(i) = idx(id) { self.pokes[i].notify_one(); } }
 
     /// The latest message of every source, for a page that just connected
-    pub fn latest(&self) -> Vec<Arc<str>> { self.latest.lock().unwrap().values().map(|(_, m)| m.clone()).collect() }
+    pub fn latest(&self) -> Vec<Arc<str>> { self.latest.lock().unwrap().values().cloned().collect() }
+
+    fn changed(&self, id: &'static str, data: Value) -> Option<Arc<str>> {
+        let mut msg = json!({ "type": "source", "id": id });
+        msg["data"] = data;
+        let msg = msg.to_string();
+        let mut l = self.latest.lock().unwrap();
+        if l.get(id).is_some_and(|m| **m == msg) { return None; }
+        let msg: Arc<str> = msg.into();
+        l.insert(id, msg.clone());
+        Some(msg)
+    }
 
     pub(crate) async fn poll(&self, c: &Ctx, id: &'static str) {
         match self.scan(c, id).await {
-            Ok(data) => {
-                let sig = data.to_string();
-                let mut l = self.latest.lock().unwrap();
-                if l.get(id).is_some_and(|(s, _)| *s == sig) { return; }
-                let msg: Arc<str> = json!({ "type": "source", "id": id, "data": data }).to_string().into();
-                l.insert(id, (sig, msg.clone()));
-                drop(l);
-                c.hub.send(msg);
-            }
+            Ok(data) => { if let Some(msg) = self.changed(id, data) { c.hub.send(msg); } }
             Err(e) => eprintln!("Source {id}: {e}"),
         }
     }
@@ -151,3 +154,19 @@ impl Sources {
 pub fn gone(msg: &str) -> ApiErr { ApiErr::gone(msg) }
 
 pub fn unknown() -> ApiErr { ApiErr::gone("Unknown action") }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_messages_are_sent_and_the_latest_is_kept() {
+        let s = Sources::default();
+        assert!(s.changed("apps", json!([1])).is_some());
+        assert!(s.changed("apps", json!([1])).is_none());
+        let msg = s.changed("apps", json!([2])).unwrap();
+        assert_eq!(&*msg, r#"{"type":"source","id":"apps","data":[2]}"#);
+        assert!(s.changed("apps", json!([2])).is_none());
+        assert_eq!(s.latest(), [msg]);
+    }
+}

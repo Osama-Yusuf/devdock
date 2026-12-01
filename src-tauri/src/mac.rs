@@ -58,28 +58,36 @@ pub fn notify(title: &str, body: &str) {
     center.addNotificationRequest_withCompletionHandler(&req, None);
 }
 
-/// WebKit draws the page on the GPU by default, and then its GPU process holds ~90 MB more each
-/// time the page repaints (Apps does every few seconds), so the total swings by that much. Drawn on
-/// the CPU it looks the same and stays flat, for ~0.2% of a core. Registered, not saved: nothing
-/// lands in your preferences, and if a later WebKit drops the key this does nothing.
-pub fn draw_on_cpu() {
+const OFF: [&str; 2] = ["WebKitDebugAcceleratedDrawingEnabled", "NSAutoFillHeuristicsEnabled"];
+
+/// Defaults for this run only: registered, not saved, so nothing lands in your preferences, and a
+/// key a later macOS drops does nothing.
+/// - WebKit draws the page on the GPU by default, and then its GPU process holds ~90 MB more each
+///   time the page repaints (Apps does every few seconds), so the total swings by that much. Drawn
+///   on the CPU it looks the same and stays flat, for ~0.2% of a core.
+/// - Once the window has focus, AppKit looks for password and contact fields to AutoFill and starts
+///   an 11 MB helper for it. DevDock has none.
+pub fn register_defaults() {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults};
     let no = NSNumber::new_bool(false);
     let v: &AnyObject = &no;
-    let d = NSDictionary::from_slices(&[&*NSString::from_str("WebKitDebugAcceleratedDrawingEnabled")], &[v]);
+    let keys = OFF.map(NSString::from_str);
+    let d = NSDictionary::from_slices(&keys.each_ref().map(|k| &**k), &[v; OFF.len()]);
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webkit_draws_on_the_cpu() {
+    fn gpu_drawing_and_autofill_are_off() {
         use objc2_foundation::{NSString, NSUserDefaults};
-        let key = NSString::from_str("WebKitDebugAcceleratedDrawingEnabled");
         let d = NSUserDefaults::standardUserDefaults();
-        super::draw_on_cpu();
-        assert!(d.objectForKey(&key).is_some());
-        assert!(!d.boolForKey(&key));
+        super::register_defaults();
+        for k in super::OFF {
+            let key = NSString::from_str(k);
+            assert!(d.objectForKey(&key).is_some(), "{k}");
+            assert!(!d.boolForKey(&key), "{k}");
+        }
     }
 }

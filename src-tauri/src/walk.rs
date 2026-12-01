@@ -100,8 +100,8 @@ impl Tree {
     pub fn load(path: &std::path::Path) -> Option<(Tree, [i64; 3])> {
         let f = std::fs::File::open(path).ok()?;
         let file_len = f.metadata().ok()?.len() as usize;
-        let mut r = Rd(std::io::BufReader::new(f));
-        if &r.take()? != MAGIC { return None; }
+        let mut r = Rd { f, left: file_len, b: Vec::new(), at: 0 };
+        if r.take(6)? != MAGIC { return None; }
         let meta = [r.u64()? as i64, r.u64()? as i64, r.u64()? as i64];
         let show = r.str()?;
         let len = r.u32()? as usize;
@@ -123,20 +123,30 @@ impl Tree {
     }
 }
 
-struct Rd(std::io::BufReader<std::fs::File>);
+/// The file a megabyte at a time, so it never sits in memory whole next to the tree it becomes.
+/// `left` is what's still on disk: a damaged length can't make it read or allocate past that.
+struct Rd { f: std::fs::File, left: usize, b: Vec<u8>, at: usize }
 impl Rd {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        use std::io::Read;
-        let mut b = [0; N]; self.0.read_exact(&mut b).ok()?; Some(b)
+    #[inline]
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.b.len() - self.at < n { self.more(n)?; }
+        let s = &self.b[self.at..self.at + n];
+        self.at += n;
+        Some(s)
     }
-    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take()?)) }
-    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take()?)) }
-    fn str(&mut self) -> Option<String> {
+    #[cold]
+    fn more(&mut self, n: usize) -> Option<()> {
         use std::io::Read;
-        let n = self.u32()? as u64;
-        let mut s = String::new();
-        (self.0.by_ref().take(n).read_to_string(&mut s).ok()? as u64 == n).then_some(s)
+        self.b.drain(..self.at);
+        self.at = 0;
+        let want = (n - self.b.len()).max(1 << 20).min(self.left);
+        self.b.reserve_exact(want);
+        self.left -= (&mut self.f).take(want as u64).read_to_end(&mut self.b).ok()?;
+        (self.b.len() >= n).then_some(())
     }
+    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?)) }
+    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
+    fn str(&mut self) -> Option<String> { let n = self.u32()? as usize; String::from_utf8(self.take(n)?.to_vec()).ok() }
 }
 
 struct Shared {

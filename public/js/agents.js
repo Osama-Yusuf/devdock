@@ -171,7 +171,14 @@
     };
     win.classList.add('resizing');
     addEventListener('pointermove', move);
-    addEventListener('pointerup', () => { removeEventListener('pointermove', move); win.classList.remove('resizing'); }, { once: true });
+    const end = () => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', end);
+      removeEventListener('pointercancel', end);
+      win.classList.remove('resizing');
+    };
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
   });
   win.addEventListener('dblclick', e => {
     if (!e.target.classList.contains('aw-grip')) return;

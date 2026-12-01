@@ -289,6 +289,13 @@
   ];
   const STEPS = ['Where', 'Access', 'Install'];
   let found = null; // machines DevDock spotted on this Mac's network, fetched once per open
+  function defaultName(host) {
+    const addr = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    const octets = addr.split('.');
+    if (octets.length === 4 && octets.every(o => /^(0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255)) return host;
+    if (addr.includes(':') && /^[\da-f:.]+$/i.test(addr) && URL.canParse(`http://[${addr}]/`)) return host;
+    return host.split('.')[0];
+  }
   function wizard() {
     const f = adding;
     const steps = `<ol class="mwz-steps">${STEPS.map((t, i) => `<li class="${i < f.step ? 'done' : i === f.step ? 'on' : ''}"><b>${i < f.step ? ICON.check : i + 1}</b>${t}</li>`).join('<i></i>')}</ol>`;
@@ -301,7 +308,7 @@
         oninput="DevDockViews.machines.set('host', this.value)" onkeydown="if(event.key==='Enter')DevDockViews.machines.next()"></label>
       ${found === null ? `<div class="mwz-found dim">Looking for machines nearby…</div>` : sugg.length ? `<div class="mwz-found"><span>Found on this Mac</span>${sugg.map(x => `<button class="mpick ${f.host === x.host ? 'on' : ''}" data-h="${esc(x.host)}" data-n="${esc(x.name)}" onclick="DevDockViews.machines.pickHost(this.dataset.h, this.dataset.n)" title="${esc(x.host)}">${ICON.server}<b>${esc(x.name)}</b><small>${esc(x.from)}</small></button>`).join('')}</div>` : ''}
       <details class="mwz-more" ${f.name || f.port !== '7337' ? 'open' : ''}><summary>Name and port</summary>
-        <div class="mfields2"><label class="mfield"><span>Name</span><input name="name" value="${esc(f.name)}" placeholder="${esc(f.host.split('.')[0] || 'optional')}" maxlength="40" oninput="DevDockViews.machines.set('name', this.value)"></label>
+        <div class="mfields2"><label class="mfield"><span>Name</span><input name="name" value="${esc(f.name)}" placeholder="${esc(defaultName(f.host.trim()) || 'optional')}" maxlength="40" oninput="DevDockViews.machines.set('name', this.value)"></label>
           <label class="mfield"><span>Port</span><input name="port" value="${esc(f.port)}" inputmode="numeric" oninput="DevDockViews.machines.set('port', this.value)"></label></div></details>
       <div class="modal-footer"><button class="hbtn ghost" onclick="DevDockViews.machines.close()">Cancel</button><button class="btn-primary" ${f.host.trim() ? '' : 'disabled'} onclick="DevDockViews.machines.next()">Continue</button></div>`, true);
     }
@@ -774,7 +781,7 @@
       if (!r) return;
       adding = { id: r.id, how: 'ssh', tour: null };
       // show the command right away; the next scan fills in the waiting state
-      DevDock.sourceData.machines.machines.push({ id: r.id, name: f.name.trim() || f.host.trim().split('.')[0], host: f.host.trim(), port: +f.port, color: COLORS[0], status: 'pending', command: r.command, scope, networks: f.networks });
+      DevDock.sourceData.machines.machines.push({ id: r.id, name: f.name.trim() || defaultName(f.host.trim()), host: f.host.trim(), port: +f.port, color: COLORS[0], status: 'pending', command: r.command, scope, networks: f.networks });
       el?.remove();
       renderAdd();
       this.previewTarget(r.id);

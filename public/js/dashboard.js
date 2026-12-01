@@ -745,6 +745,7 @@
       return 'var(--red)';
     }
 
+    // CPU and memory are placeholders here; renderPortRow writes the real values into the .usage-cell tds
     function rowHTML(p) {
       const health = healthMap[p.port] || 'checking';
       const uid = `${p.pid}-${p.port}`;
@@ -833,7 +834,8 @@
     function renderPortRow(tr, p, old) {
       swapPortHTML(tr, rowHTML(p), next => {
         const cpu = p.cpu || 0, mb = p.memMB || 0, mem = formatMem(mb);
-        const cpuCell = next.cells[6], memCell = next.cells[7], bar = memCell.firstElementChild;
+        // The two .usage-cell tds in rowHTML, CPU then memory; found by class so other columns can move
+        const [cpuCell, memCell] = next.querySelectorAll('.usage-cell'), bar = memCell.firstElementChild;
         cpuCell.className = 'usage-cell ' + cpuClass(cpu);
         cpuCell.title = `CPU: ${cpu}%`;
         cpuCell.firstChild.data = cpu.toFixed(1) + '%';

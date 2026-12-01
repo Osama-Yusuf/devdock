@@ -5,18 +5,24 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 func cmd(name string, args ...string) string {
+	out, _ := commandOutput(name, args...)
+	return string(out)
+}
+
+func commandOutput(name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, name, args...).Output()
-	return string(out)
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 func hostInfo() *Host {
@@ -78,9 +84,14 @@ func memory() (*Mem, error) {
 			pages[k], _ = strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(v), "."), 10, 64)
 		}
 	}
-	total, _ := strconv.ParseUint(strings.TrimSpace(cmd("/usr/sbin/sysctl", "-n", "hw.memsize")), 10, 64)
-	// what Activity Monitor calls "Memory Used": app memory, wired, compressed
-	used := (pages["Pages active"] + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * page
+	counts := strings.Fields(cmd("/usr/sbin/sysctl", "-n", "hw.memsize", "vm.page_pageable_internal_count", "vm.page_purgeable_count"))
+	if len(counts) != 3 {
+		return nil, fmt.Errorf("missing memory counters")
+	}
+	total, _ := strconv.ParseUint(counts[0], 10, 64)
+	internal, _ := strconv.ParseUint(counts[1], 10, 64)
+	purgeable, _ := strconv.ParseUint(counts[2], 10, 64)
+	used := (internal - min(internal, purgeable) + pages["Pages wired down"] + pages["Pages occupied by compressor"]) * page
 	out := &Mem{Total: total, Used: min(used, total)}
 	out.Available = total - out.Used
 	sw := cmd("/usr/sbin/sysctl", "-n", "vm.swapusage") // "total = 2048.00M  used = 1024.50M  free = ..."
@@ -123,37 +134,37 @@ func (c *Collector) network(secs float64) ([]Iface, error) {
 	var out []Iface
 	for _, l := range strings.Split(cmd("/usr/sbin/netstat", "-ibn"), "\n") {
 		f := strings.Fields(l)
-		if len(f) < 10 || !strings.HasPrefix(f[2], "<Link#") || !strings.HasPrefix(f[0], "en") {
+		if len(f) < 10 || !strings.HasPrefix(f[2], "<Link#") || (!strings.HasPrefix(f[0], "en") && !strings.HasPrefix(f[0], "utun")) {
 			continue
 		}
 		name := strings.TrimSuffix(f[0], "*")
 		// count from the end: the address column may be empty
 		rx, _ := strconv.ParseUint(f[len(f)-5], 10, 64)
 		tx, _ := strconv.ParseUint(f[len(f)-2], 10, 64)
-		if rx == 0 && tx == 0 {
+		addrs := addrsOf(name)
+		if strings.HasPrefix(name, "utun") && len(addrs) == 0 {
+			continue
+		}
+		if rx == 0 && tx == 0 && !strings.HasPrefix(name, "utun") {
 			continue
 		}
 		prev := c.prevNet[name]
 		c.prevNet[name] = [2]uint64{rx, tx}
-		out = append(out, Iface{Name: name, RX: rate(rx, prev[0], secs), TX: rate(tx, prev[1], secs), Addrs: addrsOf(name)})
+		out = append(out, Iface{Name: name, RX: rate(rx, prev[0], secs), TX: rate(tx, prev[1], secs), Addrs: addrs})
 	}
 	return out, nil
 }
 
 func (c *Collector) processes(secs float64) ([]Proc, error) {
-	var list []Proc
-	for _, l := range strings.Split(cmd("/bin/ps", "-Ao", "pid=,user=,%cpu=,rss=,comm="), "\n") {
-		f := strings.Fields(l)
-		if len(f) < 5 {
-			continue
-		}
-		pid, _ := strconv.Atoi(f[0])
-		cpu, _ := strconv.ParseFloat(f[2], 64)
-		rss, _ := strconv.ParseUint(f[3], 10, 64)
-		path := strings.Join(f[4:], " ")
-		list = append(list, Proc{PID: pid, User: f[1], CPU: cpu, Mem: rss * 1024, Name: procName(filepath.Base(path), path)})
+	data := cmd("/bin/ps", "-Ao", "pid=,ppid=,user=,etime=,time=,rss=,comm=")
+	var boot int64
+	if c.host != nil {
+		boot = c.host.BootTime
+	} else if raw, err := syscall.Sysctl("kern.boottime"); err == nil && len(raw) >= 8 {
+		// kern.boottime is a timeval; the first native word holds Unix seconds.
+		boot = int64(binary.NativeEndian.Uint64([]byte(raw)))
 	}
-	return topProcs(list, 20), nil
+	return c.psRows(data, time.Now().Unix(), boot, secs), nil
 }
 
 func ports() ([]Port, error) {
@@ -161,4 +172,12 @@ func ports() ([]Port, error) {
 	return lsofListeners(data, func(pid int) string {
 		return strings.TrimSpace(cmd("/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid)))
 	}), nil
+}
+
+func machineDiskCounts() (diskCounts, error) {
+	data, err := commandOutput("/usr/sbin/ioreg", "-c", "IOBlockStorageDriver", "-r", "-w0", "-d", "1")
+	if err != nil {
+		return nil, err
+	}
+	return ioRegistry(string(data)), nil
 }

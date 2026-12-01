@@ -23,6 +23,8 @@ use std::time::Duration;
 
 pub mod pin;
 
+// call doubles this to 300 s, beyond the agent’s 240 s prune plus 10 s to write the reply.
+const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEP: i64 = 15 * 60 * 1000;
 // what people compare by eye: the agent prints the same groups when it installs (agent keyCode)
 const READY: &str = "devdock-install";
@@ -34,6 +36,11 @@ const AGENTS: [&str; 7] = ["claude", "codex", "gemini", "aider", "opencode", "am
 fn action_label(a: &str) -> Option<&'static str> {
     Some(match a {
         "process-stop" | "container-stop" | "stack-stop" => "Stop",
+        "process-hup" => "Send reload signal (SIGHUP) to",
+        "docker-prune-images" => "Remove unused images",
+        "docker-prune-dangling" => "Remove dangling images",
+        "docker-prune-build" => "Remove unused build cache",
+        "docker-prune-containers" => "Remove stopped containers",
         "process-kill" => "Force quit",
         "container-start" | "stack-start" => "Start",
         "container-restart" | "stack-restart" => "Restart",
@@ -116,20 +123,32 @@ pub fn clean(b: &Value) -> Option<Value> {
     if let Some(m) = obj(&b["mem"]) {
         o.insert("mem".into(), json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) }));
     }
+    let bounded = |x: &Value, cap: f64| num(n(x).clamp(0.0, cap));
+    let bytes = |x: &Value| bounded(x, 9_007_199_254_740_991.0);
+    let stamp = |x: &Value| bounded(x, 253_402_300_799.0);
+    o.insert("services".into(), l(&b["services"], 40, |v| json!({ "name": t(&v["name"], 256), "mem": bytes(&v["mem"]),
+        "cpu": bounded(&v["cpu"], 6_553_600.0), "pids": bounded(&v["pids"], i32::MAX as f64) })));
+    o.insert("diskIO".into(), obj(&b["diskIO"]).map(|v| json!({"read": bytes(&v["read"]), "write": bytes(&v["write"])})).unwrap_or(Value::Null));
+    o.insert("dockerDisk".into(), obj(&b["dockerDisk"]).map(|v| Value::Object(["images","containers","buildCache"].into_iter()
+        .map(|k| (k.into(), json!({"total": bytes(&v[k]["total"]), "reclaimable": bytes(&v[k]["reclaimable"])}))).collect())).unwrap_or(Value::Null));
     o.insert("disks".into(), l(&b["disks"], 32, |d| json!({ "mount": t(&d["mount"], 128), "fs": t(&d["fs"], 32), "total": nv(&d["total"]), "used": nv(&d["used"]) })));
     o.insert("net".into(), l(&b["net"], 32, |i| json!({ "name": t(&i["name"], 32), "rx": nv(&i["rx"]), "tx": nv(&i["tx"]),
         "addrs": i["addrs"].as_array().map(|a| a.iter().take(16).map(|x| t(x, 64)).collect::<Vec<_>>()).unwrap_or_default() })));
-    o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
+    o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "ppid": bounded(&p["ppid"], i32::MAX as f64), "start": stamp(&p["start"]), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
     o.insert("ports".into(), l(&b["ports"], 256, |p| {
         let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "addr": t(&p["addr"], 64), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
         let pid = int(&p["pid"]);
-        if pid != 0.0 { v["pid"] = num(pid); }
+        if pid != 0.0 {
+            v["pid"] = num(pid);
+            v["cpu"] = bounded(&p["cpu"], 6_553_600.0);
+            v["mem"] = bytes(&p["mem"]);
+        }
         v
     }));
     o.insert("containers".into(), l(&b["containers"], 256, |c| json!({ "id": t(&c["id"], 128), "name": t(&c["name"], 128), "image": t(&c["image"], 200),
         "state": json!(t(&c["state"], 16).as_str().unwrap().chars().filter(|x| x.is_ascii_lowercase()).collect::<String>()), "status": t(&c["status"], 64),
         "ports": l(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": t(&p["type"], 8), "ip": t(&p["ip"], 64) })),
-        "created": nv(&c["created"]), "project": t(&c["project"], 64), "service": t(&c["service"], 64), "dir": t(&c["dir"], 256),
+        "created": nv(&c["created"]), "finishedAt": stamp(&c["finishedAt"]), "project": t(&c["project"], 64), "service": t(&c["service"], 64), "dir": t(&c["dir"], 256),
         "cpu": nv(&c["cpu"]), "mem": nv(&c["mem"]), "limit": nv(&c["limit"]), "rx": nv(&c["rx"]), "tx": nv(&c["tx"]) })));
     o.insert("errors".into(), json!(b["errors"].as_array().map(|a| a.iter().take(16).map(|e| t(e, 200)).collect::<Vec<_>>()).unwrap_or_default()));
     Some(Value::Object(o))
@@ -611,6 +630,8 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
         let label = action_label(action).ok_or_else(|| bad("Unknown action"))?;
         if !has(&m, "agentFp") || m["scope"]["actions"] != json!(true) { return Err(ApiErr::new(403, format!("{} doesn't allow actions", m.str_of("name")))); }
         let target = match &p["target"] { Value::Null => String::new(), Value::String(s) => s.clone(), v => v.to_string() };
+        let prune = action.starts_with("docker-prune-");
+        if prune && (!target.is_empty() || m["scope"]["containers"] != json!(true)) { return Err(bad("Cleanup requires shared containers and an empty target")); }
         let nonce = random_hex(16);
         let expires = now_ms() / 1000 + 60;
         let text = format!("devdock-action-v1\n{}\n{action}\n{target}\n{nonce}\n{expires}", m.str_of("agentFp"));
@@ -619,8 +640,8 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
             let live = self.live.lock().unwrap();
             let s = live.get(m.str_of("id")).and_then(|l| l.snap.clone()).unwrap_or(Value::Null);
             let empty = vec![];
-            if action.starts_with("process") {
-                let name = s["processes"].as_array().unwrap_or(&empty).iter().find(|x| x["pid"] == target).map(|x| x.str_of("name").to_string()).filter(|x| !x.is_empty());
+            if prune { String::new() } else if action.starts_with("process") {
+                let name = s["processes"].as_array().unwrap_or(&empty).iter().find(|x| x["pid"].as_i64().is_some_and(|pid| pid.to_string() == target)).map(|x| x.str_of("name").to_string()).filter(|x| !x.is_empty());
                 format!("{} (pid {target})", name.unwrap_or("process".into()))
             } else if action.starts_with("stack") { format!("stack {target}") } else {
                 let name = s["containers"].as_array().unwrap_or(&empty).iter().find(|x| x.str_of("id") == target || x.str_of("name") == target).map(|x| x.str_of("name").to_string()).filter(|x| !x.is_empty());
@@ -628,12 +649,16 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
             }
         };
         let safe: String = what.chars().filter(|ch| ch.is_ascii_alphanumeric() || " _.()/:@-".contains(*ch)).take(80).collect();
-        let reason = format!("{} {safe} on {}", label.to_lowercase(), m.str_of("name"));
+        let reason = format!("{} on {}", format!("{}{} {safe}", label[..1].to_ascii_lowercase(), &label[1..]).trim_end(), m.str_of("name"));
         let sig = keytool(c, &["sign", &paths(&c.data).action_key.to_string_lossy(), &reason], Some(&text)).await?;
         let req = json!({ "action": action, "target": target, "nonce": nonce, "expires": expires, "sig": sig });
         let client = self.client(&master, &m).map_err(|e| ApiErr::new(500, e))?;
-        let r = call(&client, &m, "POST", "/v1/action", Some(&req), secs(35)).await.map_err(|e| ApiErr::new(500, e))?;
+        let r = call(&client, &m, "POST", "/v1/action", Some(&req), if prune { PRUNE_REQUEST_TIMEOUT } else { secs(35) }).await.map_err(|e| ApiErr::new(500, e))?;
         if r.status != 200 { return Err(bad(r.body.as_ref().and_then(|b| b["error"].as_str()).map(String::from).unwrap_or_else(|| format!("The agent answered {}", r.status)))); }
+        if prune {
+            let freed = r.body.as_ref().and_then(|b| b["spaceReclaimed"].as_u64()).ok_or_else(|| bad("Missing cleanup result"))?;
+            return Ok(json!({"spaceReclaimed": freed}));
+        }
         Ok(json!({}))
     }
 
@@ -903,12 +928,49 @@ mod tests {
         assert_eq!(s["disks"], json!([]));
         assert!(s.get("extra").is_none());
         assert_eq!(clean(&json!("junk")), None);
-        assert_eq!(clean(&json!({ "processes": vec![json!({ "pid": 2 }); 500] })).unwrap()["processes"].as_array().unwrap().len(), 64);
+        assert_eq!(clean(&json!({ "processes": vec![json!({ "pid": 2 }); 600] })).unwrap()["processes"].as_array().unwrap().len(), 64);
         assert_eq!(n(&json!("12")), 12.0);
         assert_eq!(n(&json!(" 0x1A ")), 26.0);
         assert_eq!(n(&json!(true)), 1.0);
         assert_eq!(n(&json!(f64::MAX)), f64::MAX);
         assert_eq!(n(&json!("Infinity")), 0.0);
+    }
+
+    #[test]
+    fn remote_metrics_are_optional_and_bounded() {
+        let absent = clean(&json!({"processes":[{}], "containers":[{}]})).unwrap();
+        assert_eq!(absent["services"], json!([]));
+        assert!(absent["diskIO"].is_null() && absent["dockerDisk"].is_null());
+        assert_eq!(absent["processes"][0]["ppid"], 0);
+        assert_eq!(absent["processes"][0]["start"], 0);
+        assert_eq!(absent["containers"][0]["finishedAt"], 0);
+
+        for (n, large) in [(7.0, false), (1e24, true)] {
+            let bucket = json!({"total":n,"reclaimable":n});
+            let svc = json!({"name":"a".repeat(300),"cpu":n,"mem":n,"pids":n});
+            let s = clean(&json!({"services":vec![svc; 50], "diskIO":{"read":n,"write":n}, "processes":[{"ppid":n,"start":n}], "ports":[{"pid":1,"cpu":n,"mem":n},{"pid":2}],
+                "containers":[{"finishedAt":n}], "dockerDisk":{"images":bucket,"containers":bucket,"buildCache":bucket}})).unwrap();
+            let bytes = if large { 9_007_199_254_740_991.0 } else { n };
+            let count = if large { i32::MAX as f64 } else { n };
+            let stamp = if large { 253_402_300_799.0 } else { n };
+            assert_eq!(s["services"].as_array().unwrap().len(), 40);
+            let service = &s["services"][0];
+            assert_eq!(service["name"].as_str().unwrap().len(), 256);
+            assert_eq!(service["cpu"], num(if large { 6_553_600.0 } else { n }));
+            assert_eq!(service["mem"], num(bytes));
+            assert_eq!(s["ports"][0]["cpu"], service["cpu"]);
+            assert_eq!(s["ports"][0]["mem"], num(bytes));
+            assert_eq!(s["ports"][1]["cpu"], 0);
+            assert_eq!(s["ports"][1]["mem"], 0);
+            assert_eq!(service["pids"], num(count));
+            assert_eq!(s["processes"][0]["ppid"], num(count));
+            assert_eq!(s["processes"][0]["start"], num(stamp));
+            assert_eq!(s["containers"][0]["finishedAt"], num(stamp));
+            assert_eq!(s["diskIO"], json!({"read":num(bytes),"write":num(bytes)}));
+            for k in ["images","containers","buildCache"] {
+                assert_eq!(s["dockerDisk"][k], json!({"total":num(bytes),"reclaimable":num(bytes)}));
+            }
+        }
     }
 
     #[test]

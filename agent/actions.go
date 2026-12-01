@@ -108,13 +108,26 @@ func (a *Agent) action(w http.ResponseWriter, r *http.Request) {
 		reply(w, 403, map[string]string{"error": "refused: " + err.Error()})
 		return
 	}
-	err := a.do(req.Action, req.Target)
+	result := map[string]any{"ok": "true"}
+	var err error
+	if path, ok := prunePaths[req.Action]; ok {
+		if !a.cfg.Scope.Containers || req.Target != "" {
+			err = fmt.Errorf("cleanup requires containers scope and an empty target")
+		} else {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pruneTimeout + 10*time.Second))
+			var freed uint64
+			freed, err = NewDocker().prune(path)
+			result["spaceReclaimed"] = freed
+		}
+	} else {
+		err = a.do(req.Action, req.Target)
+	}
 	log.Printf("action %s %s: %v", req.Action, req.Target, errOr(err, "done")) // the journal is the audit trail
 	if err != nil {
 		reply(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	reply(w, 200, map[string]string{"ok": "true"})
+	reply(w, 200, result)
 }
 
 func errOr(err error, s string) any {
@@ -126,16 +139,19 @@ func errOr(err error, s string) any {
 
 func (a *Agent) do(action, target string) error {
 	switch action {
-	case "process-stop", "process-kill":
-		pid, err := strconv.Atoi(target)
+	case "process-stop", "process-kill", "process-hup":
+		pid, err := strconv.ParseInt(target, 10, 32)
 		if err != nil || pid <= 1 {
 			return fmt.Errorf("bad process id")
 		}
 		sig := syscall.SIGTERM
+		if action == "process-hup" {
+			sig = syscall.SIGHUP
+		}
 		if action == "process-kill" {
 			sig = syscall.SIGKILL
 		}
-		return syscall.Kill(pid, sig)
+		return syscall.Kill(int(pid), sig)
 	case "container-stop", "container-start", "container-restart":
 		if !a.cfg.Scope.Containers {
 			return fmt.Errorf("containers aren't shared on this machine")
@@ -143,7 +159,7 @@ func (a *Agent) do(action, target string) error {
 		if !containerRe.MatchString(target) {
 			return fmt.Errorf("bad container id")
 		}
-		return a.collect.docker.post("/containers/" + target + "/" + action[len("container-"):])
+		return NewDocker().post("/containers/"+target+"/"+action[len("container-"):], nil)
 	case "stack-stop", "stack-start", "stack-restart":
 		// every container of one compose project, by its label; what compose itself would touch
 		if !a.cfg.Scope.Containers {
@@ -152,14 +168,15 @@ func (a *Agent) do(action, target string) error {
 		if !containerRe.MatchString(target) {
 			return fmt.Errorf("bad stack name")
 		}
-		list, err := a.collect.docker.Containers()
+		d := NewDocker()
+		list, err := d.Containers()
 		if err != nil {
 			return err
 		}
 		n := 0
 		for _, c := range list {
 			if c.Project == target {
-				if err := a.collect.docker.post("/containers/" + c.ID + "/" + action[len("stack-"):]); err != nil {
+				if err := d.post("/containers/"+c.ID+"/"+action[len("stack-"):], nil); err != nil {
 					return fmt.Errorf("%s: %v", c.Name, err)
 				}
 				n++

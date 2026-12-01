@@ -304,7 +304,7 @@ func (df *engineDF) summary() *DockerDisk {
 	for _, i := range df.Images {
 		out.Images.Total += max(0, i.Size)
 		if !images[i.Id] {
-			// ponytail: layers shared only between unused images are counted once per image
+			// ponytail: subtracting shared bytes misses layers shared only between unused images
 			out.Images.Reclaimable += max(0, i.Size-max(0, i.SharedSize))
 		}
 	}
@@ -325,7 +325,11 @@ func (df *engineDF) summary() *DockerDisk {
 func (d *Docker) diskUsage() (*DockerDisk, error) {
 	d.diskMu.Lock()
 	defer d.diskMu.Unlock()
-	if !d.diskRefreshing && time.Since(d.diskAt) >= 10*time.Minute {
+	interval := 10 * time.Minute
+	if d.diskErr != nil {
+		interval = time.Minute
+	}
+	if !d.diskRefreshing && time.Since(d.diskAt) >= interval {
 		d.diskRefreshing = true
 		client := &http.Client{Transport: d.client.Transport, Timeout: 30 * time.Second}
 		go func() {
@@ -340,11 +344,11 @@ func (d *Docker) diskUsage() (*DockerDisk, error) {
 			if sample != nil {
 				d.disk = sample
 			}
-			if err == errDiskBusy {
-				err = nil
-			}
 			d.diskAt, d.diskErr, d.diskRefreshing = time.Now(), err, false
 		}()
+	}
+	if d.diskErr == errDiskBusy {
+		return d.disk, nil
 	}
 	return d.disk, d.diskErr
 }

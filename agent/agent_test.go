@@ -544,12 +544,28 @@ func TestDockerMetrics(t *testing.T) {
 	if failed := snapshot(); failed.DockerDisk != s.DockerDisk || !slices.Equal(failed.Errors, []string{"dockerDisk: docker answered 500"}) || calls.Load() != 2 {
 		t.Fatal(failed, calls.Load())
 	}
-	ageDisk(10 * time.Minute)
-	snapshot()
-	response <- 409
-	awaitRefresh()
+	retry := func(status int) {
+		t.Helper()
+		ageDisk(59 * time.Second)
+		snapshot()
+		d.diskMu.Lock()
+		busy := d.diskRefreshing
+		d.diskMu.Unlock()
+		if busy {
+			t.Fatal("disk refresh retried before one minute")
+		}
+		ageDisk(time.Minute)
+		snapshot()
+		response <- status
+		awaitRefresh()
+	}
+	retry(409)
 	if skipped := snapshot(); skipped.DockerDisk != s.DockerDisk || len(skipped.Errors) != 0 || calls.Load() != 3 {
 		t.Fatal(skipped)
+	}
+	retry(200)
+	if recovered := snapshot(); recovered.DockerDisk == nil || *recovered.DockerDisk != wantDisk || len(recovered.Errors) != 0 || calls.Load() != 4 {
+		t.Fatal(recovered, calls.Load())
 	}
 	for i, s := range []string{"exited", "exited", "running", "exited"} {
 		state = s

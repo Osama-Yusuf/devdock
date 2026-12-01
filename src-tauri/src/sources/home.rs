@@ -401,7 +401,7 @@ impl Home {
                 Ok(v)
             }
             "usageInfo" => Ok(c.usage.info(&c.data)),
-            "usageClear" => { c.usage.clear(&c.data); Ok(json!({ "ok": true })) }
+            "usageClear" => { c.usage.clear(&c.data, &c.sources.machines); Ok(json!({ "ok": true })) }
             "usageReveal" => { let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(c.data.join("usage.jsonl")).spawn(); Ok(json!({ "ok": true })) }
             _ => Err(crate::sources::unknown()),
         }

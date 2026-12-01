@@ -252,13 +252,24 @@ fn load(data: &Path) -> Vec<Value> {
 }
 fn save(c: &Ctx, list: &[Value]) -> ApiResult<()> {
     if c.demo { return Ok(()); } // the demo never touches your real machines
-    let p = paths(&c.data);
-    let mut paired = c.sources.machines.paired.lock().unwrap();
+    save_locked(&c.data, list, &mut c.sources.machines.paired.lock().unwrap())
+}
+fn save_locked(dir: &Path, list: &[Value], paired: &mut Option<Arc<[Value]>>) -> ApiResult<()> {
+    let p = paths(dir);
     let tmp = p.file.with_extension("json.tmp");
     mkdir(&p.dir).and_then(|_| write_private(&tmp, serde_json::to_string_pretty(list).unwrap().as_bytes())).and_then(|_| std::fs::rename(&tmp, &p.file))
         .map_err(|e| ApiErr::new(500, format!("Could not save your machines: {e}")))?;
     *paired = Some(history::paired(list));
     Ok(())
+}
+fn merge_pairings(list: &mut [Value], results: Vec<(Value, Value)>) {
+    for (token, paired) in results {
+        if let Some(m) = list.iter_mut().find(|m| m["id"] == paired["id"] && m["token"] == token && !has(m, "agentFp")
+            && m["host"] == paired["host"] && m["port"] == paired["port"]) {
+            for k in ["agentFp", "agentCert", "pairedAt", "confirmed"] { m[k] = paired[k].clone(); }
+            m.as_object_mut().unwrap().remove("token");
+        }
+    }
 }
 fn find<'a>(list: &'a mut [Value], id: &str) -> ApiResult<&'a mut Value> {
     list.iter_mut().find(|m| m.str_of("id") == id).ok_or_else(|| ApiErr::gone("That machine is gone"))
@@ -439,15 +450,21 @@ impl Machines {
         let now = now_ms();
         // pending machines pair first (rare, and pairing writes the list)
         let mut pending: HashMap<String, String> = HashMap::new();
-        let mut changed = false;
+        let mut results = Vec::new();
         for m in list.iter_mut().filter(|m| !has(m, "agentFp")) {
+            let token = m["token"].clone();
             match self.try_pair(&master, m).await? {
                 Some(note) => { pending.insert(m.str_of("id").to_string(), note); }
-                None => changed = true,
+                None => results.push((token, m.clone())),
             }
         }
-        if changed { save(c, &list)?; }
-        let polls = list.iter().filter(|m| !pending.contains_key(m.str_of("id")) && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
+        if !results.is_empty() {
+            let mut paired = self.paired.lock().unwrap();
+            list = load(&c.data);
+            merge_pairings(&mut list, results);
+            save_locked(&c.data, &list, &mut paired)?;
+        }
+        let polls = list.iter().filter(|m| has(m, "agentFp") && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
         futures_util::future::join_all(polls).await;
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
         Ok(json!({ "masterFp": master.fp, "machines": out }))
@@ -494,10 +511,10 @@ impl Machines {
         base.insert("pairedAt".into(), or_null("pairedAt"));
         base.insert("ssh".into(), json!(m.str_of("ssh")));
         let with = |mut extra: Value| { for (k, v) in &base { if extra.get(k).is_none() { extra[k] = v.clone(); } } extra };
-        if let Some(note) = pending {
+        if !has(m, "agentFp") {
             let mut v = Value::Object(base.clone());
             v["status"] = json!("pending");
-            v["note"] = json!(note);
+            v["note"] = json!(pending.map(String::as_str).unwrap_or("Waiting for the agent…"));
             v["expires"] = json!(m["addedAt"].as_i64().unwrap_or(0) + 3_600_000);
             v["command"] = json!(Self::install_command(c, master, m, false));
             return v;
@@ -1139,6 +1156,18 @@ mod tests {
         assert_eq!(crash["severity"], "critical");
         st.at = Some(now);
         assert_eq!(attention(&m, &mut st, "offline", now)[0]["type"], "offline");
+    }
+
+    #[test]
+    fn pairing_preserves_concurrent_edits_and_removals() {
+        let result = |id| (json!("original"), json!({"id":id,"agentFp":"fp","confirmed":false}));
+        let mut list = vec![json!({"id":"keep","token":"original","name":"renamed"}), json!({"id":"retry","token":"new"})];
+        merge_pairings(&mut list, vec![result("gone"), result("keep"), result("retry")]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["name"], "renamed");
+        assert_eq!(list[0]["agentFp"], "fp");
+        assert!(list[0].get("token").is_none());
+        assert_eq!(list[1], json!({"id":"retry","token":"new"}));
     }
 
     #[test]

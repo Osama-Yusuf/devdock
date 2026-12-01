@@ -44,11 +44,11 @@ fn minute(s: &Value, prev: i64, at: i64) -> Option<Value> {
 
 fn stale(at: Option<i64>, now: i64) -> bool { at.is_none_or(|at| now - at > 60_000) }
 
-async fn fallback(at: Option<i64>, now: i64, on: bool, fetch: impl std::future::Future<Output = Option<Value>>) -> Option<Value> {
-    if on && stale(at, now) { fetch.await } else { None }
+async fn fallback(at: Option<i64>, now: i64, on: bool, clients: usize, fetch: impl std::future::Future<Output = Option<Value>>) -> Option<Value> {
+    if on && clients == 0 && stale(at, now) { fetch.await } else { None }
 }
 
-// Release the snapshot lock before the file work. Only housekeeping advances these markers.
+// Release the snapshot lock before the file work.
 fn entry(st: &mut Live, fetched: Option<&Value>, now: i64, days: u64, on: bool) -> (Option<Value>, bool) {
     let sample = st.at.filter(|at| !stale(Some(*at), now)).zip(st.snap.as_ref()).or_else(|| fetched.map(|s| (now, s)));
     let line = if let Some((at, snap)) = sample.filter(|_| on) {
@@ -67,8 +67,13 @@ fn store(path: &Path, (line, prune): (Option<Value>, bool), now: i64, days: u64)
 }
 
 impl Machines {
+    pub(crate) fn reset_minutes(&self) {
+        for st in self.live.lock().unwrap().values_mut() { st.minute_at = None; st.pruned = (0, 0); }
+    }
+
     pub async fn record_minutes(&'static self, c: &'static Ctx) {
         if c.demo { return; }
+        let generation = *c.usage.generation.lock().unwrap();
         let machines = {
             let mut cache = self.paired.lock().unwrap();
             let machines = cache.get_or_insert_with(|| paired(&load(&c.data)));
@@ -82,7 +87,7 @@ impl Machines {
         futures_util::future::join_all(machines.iter().map(|m| async move {
             let id = m.str_of("id");
             let at = self.live.lock().unwrap().get(id).and_then(|s| s.at);
-            let fetched = fallback(at, now, on, async {
+            let fetched = fallback(at, now, on, c.hub.clients(), async {
                 let master = self.master(c).await.ok()?;
                 let client = {
                     let paired = self.paired.lock().unwrap();
@@ -94,6 +99,8 @@ impl Machines {
             let machine = m.clone();
             let id = id.to_owned();
             let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let current = c.usage.generation.lock().unwrap();
+                if *current != generation { return Ok(()); }
                 // Removal updates this list before unlinking the file.
                 let paired = self.paired.lock().unwrap();
                 if !paired.as_deref().unwrap_or_default().contains(&machine) { return Ok(()); }
@@ -165,6 +172,11 @@ mod tests {
             st.at = Some(at); st.snap = Some(sample(cpu));
             store(&path, entry(&mut st, None, at, 7, true), at, 7).unwrap();
         }
+        let machines = Machines::default();
+        machines.live.lock().unwrap().insert(id.into(), st);
+        machines.reset_minutes();
+        let mut st = machines.live.lock().unwrap().remove(id).unwrap();
+        assert!(st.minute_at.is_none());
         let query = |by, mins| Usage::query_file(&path, &Map::new(), by, mins);
         let q = query("cpu",5);
         assert_eq!(q["groups"][0]["name"], "db");
@@ -184,8 +196,8 @@ mod tests {
     #[tokio::test]
     async fn fallback_only_for_a_stale_snapshot_of_a_confirmed_machine() {
         let mut calls = 0;
-        for (at, on, expected) in [(None, false, 0), (Some(30_000), true, 0), (Some(29_999), true, 1), (None, true, 2)] {
-            fallback(at, 90_000, on, async { calls += 1; Some(json!({})) }).await;
+        for (at, on, clients, expected) in [(None, false, 0, 0), (None, true, 1, 0), (Some(30_000), true, 0, 0), (Some(29_999), true, 0, 1), (None, true, 0, 2)] {
+            fallback(at, 90_000, on, clients, async { calls += 1; Some(json!({})) }).await;
             assert_eq!(calls, expected);
         }
         let confirmed = json!({"agentFp":"fp","confirmed":true});
@@ -202,11 +214,12 @@ mod tests {
         assert!(c.sources.machines.paired.lock().unwrap().is_none());
         let id = crate::demo::get("machines")["machines"][0]["id"].clone();
         for by in ["cpu","mem","net","disk"] {
-            let q = c.sources.machines.usage(c,&json!({"id":id,"by":by,"mins":60})).await.unwrap();
+            let q = c.sources.action(c,"machines","usage",&json!({"id":id,"by":by,"mins":60})).await.unwrap();
             assert_eq!(q["covered"], 3600.0);
             if by == "disk" { assert_eq!(q["diskAvailable"],true); }
             else { assert!(q["groups"][0]["spark"].as_array().unwrap().len() > 1); }
         }
+        assert!(futures_util::FutureExt::now_or_never(c.sources.pokes[crate::sources::idx("machines").unwrap()].notified()).is_none());
         let path = file(&dir, id.as_str().unwrap());
         assert!(!path.exists());
         std::fs::create_dir_all(&dir).unwrap();

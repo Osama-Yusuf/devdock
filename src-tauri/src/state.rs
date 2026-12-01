@@ -194,11 +194,17 @@ impl Ctx {
     /// Health of every live port again every 10s while the page is open; the opt-in idle reaper every minute
     pub async fn housekeeping(&'static self) {
         let mut tick = 0u64;
+        let mut machine_minutes: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             tick += 1;
             self.scanner.reprobe(&self.live(), self.hub.clients() > 0); // a probe GETs the dev server's page
-            if tick % 6 == 0 { self.claude.prune(&self.table()); self.reap_idle(); tokio::join!(self.usage.record(self), self.sources.machines.record_minutes(self)); tokio::spawn(self.sources.storage.auto(self, notify)); }
+            if tick % 6 == 0 {
+                self.claude.prune(&self.table()); self.reap_idle();
+                if machine_minutes.as_ref().is_none_or(|t| t.is_finished()) { machine_minutes = Some(tokio::spawn(self.sources.machines.record_minutes(self))); }
+                self.usage.record(self).await;
+                tokio::spawn(self.sources.storage.auto(self, notify));
+            }
         }
     }
 

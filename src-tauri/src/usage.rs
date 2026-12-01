@@ -21,8 +21,9 @@ const KEYS: &str = "usage-keys.json";
 pub(crate) const KEEP: usize = 25; // groups kept a minute, per measure
 const SPARK: usize = 30;
 
+// Clear increments the generation under the write lock so in-flight samples cannot refill history.
 #[derive(Default)]
-pub struct Usage { prev: Mutex<Option<Snap>>, keys: Mutex<Option<Map<String, Value>>>, pruned: Mutex<(i64, u64)>, file: Mutex<()> }
+pub struct Usage { prev: Mutex<Option<Snap>>, keys: Mutex<Option<Map<String, Value>>>, pruned: Mutex<(i64, u64)>, pub(crate) generation: Mutex<u64> }
 
 struct Snap { at: i64, ps: Ps, ticks: Option<CpuTicks>, disk: HashMap<i32, (Option<i64>, (u64, u64))>, iface: Option<(u64, u64)> }
 
@@ -107,22 +108,23 @@ impl Usage {
 
     /// Once a minute, from housekeeping. The file work runs off the async threads.
     pub async fn record(&'static self, c: &'static Ctx) {
+        let generation = *self.generation.lock().unwrap();
         let (net, net_secs) = c.sources.home.top.net.take(); // always, so nothing piles up while it's off
         if c.demo { return; }
         let s = c.settings.get();
         c.sources.home.top.net.keep(s["netAlways"] == json!(true) && s["usageHistory"] != json!(false));
         let days = s["usageDays"].as_u64().unwrap_or(1).clamp(1, 7);
-        let entry = if s["usageHistory"] == json!(false) { *self.prev.lock().unwrap() = None; None } else { self.minute(c, net, net_secs).await };
+        let entry = if s["usageHistory"] == json!(false) { *self.prev.lock().unwrap() = None; None } else { self.minute(c, generation, net, net_secs).await };
         // the retention holds while it's off too
         let dir = c.data.clone();
-        match tokio::task::spawn_blocking(move || self.store(&dir, entry, days)).await {
+        match tokio::task::spawn_blocking(move || self.store(&dir, generation, entry, days)).await {
             Ok(Err(e)) => eprintln!("usage history: {e}"),
             Err(e) => eprintln!("usage history: {e}"),
             _ => {}
         }
     }
 
-    async fn minute(&self, c: &Ctx, net: HashMap<i32, (String, (u64, u64))>, net_secs: f64) -> Option<(Value, Vec<(String, Value)>)> {
+    async fn minute(&self, c: &Ctx, generation: u64, net: HashMap<i32, (String, (u64, u64))>, net_secs: f64) -> Option<(Value, Vec<(String, Value)>)> {
         let ps = top::parse_ps(&crate::util::run("/bin/ps", &["-A", "-o", "pid=,uid=,time=,rss=,comm="], crate::util::secs(5)).await.stdout);
         if ps.is_empty() { return None; }
         let iface = match crate::sources::home::default_iface().await { Some(i) => sys::iface_bytes(&i), None => None };
@@ -133,17 +135,19 @@ impl Usage {
         };
         // with no page open the app and agent lists aren't kept up: refresh them for the grouping
         if c.hub.clients() == 0 { for id in ["apps", "coding"] { c.sources.poll(c, id).await; } }
-        let prev = self.prev.lock().unwrap().replace(cur);
-        let p = prev?;
-        let g = self.prev.lock().unwrap();
+        let current = self.generation.lock().unwrap();
+        if *current != generation { return None; }
+        let mut g = self.prev.lock().unwrap();
+        let p = g.replace(cur)?;
         let s = &c.sources;
         minute(&p, g.as_ref().unwrap(), &t, unsafe { libc::getuid() }, &net, net_secs, &c.ports(), &s.coding.last(), &s.apps.last())
     }
 
     /// Appends a minute, if there is one, and keeps to the retention. One lock with `clear`, so a
     /// prune can't bring back what was just deleted.
-    fn store(&self, dir: &Path, entry: Option<(Value, Vec<(String, Value)>)>, days: u64) -> std::io::Result<()> {
-        let _file = self.file.lock().unwrap();
+    fn store(&self, dir: &Path, generation: u64, entry: Option<(Value, Vec<(String, Value)>)>, days: u64) -> std::io::Result<()> {
+        let current = self.generation.lock().unwrap();
+        if *current != generation { return Ok(()); }
         let path = dir.join(FILE);
         let mut new = false;
         let mut k = self.keys.lock().unwrap();
@@ -292,17 +296,29 @@ impl Usage {
 
     /// What's stored, for Settings
     pub fn info(&self, dir: &Path) -> Value {
-        let size = |n: &str| std::fs::metadata(dir.join(n)).map(|m| m.len()).unwrap_or(0);
+        let bytes: u64 = history_files(dir).map(|p| p.metadata().map(|m| m.len()).unwrap_or(0)).sum();
         let first = std::fs::File::open(dir.join(FILE)).ok().and_then(|f| std::io::BufReader::new(f).lines().map_while(Result::ok).next()).and_then(|l| t_of(&l));
-        json!({ "path": dir.join(FILE).to_string_lossy(), "bytes": size(FILE) + size(KEYS), "since": first })
+        json!({ "path": dir.join(FILE).to_string_lossy(), "bytes": bytes, "since": first })
     }
 
-    pub fn clear(&self, dir: &Path) {
-        let _file = self.file.lock().unwrap();
-        let _ = std::fs::remove_file(dir.join(FILE));
-        let _ = std::fs::remove_file(dir.join(KEYS));
+    pub fn clear(&self, dir: &Path, machines: &crate::sources::machines::Machines) {
+        let mut generation = self.generation.lock().unwrap();
+        *generation += 1;
+        *self.prev.lock().unwrap() = None;
         *self.keys.lock().unwrap() = None;
+        *self.pruned.lock().unwrap() = (0, 0);
+        machines.reset_minutes();
+        for path in history_files(dir) { let _ = std::fs::remove_file(path); }
     }
+}
+
+fn history_files(dir: &Path) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+    std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).filter(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        matches!(name.as_ref(), FILE | KEYS) || name.strip_prefix("usage-").and_then(|n| n.strip_suffix(".jsonl"))
+            .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    }).map(|e| e.path())
 }
 
 #[cfg(test)]
@@ -337,11 +353,11 @@ mod tests {
         let line = |ago: i64, cpu: f64, ns: f64, rx: f64| json!({ "t": now - ago * 60_000, "s": 60.0, "ns": ns, "cpu": 100.0, "rx": 1000.0, "tx": 0.0,
             "g": [["a:chrome", cpu, 500.0, 0.0, 0.0, rx, 0.0]] });
         let who = || vec![("a:chrome".to_string(), json!({ "kind": "app", "name": "Chrome" }))];
-        u.store(&dir, Some((line(90, 99.0, 0.0, 0.0), who())), 1).unwrap(); // outside the hour
-        u.store(&dir, Some((line(2, 80.0, 30.0, 2000.0), who())), 1).unwrap();
+        u.store(&dir, 0, Some((line(90, 99.0, 0.0, 0.0), who())), 1).unwrap(); // outside the hour
+        u.store(&dir, 0, Some((line(2, 80.0, 30.0, 2000.0), who())), 1).unwrap();
         // a line cut short by a crash stays apart from the next one
         std::fs::OpenOptions::new().append(true).open(dir.join(FILE)).unwrap().write_all(br#"{"t":1,"s":6"#).unwrap();
-        u.store(&dir, Some((line(1, 20.0, 0.0, 0.0), who())), 1).unwrap();
+        u.store(&dir, 0, Some((line(1, 20.0, 0.0, 0.0), who())), 1).unwrap();
         let q = u.query(&dir, "cpu", 60);
         let g = &q["groups"][0];
         assert_eq!((g["name"].clone(), g["cpu"].clone(), g["peak"].clone()), (json!("Chrome"), json!(50.0), json!(80.0)));
@@ -350,9 +366,15 @@ mod tests {
         assert_eq!(u.info(&dir)["since"].as_i64(), Some(now - 90 * 60_000));
         prune(&dir, &mut Map::new(), now - 60 * 60_000).unwrap();
         assert_eq!(u.info(&dir)["since"].as_i64(), Some(now - 2 * 60_000), "older than the retention is gone");
-        u.clear(&dir);
+        let bytes = u.info(&dir)["bytes"].as_u64().unwrap();
+        let remote = dir.join("usage-aabbccddeeff.jsonl");
+        std::fs::write(&remote, b"sample").unwrap();
+        assert_eq!(u.info(&dir)["bytes"], bytes + 6);
+        u.clear(&dir, &Default::default());
+        u.store(&dir, 0, Some((line(0, 1.0, 0.0, 0.0), who())), 1).unwrap();
+        assert!(!remote.exists());
         assert_eq!(u.info(&dir)["bytes"], json!(0));
-        u.store(&dir, None, 1).unwrap();
+        u.store(&dir, 1, None, 1).unwrap();
         assert!(!dir.join(KEYS).exists(), "with nothing recorded, nothing is written");
         let _ = std::fs::remove_dir_all(&dir);
     }

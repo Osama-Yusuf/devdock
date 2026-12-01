@@ -437,7 +437,7 @@
   function overview(m, q) {
     const s = m.snap, h = s?.host || {}, all = live(m), items = all.filter(i => i.severity !== 'done');
     const crit = items.filter(i => i.severity === 'critical').length;
-    const sev = crit ? 'critical' : items.length ? 'tidy' : 'clear';
+    const sev = crit || m.status !== 'online' ? 'critical' : items.length ? 'tidy' : 'clear';
     const headline = crit ? `${crit} ${crit > 1 ? 'things need' : 'thing needs'} you` : items.length ? 'Nothing urgent' : m.status === 'online' ? 'All clear' : 'Not answering';
     const counts = new Map();
     for (const i of items) {
@@ -464,7 +464,7 @@
       <div class="hvital" ${tile('cpu')}><label>CPU</label><div class="hv">${Math.round(s.cpu?.usage || 0)}<small>% of ${h.cores || '?'} cores</small></div>${meter(s.cpu?.usage || 0)}${sparkline(m.spark?.cpu, { color: 'var(--accent)', w: 120, h: 26 })}</div>
       <div class="hvital" ${tile('mem')}><label>Memory</label><div class="hv">${bytes(s.mem?.used || 0)}<small> / ${bytes(s.mem?.total || 0)}</small></div>${meter(pct(s.mem?.used, s.mem?.total))}${sparkline(m.spark?.mem, { color: '#a78bfa', w: 120, h: 26 })}</div>
       <div class="hvital"><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div>${s.diskIO ? `<div class="hvital-foot">Read ${rate(s.diskIO.read)} · Write ${rate(s.diskIO.write)}</div>` : ''}</div>
-      ${m.scope?.processes && m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
+      ${m.status === 'online' && m.scope?.processes && m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
       <div class="hvital hnet"><label title="Total traffic across interfaces">Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div><div class="hnet-foot"><span class="trunc" title="${esc(networkFoot)}">${esc(networkFoot)}</span></div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
     </div>` : '';
     const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));

@@ -745,6 +745,7 @@
       return 'var(--red)';
     }
 
+    // CPU and memory are placeholders here; renderPortRow writes the real values into the .usage-cell tds
     function rowHTML(p) {
       const health = healthMap[p.port] || 'checking';
       const uid = `${p.pid}-${p.port}`;
@@ -763,9 +764,9 @@
           ? pathChip(p.scriptPath, 'oncontextmenu="event.preventDefault();openTerminal(this.dataset.path)"', 'Click to copy \u00B7 Right-click to open terminal')
           : `<span class="app-name trunc" title="No project directory${p.appName ? ', owned by ' + esc(p.appName) : ''}">${esc(p.appName || '\u2014')}</span>`
         }${chipsHTML(p)}</span></td>
-        <td class="usage-cell ${cpuClass(p.cpu || 0)}" title="CPU: ${p.cpu || 0}%">${(p.cpu || 0).toFixed(1)}%</td>
-        <td class="usage-cell" title="Memory: ${formatMem(p.memMB || 0)}">
-          <span class="usage-bar ${(p.memMB || 0) > 2048 ? 'hot' : ''}" style="width:${Math.max(3, Math.min((p.memMB || 0) / 1024 * 40, 40))}px;"></span>${formatMem(p.memMB || 0)}
+        <td class="usage-cell">0.0%</td>
+        <td class="usage-cell">
+          <span class="usage-bar"></span>0 MB
         </td>
         <td class="actions-cell" style="text-align:right;">
           <button class="actions-trigger" onclick="event.stopPropagation();toggleActionsMenu('${uid}',this)">
@@ -815,6 +816,35 @@
     }
 
     function hasProject(p) { return !!p.scriptPath && p.scriptPath !== '/'; }
+
+    // Keep the last detached children for the next swap. Refreshes still replace the click targets.
+    function swapPortHTML(el, html, update, old = el) {
+      const next = old._spare || document.createElement(el.localName);
+      if (next._html !== html) next.innerHTML = html;
+      update?.(next);
+      // A pressed target must stay detached. Hovered tips and open menus have modified markup.
+      const spare = !pressing && !old.querySelector('[data-tip], .open') ? [...old.childNodes] : [];
+      el.replaceChildren(...next.childNodes);
+      next.replaceChildren(...spare);
+      next._html = spare.length ? old._html : null;
+      el._html = html;
+      el._spare = next;
+    }
+
+    function renderPortRow(tr, p, old) {
+      swapPortHTML(tr, rowHTML(p), next => {
+        const cpu = p.cpu || 0, mb = p.memMB || 0, mem = formatMem(mb);
+        // The two .usage-cell tds in rowHTML, CPU then memory; found by class so other columns can move
+        const [cpuCell, memCell] = next.querySelectorAll('.usage-cell'), bar = memCell.firstElementChild;
+        cpuCell.className = 'usage-cell ' + cpuClass(cpu);
+        cpuCell.title = `CPU: ${cpu}%`;
+        cpuCell.firstChild.data = cpu.toFixed(1) + '%';
+        memCell.title = 'Memory: ' + mem;
+        bar.className = 'usage-bar ' + (mb > 2048 ? 'hot' : '');
+        bar.style.width = Math.max(3, Math.min(mb / 1024 * 40, 40)) + 'px';
+        memCell.lastChild.data = mem + '\n        ';
+      }, old);
+    }
 
     function groupKeyFor(p) {
       if (groupBy === 'session') return sessionKey(p);
@@ -873,9 +903,9 @@
 
       if (filtered.length === 0) {
         emptyStateEl.style.display = 'block';
-        emptyStateEl.innerHTML = (searchInput.value || runtimeFilter.value !== 'all') ? emptyMatch('processes')
+        swapPortHTML(emptyStateEl, (searchInput.value || runtimeFilter.value !== 'all') ? emptyMatch('processes')
           : emptyHero({ tab: 'servers', title: 'Nothing listening yet', text: 'Start a dev server and it shows up here within 2 seconds, with its project, runtime and port.',
-            hints: [['Node', 'npm run dev'], ['Python', 'python3 -m http.server'], ['Rust', 'cargo run']] });
+            hints: [['Node', 'npm run dev'], ['Python', 'python3 -m http.server'], ['Rust', 'cargo run']] }));
         if (tableBody.children.length > 0) {
           tableBody.innerHTML = '';
           renderedKeys = [];
@@ -918,6 +948,7 @@
 
       // If structure changed, do full rebuild
       if (newKeys !== lastFilteredKeys) {
+        const oldRows = new Map([...tableBody.rows].map(tr => [tr.dataset.key, tr]));
         tableBody.innerHTML = '';
         lastFingerprints = {};
 
@@ -946,7 +977,7 @@
             const key = rowKey(r);
             tr.dataset.key = key;
             if (r.favorite) tr.classList.add('is-favorite');
-            tr.innerHTML = rowHTML(r);
+            renderPortRow(tr, r, oldRows.get(key));
             lastFingerprints[key] = portFingerprint(r);
           }
           tableBody.appendChild(tr);
@@ -976,7 +1007,7 @@
         // Something changed — patch this row
         if (r.favorite) tr.classList.add('is-favorite');
         else tr.classList.remove('is-favorite');
-        tr.innerHTML = rowHTML(r);
+        renderPortRow(tr, r);
         lastFingerprints[key] = fp;
       });
     }

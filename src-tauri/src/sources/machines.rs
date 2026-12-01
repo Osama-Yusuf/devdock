@@ -866,7 +866,7 @@ fn attention(m: &Value, st: &mut Live, status: &str, now: i64) -> Vec<Value> {
         add("stopped", "tidy", ids.join(","), json!({ "subjects": stopped.iter().map(|c| json!({ "id": c["id"], "name": c["name"], "status": c["status"] })).collect::<Vec<_>>() }));
     }
     for c in ctrs.iter().filter(|c| c.str_of("state") == "restarting") {
-        add("crash", "critical", c.str_of("id").into(), json!({ "subject": { "id": c["id"], "name": c["name"], "image": c["image"] }, "status": c["status"] }));
+        add("crash", "critical", c.str_of("id").into(), json!({ "subject": { "id": c["id"], "name": c["name"], "image": c["image"] }, "status": c["status"], "value": super::home::restarting_count(c.str_of("status")) }));
     }
     for d in arr("disks") {
         let total = n(&d["total"]);
@@ -1053,6 +1053,10 @@ mod tests {
         }
         let types: Vec<String> = attention(&m, &mut st, "online", now - 5000).iter().map(|i| i.str_of("id").to_string()).collect();
         assert_eq!(types, ["m1:cpu:7", "m1:stopped:c2", "m1:disk:/", "m1:pressure:"]);
+        st.snap = Some(json!({"containers":[{"state":"restarting","id":"web","status":"Restarting (5) 3 seconds ago"}]}));
+        let crash = &attention(&m, &mut st, "online", now)[0];
+        assert_eq!(crash["value"], 5);
+        assert_eq!(crash["severity"], "critical");
         st.at = Some(now);
         assert_eq!(attention(&m, &mut st, "offline", now)[0]["type"], "offline");
     }

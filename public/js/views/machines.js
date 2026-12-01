@@ -369,17 +369,17 @@
   // ── One machine: a page with the same tabs as DevDock itself ───────
   const TABS = [
     ['overview', 'Home'], ['ports', 'Ports', 'ports'], ['sessions', 'Sessions'], ['containers', 'Containers', 'containers'],
-    ['agents', 'Agents', 'processes'], ['processes', 'Processes', 'processes'], ['settings', 'Settings'],
+    ['agents', 'Agents', 'processes'], ['processes', 'Processes', 'processes'], ['services', 'Services'], ['settings', 'Settings'],
   ];
   const navIcon = sel => document.querySelector(sel)?.outerHTML || '';
   const TAB_ICON = {
     overview: () => navIcon('#tabs [data-tab="home"] svg'), ports: () => navIcon('#tabs [data-tab="servers"] svg'),
     containers: () => navIcon('#tabs [data-tab="containers"] svg'), agents: () => navIcon('#tabs [data-tab="coding"] svg'), sessions: () => navIcon('#tabs [data-tab="sessions"] svg'),
-    settings: () => navIcon('#settingsBtn svg'), processes: () => svg('<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'),
+    services: () => ICON.sliders, settings: () => navIcon('#settingsBtn svg'), processes: () => svg('<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'),
   };
   let mtab = 'overview';
   try { mtab = localStorage.getItem('devdock:machine-tab') || mtab; } catch {}
-  const tabsOf = m => TABS.filter(([, , need]) => !need || m.scope?.[need]);
+  const tabsOf = m => TABS.filter(([k, , need]) => k === 'services' ? (!m.snap?.host?.os || m.snap.host.os === 'linux') && m.snap?.services?.length : !need || m.scope?.[need]);
 
   const SEV = { critical: 'critical', warning: 'tidy', tidy: 'tidy', done: 'done' }; // reuse Home's colours and sections
   const SECTIONS = [['critical', 'Critical', 'Hurting this machine right now'], ['done', 'Just finished', 'Agents that wrapped up a turn'], ['tidy', 'Tidy up', 'Worth a look, nothing urgent']];
@@ -388,24 +388,44 @@
   let snoozed = {};
   try { snoozed = JSON.parse(localStorage.getItem('devdock:machine-snooze')) || {}; } catch {}
   const live = m => (m.items || []).filter(i => !(snoozed[i.id] > Date.now()));
+  function badge() {
+    const tab = document.querySelector('#tabs [data-tab="machines"]');
+    if (!tab) return;
+    let critical = 0;
+    const now = Date.now();
+    for (const m of data().machines) for (const it of m.items || []) {
+      if (it.severity === 'critical' && !(snoozed[it.id] > now)) critical++;
+    }
+    tab.dataset.alert = critical ? 'critical' : '';
+    tab.title = `Machines${critical ? ` · ${critical} ${critical === 1 ? 'needs' : 'need'} you` : ''}  ${tab.dataset.kbd}`;
+  }
+  document.addEventListener('devdock:source', e => { if (e.detail === 'machines') badge(); });
+  const agentName = name => ({ claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', aider: 'Aider', amp: 'Amp', opencode: 'OpenCode', 'cursor-agent': 'Cursor' })[name] || name;
+  const logo = name => agentHTML(agentName(name), agentName(name));
   const snoozeBtn = (it, ms = 3600000, label = 'Snooze 1h') => `<button class="hbtn ghost" data-sid="${esc(it.id)}" onclick="DevDockViews.machines.snooze(this.dataset.sid, ${ms})">${label}</button>`;
   function issue(m, it) {
     const s = it.subject || {};
-    const card = (kicker, title, viz, actions = '') => `<article class="hcard sev-${SEV[it.severity]}"><div class="hcard-main">
+    const card = (kicker, title, viz, actions = '', meta = '') => `<article data-key="${esc(it.id)}" class="hcard sev-${SEV[it.severity]}"><div class="hcard-main">
       <div class="hcard-kicker">${ICON.warn}<span>${kicker}</span>${it.since ? `<em>for ${dur((Date.now() - it.since) / 1000)}</em>` : ''}</div>
-      <div class="hcard-title">${title}</div><div class="hcard-actions">${actions}${it.type === 'offline' ? '' : snoozeBtn(it)}</div></div>${viz ? `<div class="hcard-viz">${viz}</div>` : ''}</article>`;
-    const show = (mt, key) => `<button class="hbtn" data-mt="${mt}" data-key="${esc(key)}" onclick="revealRow('machines', this.dataset.key, '', () => DevDockViews.machines.tab(this.dataset.mt))">${ICON.jump}Show in ${mt === 'processes' ? 'Processes' : 'Containers'}</button>`;
+      <div class="hcard-title">${title}</div>${meta}<div class="hcard-actions">${actions}${it.type === 'offline' ? '' : snoozeBtn(it)}</div></div>${viz ? `<div class="hcard-viz">${viz}</div>` : ''}</article>`;
+    const show = (mt, key) => `<button class="hbtn" data-mt="${mt}" data-key="${esc(key)}" onclick="DevDockViews.machines.showIssue(this.dataset.mt, this.dataset.key)">${ICON.jump}Show in ${mt === 'processes' ? 'Processes' : 'Containers'}</button>`;
     const stop = (s.pid ? show('processes', `p:${s.pid}`) : '') + (m.scope?.actions ? actBtn(m, 'process-stop', s.pid, s.name, 'hbtn danger', `${ICON.stop}Stop`) : '');
-    const line = (v, color, cap) => `<div class="hval">${v}</div>${sparkline(it.spark, { color })}<div class="hcap">${cap}</div>`;
+    const line = (v, color, cap) => `<div class="hval">${v}</div>${sparkline(it.spark, { color, limit: it.type === 'cpu' ? 200 : undefined })}<div class="hcap">${cap}</div>`;
     switch (it.type) {
       case 'offline': return card('Not answering', `<b>${esc(m.name)}</b> last answered ${timeAgo(it.since)}`, '', `<span class="hcap">${esc(it.error || '')}</span>`);
-      case 'cpu': return card('Runaway CPU', `<b>${esc(s.name)}</b> (${esc(s.user)}) is pinning ${(it.value / 100).toFixed(1)} cores`, line(`${Math.round(it.value)}<small>%</small>`, 'var(--red)', 'last 15 min'), stop);
+      case 'cpu': return card('Runaway CPU', `<b>${esc(s.name)}</b> (${esc(s.user)}) is pinning ${(it.value / 100).toFixed(1)} cores`, line(`${Math.round(it.value)}<small>%</small>`, 'var(--red)', 'last 15 min · line at 2 cores'), stop);
       case 'mem': return card('Memory leak', `<b>${esc(s.name)}</b> keeps growing, +${formatMem(it.rate)} a minute`, line(formatMem(it.value), 'var(--red)', `${formatMem(it.from)} → ${formatMem(it.value)}`), stop);
-      case 'crash': return card('Crash loop', `Container <b>${esc(s.name)}</b> keeps restarting`, '', show('containers', `c:${s.id}`) + (m.scope?.actions ? actBtn(m, 'container-stop', s.id, s.name, 'hbtn danger', `${ICON.stop}Stop it`) : ''));
-      case 'disk': return card(it.severity === 'critical' ? 'Disk almost full' : 'Disk filling up', `<b>${esc(s.mount)}</b> is ${Math.round(it.value)}% full, ${bytes(it.free)} left`, `<div class="hval">${Math.round(it.value)}<small>%</small></div>`);
+      case 'crash': return card('Crash loop', `Container <b>${esc(s.name)}</b> keeps restarting`, `<div class="hval">${it.value || '?'}<small> restarts</small></div><div class="hdots">${Array.from({ length: Math.min(12, it.value || 1) }, (_, i) => `<i style="animation-delay:${90 * i}ms"></i>`).join('')}</div>`, show('containers', `c:${s.id}`) + (m.scope?.actions ? actBtn(m, 'container-stop', s.id, s.name, 'hbtn danger', `${ICON.stop}Stop it`) : ''), `<div class="hcard-meta"><span class="trunc">${esc(s.image || '')}</span><span class="trunc">${esc(it.status || '')}</span></div>`);
+      case 'disk': {
+        const reclaim = Object.values(m.snap?.dockerDisk || {}).reduce((n, b) => n + (b.reclaimable || 0), 0);
+        return card(it.severity === 'critical' ? 'Disk almost full' : 'Disk filling up', `<b>${esc(s.mount)}</b> is ${Math.round(it.value)}% full, ${bytes(it.free)} left${reclaim ? ` · ${bytes(reclaim)} reclaimable in Docker` : ''}`, `<div class="hval">${Math.round(it.value)}<small>%</small></div>`);
+      }
       case 'pressure': return card('Out of memory', `Memory has been over 90% for 5 minutes`, line(`${Math.round(it.value)}<small>%</small>`, 'var(--red)', 'last 5 min'));
-      case 'finished': return `<div class="hrow sev-done">${ICON.check}<b>${esc(s.name)}</b><span class="hrow-text">finished ${timeAgo(it.since)}</span>
-        <span class="hrow-meta">${esc(s.user)} · pid ${s.pid}</span><span class="hrow-actions">${show('processes', `p:${s.pid}`)}<button class="hbtn" onclick="DevDockViews.machines.tab('sessions')">${ICON.term || ''}Open a shell</button>${snoozeBtn(it, 7 * 86400000, 'Dismiss')}</span></div>`;
+      case 'finished': return `<div data-key="${esc(it.id)}" class="hrow hdone sev-done${Date.now() - it.since < 120000 ? ' fresh' : ''}">
+        <span class="hdone-ico">${logo(s.name)}<i>${ICON.check}</i></span><div class="hdone-main"><div class="hdone-top"><b>${esc(s.name)}</b><time>${timeAgo(it.since)}</time></div>
+        <div class="hdone-meta">${esc(s.user)} · pid ${s.pid}</div></div><div class="hdone-actions"><span class="hdone-quiet">
+        <button class="hibtn" title="Go to agents" aria-label="Go to agents" onclick="DevDockViews.machines.showAgent(${s.pid})">${ICON.jump}</button>
+        <button class="hibtn" title="Dismiss" aria-label="Dismiss" data-sid="${esc(it.id)}" onclick="DevDockViews.machines.snooze(this.dataset.sid, 604800000)">${ICON.close}</button></span></div></div>`;
       case 'idle-agent': return card('Idle agent', `<b>${esc(s.name)}</b> (${esc(s.user)}) has done nothing for ${dur((Date.now() - it.since) / 1000)}, holding ${bytes(s.mem)}`, '', stop);
       case 'stopped': return card('Stopped containers', `${it.subjects.length} container${it.subjects.length > 1 ? 's are' : ' is'} not running: ${it.subjects.slice(0, 4).map(c => `<b>${esc(c.name)}</b>`).join(', ')}${it.subjects.length > 4 ? '…' : ''}`, '',
         `<button class="hbtn" onclick="DevDockViews.machines.tab('containers')">Show them</button>`);
@@ -414,20 +434,36 @@
     return '';
   }
 
-  function overview(m) {
+  function overview(m, q) {
     const s = m.snap, h = s?.host || {}, all = live(m), items = all.filter(i => i.severity !== 'done');
     const crit = items.filter(i => i.severity === 'critical').length;
     const sev = crit ? 'critical' : items.length ? 'tidy' : 'clear';
     const headline = crit ? `${crit} ${crit > 1 ? 'things need' : 'thing needs'} you` : items.length ? 'Nothing urgent' : m.status === 'online' ? 'All clear' : 'Not answering';
-    const sub = items.length ? [...new Set(items.map(i => LABEL[i.type]))].join(' · ')
+    const counts = new Map();
+    for (const i of items) {
+      const n = i.type === 'stopped' ? i.subjects.length : 1;
+      counts.set(i.type, (counts.get(i.type) || 0) + n);
+    }
+    const sub = items.length ? [...counts].map(([type, n]) => {
+      const label = { cpu: 'runaway', mem: 'leaking', crash: n === 1 ? 'crash' : 'crashes', disk: n === 1 ? 'disk filling' : 'disks filling',
+        'idle-agent': n === 1 ? 'idle agent' : 'idle agents', stopped: 'stopped' }[type] || LABEL[type];
+      return `${n} ${label}`;
+    }).join(' · ')
       : s ? `Watching ${s.processes?.length || 0} processes${s.containers ? `, ${s.containers.length} containers` : ''} and ${s.disks?.length || 0} disk${s.disks?.length === 1 ? '' : 's'}.` : esc(m.error || '');
     const meter = p => `<div class="hmeter"><i style="width:${p.toFixed(1)}%;${p >= 90 ? 'background:var(--red)' : ''}"></i></div>`;
     const d = rootDisk(s), n = netTotal(s);
+    const shown = q ? all.filter(i => matches(q, LABEL[i.type], i.type, JSON.stringify([i.subject, i.subjects]))) : all;
+    setViewResult(shown.length, all.length);
+    const tile = metric => m.scope?.processes ? `data-metric="${metric}" role="button" tabindex="0" onclick="DevDockViews.machines.metric('${metric}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"` : '';
+    const iface = (s?.net || []).find(i => i.addrs?.length) || s?.net?.[0];
+    const networkFoot = [iface?.name, ...(iface?.addrs || []).map(a => a.split('/')[0])].filter(Boolean).join(' · ');
+    const working = (m.agents || []).filter(a => a.state?.status === 'working').length;
     const vitals = s ? `<div class="hvitals">
-      <div class="hvital"><label>CPU</label><div class="hv">${Math.round(s.cpu?.usage || 0)}<small>% of ${h.cores} cores</small></div>${meter(s.cpu?.usage || 0)}${sparkline(m.spark?.cpu, { color: 'var(--accent)', w: 120, h: 26 })}</div>
-      <div class="hvital"><label>Memory</label><div class="hv">${bytes(s.mem?.used || 0)}<small> / ${bytes(s.mem?.total || 0)}</small></div>${meter(pct(s.mem?.used, s.mem?.total))}${sparkline(m.spark?.mem, { color: '#a78bfa', w: 120, h: 26 })}</div>
-      <div class="hvital"><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div></div>
-      <div class="hvital"><label>Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
+      <div class="hvital" ${tile('cpu')}><label>CPU</label><div class="hv">${Math.round(s.cpu?.usage || 0)}<small>% of ${h.cores || '?'} cores</small></div>${meter(s.cpu?.usage || 0)}${sparkline(m.spark?.cpu, { color: 'var(--accent)', w: 120, h: 26 })}</div>
+      <div class="hvital" ${tile('mem')}><label>Memory</label><div class="hv">${bytes(s.mem?.used || 0)}<small> / ${bytes(s.mem?.total || 0)}</small></div>${meter(pct(s.mem?.used, s.mem?.total))}${sparkline(m.spark?.mem, { color: '#a78bfa', w: 120, h: 26 })}</div>
+      <div class="hvital"><label>Disk ${d ? esc(d.mount) : ''}</label><div class="hv">${d ? bytes(d.used) : '–'}<small>${d ? ` / ${bytes(d.total)}` : ''}</small></div>${meter(d ? pct(d.used, d.total) : 0)}<div class="hcap">${d ? `${bytes(d.total - d.used)} free` : ''}</div>${s.diskIO ? `<div class="hvital-foot">Read ${rate(s.diskIO.read)} · Write ${rate(s.diskIO.write)}</div>` : ''}</div>
+      ${m.agents ? `<div class="hvital"><label>Agents</label><div class="hv">${m.agents.length}</div><div class="hagents"><span class="ast-working">${STATE_ICON.working}${working} working</span><span>${m.agents.length - working} idle</span></div></div>` : ''}
+      <div class="hvital hnet"><label title="Total traffic across interfaces">Network</label><div class="hv"><span class="down">↓ ${rate(n.rx)}</span></div><div class="hcap">↑ ${rate(n.tx)}</div><div class="hnet-foot"><span class="trunc" title="${esc(networkFoot)}">${esc(networkFoot)}</span></div>${sparkline(m.spark?.rx, { color: 'var(--green)', w: 120, h: 26 })}</div>
     </div>` : '';
     const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));
     const about = [['System', h.distro], ['Kernel', h.kernel && `${h.kernel} · ${h.arch}`], ['Processor', h.cpuModel && `${h.cpuModel} · ${h.cores} cores`],
@@ -437,7 +473,7 @@
         <div class="horb">${sev === 'clear' ? ICON.check.replace('width="13" height="13"', 'width="30" height="30"') : `<span>${crit || items.length || '!'}</span>`}</div>
         <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section>
       ${SECTIONS.map(([sv, title, hint]) => {
-        const list = all.filter(it => SEV[it.severity] === sv);
+        const list = shown.filter(it => SEV[it.severity] === sv);
         return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it)).join('')}</div></section>` : '';
       }).join('')}
       ${(m.items || []).length > all.length ? `<div class="hfoot">${m.items.length - all.length} snoozed · <button class="link-btn" onclick="DevDockViews.machines.snooze()">show them</button></div>` : ''}
@@ -465,6 +501,34 @@
   const matches = (q, ...f) => !q || q.split(/\s+/).every(w => f.join(' ').toLowerCase().includes(w));
   // Click a header to sort by it; again to flip. Numbers start biggest first.
   const msort = {};
+  const expanded = new Set();
+  let agentFilter = 'all';
+  const reloadable = /^(?:nginx|apache2|httpd|haproxy|gunicorn|uwsgi|php-fpm.*|sshd|caddy|postgres|rsyslogd|unicorn|puma)$/;
+  const age = start => start ? dur(Math.max(0, Date.now() / 1000 - start)).replace(/([mhd])$/, ' $1') : '—';
+  function processRows(list) {
+    const nodes = new Map(list.map(p => [p.pid, { ...p, children: [] }]));
+    for (const pid of expanded) if (!nodes.has(pid)) expanded.delete(pid);
+    const roots = [];
+    for (const p of nodes.values()) {
+      const parent = nodes.get(p.ppid);
+      if (parent && parent !== p) parent.children.push(p); else roots.push(p);
+    }
+    const seen = new Set();
+    function total(p) {
+      seen.add(p);
+      p.children = p.children.filter(c => !seen.has(c));
+      for (const c of p.children) { total(c); p.cpu += c.cpu; p.mem += c.mem; }
+    }
+    roots.forEach(total);
+    for (const p of nodes.values()) if (!seen.has(p)) { roots.push(p); total(p); }
+    const rows = [];
+    function visit(p, depth) {
+      rows.push({ ...p, depth });
+      if (expanded.has(p.pid)) sorted(p.children).forEach(c => visit(c, depth + 1));
+    }
+    sorted(roots).forEach(p => visit(p, 0));
+    return rows;
+  }
   const val = (o, k) => k === 'net' ? (o.rx || 0) + (o.tx || 0) : o[k] ?? '';
   const sorted = list => {
     const st = msort[mtab];
@@ -480,7 +544,7 @@
     return `<th class="${h[1] || ''} sortable ${on ? `sorted ${st.dir > 0 ? 'asc' : 'desc'}` : ''}" onclick="DevDockViews.machines.sort('${h[2]}', ${h[1] === 'num'})">${h[0]}</th>`;
   };
   const table = (head, rows, empty, cls = 'mtable') => rows.length ? `<div class="scroll"><table class="${cls}"><thead><tr>${head.map(th).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-    : `<div class="empty-view">${empty}</div>`;
+    : emptyHero({ title: empty });
 
   // Pattern chips, the same ones the desktop tabs use: groups worth looking at together
   const stem = n => (String(n || '').toLowerCase().match(/^[a-z0-9]+/) || [''])[0];
@@ -554,26 +618,42 @@
   }
   function tabBody(m, q) {
     const s = m.snap;
-    if (mtab === 'overview') return overview(m);
+    if (mtab === 'overview') return overview(m, q);
     if (mtab === 'settings') return settingsHTML(m);
     if (mtab === 'sessions') return termHTML(m);
-    if (!s) return `<div class="empty-view">${esc(m.error || 'No data yet')}</div>`;
+    if (!s) return emptyHero({ title: 'No snapshot yet', text: m.error || 'Waiting for the machine to share its first snapshot.' });
     if (mtab === 'processes') {
-      const max = Math.max(100, ...s.processes.map(p => p.cpu));
+      if (!s.processes?.length) return emptyHero({ title: 'No processes shared', text: 'Check that the agent is sharing processes on this server.' });
+      const ports = new Map();
+      for (const p of s.ports || []) if (p.pid) {
+        if (!ports.has(p.pid)) ports.set(p.pid, new Set());
+        ports.get(p.pid).add(p.port);
+      }
       const ch = chips(s.processes);
-      const rows = sorted(ch.pick(s.processes)).filter(p => matches(q, p.name, p.user, p.pid)).map(p => `<tr data-key="p:${p.pid}"><td><b>${esc(p.name)}</b></td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
+      const list = processRows(ch.pick(s.processes).filter(p => matches(q, p.name, p.user, p.pid, [...(ports.get(p.pid) || [])].join(' '))));
+      const started = list.some(p => p.start);
+      const max = Math.max(100, ...list.map(p => p.cpu));
+      const rows = list.map(p => `<tr class="${expanded.has(p.pid) ? 'is-open' : ''}" data-key="p:${p.pid}"><td style="padding-left:${8 + p.depth * 12}px">${p.children.length ? `<button class="app-twisty" aria-label="Toggle child processes" aria-expanded="${expanded.has(p.pid)}" onclick="DevDockViews.machines.toggleProcess(${p.pid})">›</button>` : ''}<b>${esc(p.name)}</b> ${[...(ports.get(p.pid) || [])].map(port => `<span class="chip">:${port}</span>`).join(' ')}</td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
         <td class="num"><span class="mcpu"><span class="mcpubar"><i style="width:${(p.cpu / max * 100).toFixed(1)}%"></i></span>${p.cpu.toFixed(1)}%</span></td>
-        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num">${bytes(p.mem)}</td>${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ['']], rows, 'No processes match') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
+        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num code ${p.mem >= 1073741824 ? 'hot' : ''}">${bytes(p.mem)}</td>${started ? `<td class="num">${age(p.start)}</td>` : ''}${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), reloadable.test(p.name) && signed(m, 'process-hup', p.pid, p.name, ICON.redo, 'Send reload signal (SIGHUP)'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
+      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ...(started ? [['Started', 'num', 'start']] : []), ['']], rows, 'No processes match', 'mtable apps-table') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
+    }
+    if (mtab === 'services') {
+      const rows = sorted(s.services.filter(v => matches(q, v.name))).map(v => `<tr data-key="service:${esc(v.name)}"><td><b>${esc(v.name)}</b></td><td class="num">${pctText(v.cpu)}</td><td class="num">${bytes(v.mem)}</td><td class="num">${v.pids}</td></tr>`);
+      return table([['Service', '', 'name'], ['CPU', 'num', 'cpu'], ['Memory', 'num', 'mem'], ['Processes', 'num', 'pids']], rows, 'No services match') + '<p class="hcap mnote">Systemd units in system.slice.</p>';
     }
     if (mtab === 'agents') {
-      const rows = sorted(m.agents || []).filter(a => matches(q, a.name, a.user, a.pid, a.state.status)).map(a => `<tr data-key="g:${a.pid}">
-        <td><b>${esc(a.name)}</b></td><td>${agentStateHTML(a.state)}</td><td>${esc(a.user)}</td><td class="code dim">${a.pid}</td>
-        <td><div class="ustat"><span class="code">${pctText(a.cpu)}</span>${sparkline(m.procSpark?.[a.pid], { color: 'var(--accent)', w: 54, h: 18 })}</div></td><td class="code">${bytes(a.mem)}</td>
+      if (!m.agents?.length) return emptyHero({ tab: 'coding', title: 'No coding agents running', text: 'Start an agent in a terminal on this server and enable process sharing.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] });
+      const filters = `<div class="subbar"><div class="seg">${['all', 'working', 'idle'].map(k => `<button class="${k === agentFilter ? 'active' : ''}" onclick="DevDockViews.machines.filterAgents('${k}')">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>`;
+      const list = sorted(m.agents).filter(a => (agentFilter === 'all' || a.state.status === agentFilter) && matches(q, a.name, a.user, a.pid, a.state.status));
+      const started = list.some(a => a.start);
+      const rows = list.map(a => `<tr data-key="g:${a.pid}">
+        <td class="col-name"><span class="path-cell">${logo(a.name)}<b>${esc(a.name)}</b></span></td><td>${agentStateHTML(a.state)}</td><td>${esc(a.user)}</td><td class="code dim">${a.pid}</td>
+        <td><div class="ustat"><span class="code">${pctText(a.cpu)}</span>${sparkline(m.procSpark?.[a.pid], { color: 'var(--accent)', w: 54, h: 18 })}</div></td><td class="code">${bytes(a.mem)}</td>${started ? `<td class="num">${age(a.start)}</td>` : ''}
         ${rowMenu(`mg-${a.pid}`, [`<button onclick="closeAllMenus();DevDockViews.machines.tab('sessions')">${ICON.term}Find its session</button>`, copyItem(a.pid, 'PID'),
           signed(m, 'process-stop', a.pid, a.name, ICON.stop, 'Stop'), signed(m, 'process-kill', a.pid, a.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return table([['Agent', '', 'name'], ['State'], ['User', '', 'user'], ['PID', '', 'pid'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['']], rows,
-        m.agents?.length ? 'No agents match.' : 'No coding agents running here.', 'mtable magents') + '<p class="hcap mnote">Working means it\'s using CPU. Over SSH DevDock can\'t tell when one is waiting on you.</p>';
+      return filters + table([['Agent', '', 'name'], ['State'], ['User', '', 'user'], ['PID', '', 'pid'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ...(started ? [['Running for', 'num', 'start']] : []), ['']], rows,
+        'No agents match.', 'mtable magents') + '<p class="hcap mnote">Working means it\'s using CPU. Over SSH DevDock can\'t tell when one is waiting on you.</p>';
     }
     if (mtab === 'ports') {
       const publishers = new Map();
@@ -595,7 +675,7 @@
       return ch.html + table([['Port', '', 'port'], ['Process / container', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['Protocol', '', 'proto'], ['']], rows, 'Nothing listening matches');
     }
     if (mtab === 'containers') {
-      if (!s.containers) return `<div class="empty-view">${esc((s.errors || []).find(e => /docker/i.test(e)) || 'No Docker here')}</div>`;
+      if (!s.containers?.length) return emptyHero({ title: 'No containers to show', text: (s.errors || []).find(e => /docker/i.test(e)) || 'Check that Docker is installed, has containers, and the agent belongs to the docker group.' });
       const stacks = stackList(s.containers), sub = csub.tab === 'stacks' && stacks.length ? 'stacks' : 'containers', f = csub.filter;
       const ch = chips(s.containers);
       const keep = x => f === 'all' || (f === 'running') === (sub === 'stacks' ? x.on > 0 : x.state === 'running');
@@ -658,7 +738,7 @@
     const s = m.snap, h = s?.host, q = searchInput.value.trim().toLowerCase();
     const tabs = tabsOf(m);
     if (!tabs.some(([k]) => k === mtab)) mtab = 'overview';
-    const count = { overview: live(m).filter(i => i.severity !== 'done').length || '', processes: s?.processes?.length, agents: m.agents?.length, ports: s?.ports?.length, containers: s?.containers?.length };
+    const count = { overview: live(m).filter(i => i.severity !== 'done').length || '', processes: s?.processes?.length, agents: m.agents?.length, services: s?.services?.length, ports: s?.ports?.length, containers: s?.containers?.length };
     return `<div class="mpage" style="--mc:${m.color}">
       <header class="mphead">
         <button class="mback" onclick="DevDockViews.machines.back()" title="All machines  Esc">${ICON.back}Machines</button>
@@ -700,10 +780,28 @@
       if (id) snoozed[id] = Date.now() + ms; else snoozed = {};
       for (const [k, t] of Object.entries(snoozed)) if (t < Date.now()) delete snoozed[k];
       try { localStorage.setItem('devdock:machine-snooze', JSON.stringify(snoozed)); } catch {}
-      render();
+      badge(); render();
     },
+    metric(k) { msort.processes = { k, dir: -1 }; searchInput.value = ''; this.tab('processes'); },
+    toggleProcess(pid) { if (!expanded.delete(pid)) expanded.add(pid); render(); },
+    filterAgents(k) { agentFilter = k; render(); },
+    showIssue(tab, key) {
+      searchInput.value = '';
+      if (tab === 'processes') {
+        const parents = new Map((byId(openId)?.snap?.processes || []).map(p => [p.pid, p.ppid]));
+        let pid = Number(key.slice(2));
+        while (parents.has(pid)) {
+          const parent = parents.get(pid);
+          parents.delete(pid);
+          if (parents.has(parent)) expanded.add(parent);
+          pid = parent;
+        }
+      }
+      revealRow('machines', key, '', () => this.tab(tab));
+    },
+    showAgent(pid) { agentFilter = 'all'; searchInput.value = ''; revealRow('machines', `g:${pid}`, '', () => this.tab('agents')); },
     sort(k, num) { const st = msort[mtab]; msort[mtab] = { k, dir: st?.k === k ? -st.dir : num ? -1 : 1 }; render(); },
-    open(id) { openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); if (mtab === 'sessions') this.sessions(id); },
+    open(id) { expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); if (mtab === 'sessions') this.sessions(id); },
     back() { openId = null; searchInput.value = ''; render(); },
     tab(k) {
       mtab = k;

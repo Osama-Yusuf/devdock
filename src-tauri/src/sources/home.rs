@@ -293,7 +293,7 @@ fn trailing_number(s: &str, sep: char) -> Option<i64> {
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
 }
 /// "Restarting (5) 12 seconds ago" -> 5
-fn restarting_count(status: &str) -> Option<i64> {
+pub(super) fn restarting_count(status: &str) -> Option<i64> {
     let rest = &status[status.find("Restarting (")? + 12..];
     let n = &rest[..rest.find(')')?];
     n.parse().ok().filter(|_| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

@@ -1515,9 +1515,9 @@
     html.kbd-showing .pattern { overflow: visible; }
 
     /* ── Home ─────────────────────────────────────────────────────── */
-    #tabs [data-tab="home"] { position: relative; }
-    #tabs [data-tab="home"][data-alert]:not([data-alert=""])::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--bg-deep); }
-    #tabs [data-tab="home"][data-alert="needs-you"]::after { background: var(--yellow); }
+    #tabs :is([data-tab="home"], [data-tab="machines"]) { position: relative; }
+    #tabs :is([data-tab="home"], [data-tab="machines"])[data-alert]:not([data-alert=""])::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--bg-deep); }
+    #tabs :is([data-tab="home"], [data-tab="machines"])[data-alert="needs-you"]::after { background: var(--yellow); }
     .home { padding: 2px 0 28px; --sev: var(--text-dim); }
     .sev-critical { --sev: var(--red); }
     .sev-needs-you { --sev: var(--yellow); }

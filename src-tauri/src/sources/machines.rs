@@ -255,7 +255,15 @@ fn save(c: &Ctx, list: &[Value]) -> ApiResult<()> {
 fn find<'a>(list: &'a mut [Value], id: &str) -> ApiResult<&'a mut Value> {
     list.iter_mut().find(|m| m.str_of("id") == id).ok_or_else(|| ApiErr::gone("That machine is gone"))
 }
-fn ssh_target(m: &Value) -> String { [m.str_of("ssh"), m.str_of("host")].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_string() }
+fn ssh_target(m: &Value, config: impl FnOnce() -> String) -> String {
+    let (ssh, host) = (m.str_of("ssh"), m.str_of("host"));
+    if !ssh.is_empty() { return ssh.into(); }
+    let mut matches = ssh_config_hosts(&config()).into_iter().filter(|(h, _)| h.eq_ignore_ascii_case(host));
+    match (matches.next(), matches.next()) { (Some((_, alias)), None) => alias, _ => host.into() }
+}
+
+fn ssh_config() -> String { std::fs::read_to_string(home().join(".ssh/config")).unwrap_or_default() }
+
 fn has(m: &Value, k: &str) -> bool { m.get(k).is_some_and(|v| !v.is_null() && v != &json!("") && v != &json!(false)) }
 
 fn hostname() -> String {
@@ -366,10 +374,20 @@ impl Machines {
         let url = std::env::var("DEVDOCK_INSTALL_URL").unwrap_or_else(|_| format!("https://github.com/Osama-Yusuf/devdock/releases/download/v{}/install-agent.sh", c.version));
         // the installer must hash to the copy we ship: a swapped file on GitHub, or anyone in between, fails before sudo runs anything
         let sha = std::fs::read(c.res.join("agent/install-agent.sh")).map(|b| sha256_hex(&b)).unwrap_or_default();
-        let run = format!("d=$(mktemp -d); {{ curl -fsSLo \"$d/i.sh\" {url} || wget -qO \"$d/i.sh\" {url}; }} 2>/dev/null; if (sha256sum \"$d/i.sh\" 2>/dev/null || shasum -a 256 \"$d/i.sh\") | grep -q \"^{sha} \"; \
-then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That installer is not the one this DevDock ships: not running it.\"; fi; rm -rf \"$d\"");
-        // over SSH: echo off, then an invisible title sequence tells DevDock it may type the token
-        if via_ssh { format!("sh -c 'stty -echo; printf \"\\033]0;{READY}\\007\"; IFS= read -r t; stty echo; {run}'") } else { format!("t={}; {run}", m.str_of("token")) }
+        Self::install_shell(&url, &sha, &args, m.str_of("token"), via_ssh)
+    }
+
+    fn install_shell(url: &str, sha: &str, args: &str, token: &str, via_ssh: bool) -> String {
+        let run = format!(concat!(r#"d=$(mktemp -d) || exit 1; {{ curl -fsSLo "$d/i.sh" {url} || wget -qO "$d/i.sh" {url}; }} 2>/dev/null; "#,
+            r#"if (sha256sum "$d/i.sh" 2>/dev/null || shasum -a 256 "$d/i.sh") | grep -q "^{sha} "; then "#,
+            r#"install() {{ if [ "$(id -u)" = 0 ]; then set -- sh; "#,
+            r#"elif command -v sudo >/dev/null; then set -- sudo sh; elif command -v doas >/dev/null; then set -- doas sh; "#,
+            r#"else echo "Installing needs root: log in as root, or install sudo or doas, then run this again" >&2; return 1; fi; "#,
+            r#"printf "%s\n" "$t" | "$@" "$d/i.sh" {args}; }}; install; "#,
+            r#"else echo "That installer is not the one this DevDock ships: not running it." >&2; false; fi; "#,
+            r#"rc=$?; rm -rf "$d"; exit "$rc""#), url=url, sha=sha, args=args);
+        // Keep exits and positional parameters local, including when pasted interactively.
+        if via_ssh { format!("sh -c 'stty -echo; printf \"\\033]0;{READY}\\007\"; IFS= read -r t; stty echo; {run}'") } else { format!("(t={token}; {run})") }
     }
 
     /// A pending machine: try to pair. Succeeds once the agent is installed and reachable.
@@ -511,6 +529,11 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
+            "sshTarget" => {
+                let mut list = load(&c.data);
+                let m = find(&mut list, p.str_of("id"))?;
+                Ok(json!({ "target": ssh_target(&json!({ "host": m["host"] }), ssh_config) }))
+            }
             "nearby" => self.nearby(c).await,
             "add" => self.add(c, p).await,
             "act" => self.act(c, p).await,
@@ -668,7 +691,7 @@ then printf \"%s\\n\" \"$t\" | sudo sh \"$d/i.sh\" {args}; else echo \"That inst
         let list = load(&c.data);
         let Some(m) = list.iter().find(|x| x.str_of("id") == p.str_of("id")) else { return Ok(None) };
         let ssh = |args: Vec<String>| TermSpec { file: "/usr/bin/ssh".into(), args, ..Default::default() };
-        let mut base = vec!["-t".to_string(), "--".into(), ssh_target(m)];
+        let mut base = vec!["-t".to_string(), "--".into(), ssh_target(m, ssh_config)];
         if has(p, "kind") {
             let live = self.live.lock().unwrap();
             let s = live.get(m.str_of("id")).and_then(|l| l.snap.as_ref());
@@ -719,7 +742,7 @@ pub fn ssh_config_hosts(cfg: &str) -> Vec<(String, String)> {
 async fn remote_sessions(c: &Ctx, p: &Value) -> ApiResult<Value> {
     let mut list = load(&c.data);
     let m = find(&mut list, p.str_of("id"))?;
-    let r = run("/usr/bin/ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh_target(m),
+    let r = run("/usr/bin/ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh_target(m, ssh_config),
         "tmux ls -F \"tmux #{session_name} #{session_windows} #{session_attached}\" 2>/dev/null; zellij ls -n -s 2>/dev/null | sed \"s/^/zellij /\""], secs(12)).await;
     if r.code == 255 {
         let e = &r.stderr;
@@ -1011,6 +1034,34 @@ mod tests {
         assert!(!pair_proof_ok("tok", "aa", "bb", &proof[..10]));
         assert!(!pair_proof_ok("tok", "aa", "bb", "zz"));
         assert_eq!(key_code("abcdef0123456789ffff"), "ABCD EF01 2345 6789");
+    }
+
+    #[test]
+    fn targets_use_only_a_unique_literal_alias() {
+        let m = json!({ "host": "Example.local" });
+        let cfg = "Host *.local\n HostName example.local\nHost a b\n HostName example.local\n";
+        assert_eq!(ssh_target(&m, || cfg.into()), "Example.local");
+        let cfg = format!("{cfg}Host lab\n HostName example.local\n");
+        assert_eq!(ssh_target(&m, || cfg.clone()), "lab");
+        assert_eq!(ssh_target(&m, || format!("{cfg}Host other\n HostName example.local")), "Example.local");
+        assert_eq!(ssh_target(&json!({"ssh":"admin@lab","host":"10.0.0.5"}), || panic!("config read")), "admin@lab");
+    }
+
+    #[test]
+    fn install_shell_keeps_status_and_token_local() {
+        for ssh in [false, true] {
+            let cmd = Machines::install_shell("example", "abcd", "--port 7337", "sampletoken", ssh);
+            assert!(cmd.contains(r#"if [ "$(id -u)" = 0 ]; then set -- sh"#));
+            assert!(cmd.contains("then set -- sudo sh") && cmd.contains("then set -- doas sh"));
+            assert!(cmd.contains(r#"rc=$?; rm -rf "$d"; exit "$rc""#));
+            assert!(cmd.contains(r#"printf "%s\n" "$t" | "$@" "$d/i.sh" --port 7337"#));
+            if ssh {
+                assert!(cmd.starts_with("sh -c '") && cmd.ends_with('\'') && !cmd.contains("sampletoken"));
+            } else {
+                assert!(cmd.starts_with("(t=sampletoken; ") && cmd.ends_with(')'));
+                assert_eq!(cmd.matches("sampletoken").count(), 1);
+            }
+        }
     }
 
     #[test]

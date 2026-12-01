@@ -127,7 +127,7 @@
     let logsTimer = null, logsToken = 0;
     // ── Sessions inside DevDock: xterm.js on a pty the server runs (tmux attach, ...) ──
     const DETACH_KEYS = { tmux: 'Prefix + d', zellij: 'Ctrl+o d', screen: 'Ctrl+a d', herdr: 'Ctrl+b q' };
-    let term = null, termGen = 0;
+    let term = null, termGen = 0, termSource;
     // Size the terminal to the modal, so the attached client gets the real grid.
     function fitTerm() {
       const cell = term._core._renderService.dimensions.css.cell; // ponytail: private xterm 5.5 API, swap for @xterm/addon-fit if it breaks
@@ -142,6 +142,7 @@
       if (source === 'sessions' && (currentSettings.tmuxOpen || 'devdock') === 'terminal') return openSessionInTerminal(params, title);
       if (!ws || ws.readyState !== 1) return showToast('Not connected', 'warn');
       closeTerm();
+      termSource = source;
       $('termTitle').textContent = title;
       $('termHint').innerHTML = `${DETACH_KEYS[params.mux] ? esc(DETACH_KEYS[params.mux]) + ' to detach, or ' : 'Close with '}<kbd>&#8984;.</kbd>`;
       $('termBox').innerHTML = '';
@@ -179,6 +180,7 @@
           term.options.disableStdin = true;
           term.write(m.code ? `\r\n\x1b[31m● Stopped with exit code ${m.code}.\x1b[0m The output above says why. Close when you're done.\r\n`
             : '\r\n\x1b[32m● Done.\x1b[0m Close when you\'re ready.\r\n');
+          if (termSource === 'machines' && m.code === 255) term.write('SSH may have the wrong user or key. Set "Connect as" or the SSH target in the machine’s Settings.\r\n');
           return;
         }
         term.dispose(); term = null;

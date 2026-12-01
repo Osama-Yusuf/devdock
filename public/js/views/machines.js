@@ -222,7 +222,7 @@
     ['master', 'It trusts only this Mac', 'This Mac\'s key fingerprint is baked in. Anything else that knocks on the agent\'s port is turned away, even on your own network.', [/--master \S+/]],
     ['token', 'A one-time code proves it\'s yours', 'The code works once, within an hour. It goes to the installer on its input, so it never shows up in a command line other users could read.', [/t=[^;]+;/, /IFS= read -r t/]],
     ['scope', 'It shares only what you picked', 'The list is written into the agent\'s settings. Only root on that machine can widen it later, never DevDock.', [/--scope \S+/, /--action-key \S+/]],
-    ['sandbox', 'It runs locked down', 'sudo is only for setting up the service. The agent itself runs as its own user, with no privileges and a 64 MB memory cap.', [/sudo sh "\$d\/i\.sh"/]],
+    ['sandbox', 'It runs locked down', 'Root access is only needed to set up the service. The agent itself runs as its own user, with no privileges and a 64 MB memory cap.', [/"\$@" "\$d\/i\.sh"/]],
     ['key', 'You check its key', 'When it finishes it prints the agent\'s key. DevDock shows you the same key before it trusts the machine.', []],
   ];
   function marked(cmd, res) {
@@ -265,12 +265,12 @@
       <h3 class="mwz-q">How do you want to run it?</h3>
       <div class="mpresets">
         <label class="mpreset"><input type="radio" name="how" value="ssh" ${how === 'ssh' ? 'checked' : ''} onchange="DevDockViews.machines.set('how', 'ssh')">
-          <span class="mpreset-ic">${ICON.term}</span><span><b>Run it for me<em>Recommended</em></b><small>DevDock connects with ssh ${esc(m.ssh || m.host)} and runs it. sudo may ask for your password.</small></span></label>
+          <span class="mpreset-ic">${ICON.term}</span><span><b>Run it for me<em>Recommended</em></b><small>DevDock runs the installer over SSH. sudo or doas may ask for your password.</small></span></label>
         <label class="mpreset"><input type="radio" name="how" value="paste" ${how === 'paste' ? 'checked' : ''} onchange="DevDockViews.machines.set('how', 'paste')">
           <span class="mpreset-ic">${ICON.copy}</span><span><b>I'll paste it myself</b><small>Copy one command and run it in any terminal on ${esc(m.name)}.</small></span></label>
       </div>
-      ${how === 'ssh' ? `<div class="mrun"><button class="btn-primary" onclick="DevDockViews.machines.ssh('${m.id}')">${ICON.play}Run on ${esc(m.name)}</button>
-          <span>Uses your SSH keys and ~/.ssh/config. Different user? Add a machine as <code>me@${esc(m.host)}</code>.</span></div>`
+      ${how === 'ssh' ? `<label class="mfield"><span>Connect as</span><input name="ssh" value="${esc(f.ssh ?? m.ssh ?? '')}" placeholder="${esc(f.target || m.host)}" oninput="DevDockViews.machines.set('ssh', this.value)" spellcheck="false"><small>Use user@host or a ~/.ssh/config name.</small></label>
+        <div class="mrun"><button ${f.target ? '' : 'disabled'} class="btn-primary" onclick="DevDockViews.machines.ssh('${m.id}')">${ICON.play}Run on ${esc(m.name)}</button></div>`
         : `<ol class="mpaste">
           <li><b>1</b><span>Open a terminal on ${esc(m.name)}: <code>${orb ? `orb -m ${esc(orb)}` : `ssh ${esc(m.host)}`}</code>${orb ? ' (an OrbStack machine)' : ', or its own console'}</span></li>
           <li><b>2</b><span>Paste this and press Return</span></li></ol>
@@ -289,6 +289,13 @@
   ];
   const STEPS = ['Where', 'Access', 'Install'];
   let found = null; // machines DevDock spotted on this Mac's network, fetched once per open
+  function defaultName(host) {
+    const addr = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    const octets = addr.split('.');
+    if (octets.length === 4 && octets.every(o => /^(0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255)) return host;
+    if (addr.includes(':') && /^[\da-f:.]+$/i.test(addr) && URL.canParse(`http://[${addr}]/`)) return host;
+    return host.split('.')[0];
+  }
   function wizard() {
     const f = adding;
     const steps = `<ol class="mwz-steps">${STEPS.map((t, i) => `<li class="${i < f.step ? 'done' : i === f.step ? 'on' : ''}"><b>${i < f.step ? ICON.check : i + 1}</b>${t}</li>`).join('<i></i>')}</ol>`;
@@ -301,7 +308,7 @@
         oninput="DevDockViews.machines.set('host', this.value)" onkeydown="if(event.key==='Enter')DevDockViews.machines.next()"></label>
       ${found === null ? `<div class="mwz-found dim">Looking for machines nearby…</div>` : sugg.length ? `<div class="mwz-found"><span>Found on this Mac</span>${sugg.map(x => `<button class="mpick ${f.host === x.host ? 'on' : ''}" data-h="${esc(x.host)}" data-n="${esc(x.name)}" onclick="DevDockViews.machines.pickHost(this.dataset.h, this.dataset.n)" title="${esc(x.host)}">${ICON.server}<b>${esc(x.name)}</b><small>${esc(x.from)}</small></button>`).join('')}</div>` : ''}
       <details class="mwz-more" ${f.name || f.port !== '7337' ? 'open' : ''}><summary>Name and port</summary>
-        <div class="mfields2"><label class="mfield"><span>Name</span><input name="name" value="${esc(f.name)}" placeholder="${esc(f.host.split('.')[0] || 'optional')}" maxlength="40" oninput="DevDockViews.machines.set('name', this.value)"></label>
+        <div class="mfields2"><label class="mfield"><span>Name</span><input name="name" value="${esc(f.name)}" placeholder="${esc(defaultName(f.host.trim()) || 'optional')}" maxlength="40" oninput="DevDockViews.machines.set('name', this.value)"></label>
           <label class="mfield"><span>Port</span><input name="port" value="${esc(f.port)}" inputmode="numeric" oninput="DevDockViews.machines.set('port', this.value)"></label></div></details>
       <div class="modal-footer"><button class="hbtn ghost" onclick="DevDockViews.machines.close()">Cancel</button><button class="btn-primary" ${f.host.trim() ? '' : 'disabled'} onclick="DevDockViews.machines.next()">Continue</button></div>`, true);
     }
@@ -734,6 +741,7 @@
       <section class="mgroup"><h4>Connection</h4><div class="mlist">
         <div class="mlistrow"><span>Address</span><span class="dim mono">${esc(m.host)}:${m.port}</span></div>
         <div class="mlistrow"><span>Paired</span><span class="dim">${m.pairedAt ? new Date(m.pairedAt).toLocaleDateString() : '–'}</span></div>
+        <label class="mlistrow"><span>SSH target</span><input class="minline right mono" value="${esc(m.ssh || '')}" placeholder="Automatic" onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()})"></label>
         <label class="mlistrow"><span>Pair again</span><input name="repair" class="minline right mono" placeholder="code from sudo devdock-agent pair" spellcheck="false"><button class="link-btn" onclick="DevDockViews.machines.repair('${m.id}')">Pair</button></label>
       </div></section>
       <section class="mgroup"><div class="mlist"><button class="mrowbtn danger" onclick="DevDockViews.machines.remove('${m.id}')">${ICON.trash}<b>Remove from DevDock</b></button></div></section>
@@ -835,13 +843,14 @@
     openAdd(id) {
       adding = { id: id || null, step: 0, host: '', name: '', port: '7337', preset: 'watch', scope: { ...PRESETS[0][4] }, networks: 'private' };
       renderAdd();
+      if (id && byId(id)?.status === 'pending') this.previewTarget(id);
       if (!id) sourceAction('machines', 'nearby').then(r => { found = r?.found || []; if (adding && !adding.id && adding.step === 0) renderAdd(); });
     },
     set(k, v) {
       adding[k] = v;
       if (k === 'preset' && v !== 'custom') adding.scope = { ...PRESETS.find(p => p[0] === v)[4] };
       if (k === 'host') { const b = document.querySelector('#maddSheet .modal-footer .btn-primary'); if (b) b.disabled = !v.trim(); return; }
-      if (k !== 'name' && k !== 'port') renderAdd();
+      if (k !== 'ssh' && k !== 'name' && k !== 'port') renderAdd();
     },
     scope(k, on) { adding.scope[k] = on; renderAdd(); },
     pickHost(host, name) { Object.assign(adding, { host, name: adding.name || name }); renderAdd(); },
@@ -877,9 +886,10 @@
       if (!r) return;
       adding = { id: r.id, how: 'ssh', tour: null };
       // show the command right away; the next scan fills in the waiting state
-      DevDock.sourceData.machines.machines.push({ id: r.id, name: f.name.trim() || f.host.trim().split('.')[0], host: f.host.trim(), port: +f.port, color: COLORS[0], status: 'pending', command: r.command, scope, networks: f.networks });
+      DevDock.sourceData.machines.machines.push({ id: r.id, name: f.name.trim() || defaultName(f.host.trim()), host: f.host.trim(), port: +f.port, color: COLORS[0], status: 'pending', command: r.command, scope, networks: f.networks });
       el?.remove();
       renderAdd();
+      this.previewTarget(r.id);
     },
     async confirm(id, matches) {
       if (!await sourceAction('machines', 'confirm', { id, matches })) return;
@@ -887,9 +897,19 @@
       else { const m = byId(id); if (m) m.status = 'online'; renderAdd(); }
       render();
     },
-    ssh(id) {
+    async previewTarget(id) {
+      const f = adding, r = await sourceAction('machines', 'sshTarget', { id });
+      if (adding === f) { f.target = r?.target || byId(id)?.host; renderAdd(); }
+    },
+    async ssh(id) {
       const m = byId(id);
-      if (m) openSession({ id }, `ssh ${m.host}`, 'machines');
+      if (!m) return;
+      const f = adding, ssh = (f.ssh ?? m.ssh ?? '').trim();
+      if (ssh !== (m.ssh || '')) {
+        if (!await sourceAction('machines', 'customize', { id, ssh })) return;
+        m.ssh = ssh;
+      }
+      if (adding === f) openSession({ id }, `Install on ${m.name}`, 'machines');
     },
     async act(btn) {
       closeAllMenus();

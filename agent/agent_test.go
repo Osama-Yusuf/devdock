@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,7 +251,7 @@ func TestDualStackListeners(t *testing.T) {
 	tcpListeners("0: 00000000:0050 0:0 0A 0:0 0:0 0 101 0 1\n1: 0100007F:0050 0:0 0A 0:0 0:0 0 101 0 2", nil, sockets)
 	tcpListeners("0: 00000000000000000000000000000000:0050 0:0 0A 0:0 0:0 0 101 0 3\n1: 00000000000000000000000001000000:0050 0:0 0A 0:0 0:0 0 101 0 4", nil, sockets)
 	rows := uniqueListeners(sockets)
-	if len(sockets) != 4 || len(rows) != 3 || sockets["1"].Addr != "" || sockets["3"].Addr != "" ||
+	if len(sockets) != 4 || len(rows) != 2 || !slices.Contains(rows, sockets["2"]) || !slices.Contains(rows, sockets["1"]) || sockets["1"].Addr != "" || sockets["3"].Addr != "" ||
 		sockets["2"].Addr != "127.0.0.1" || sockets["4"].Addr != "::1" {
 		t.Fatal(rows)
 	}
@@ -311,8 +312,19 @@ func TestLsofListenerNamesAndAddresses(t *testing.T) {
 		}
 		return "/opt/claude/versions/2.1.322"
 	})
-	if calls != 1 || len(ports) != 3 || ports[0].Name != "claude" || ports[0].Addr != "::1" ||
-		ports[1].Addr != "127.0.0.1" || ports[2].Name != "server" || ports[2].Addr != "" {
+	if calls != 1 || len(ports) != 2 || ports[0].Name != "claude" || ports[0].Addr != "127.0.0.1" ||
+		ports[1].Name != "server" || ports[1].Addr != "" {
 		t.Fatal(ports)
+	}
+}
+
+func TestLoopbackOwnerAndOrder(t *testing.T) {
+	for _, pair := range []string{"n127.0.0.1:631\nn[::1]:631", "n[::1]:631\nn127.0.0.1:631"} {
+		data := "p12\ncservice\nLsvc\n" + pair + "\nn127.0.0.2:631\np13\ncservice\nLsvc\nn[::1]:631"
+		rows := lsofListeners(data, nil)
+		if len(rows) != 3 || rows[0].Addr != "127.0.0.1" || rows[1].Addr != "127.0.0.2" ||
+			rows[2].PID != 13 || rows[2].Addr != "::1" {
+			t.Fatal(rows)
+		}
 	}
 }

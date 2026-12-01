@@ -13,8 +13,6 @@ import (
 	"syscall"
 )
 
-const clkTck = 100 // USER_HZ, 100 on every Linux distro we target
-
 func readFile(p string) string {
 	b, _ := os.ReadFile(p)
 	return strings.TrimSpace(string(b))
@@ -225,25 +223,22 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 	if err != nil {
 		return nil, err
 	}
+	boot := int64(0)
+	if c.host != nil {
+		boot = c.host.BootTime
+	} else {
+		boot, _ = strconv.ParseInt(kv("/proc/stat", " ")["btime"], 10, 64)
+	}
 	page := uint64(os.Getpagesize())
 	seen := map[int]uint64{}
 	var list []Proc
 	for _, d := range dirs {
 		pid, _ := strconv.Atoi(filepath.Base(d))
 		stat := readFile(d + "/stat")
-		// the name is in parentheses and may contain spaces or parentheses itself
-		open, close := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
-		if open < 0 || close < open {
+		p, ticks, ok := statProc(stat, boot, page)
+		if !ok {
 			continue
 		}
-		f := strings.Fields(stat[close+1:])
-		if len(f) < 22 {
-			continue
-		}
-		ut, _ := strconv.ParseUint(f[11], 10, 64)
-		st, _ := strconv.ParseUint(f[12], 10, 64)
-		rss, _ := strconv.ParseUint(f[21], 10, 64)
-		ticks := ut + st
 		seen[pid] = ticks
 		cpu := 0.0
 		if prev, ok := c.prevProc[pid]; ok && secs > 0 && ticks >= prev {
@@ -253,11 +248,14 @@ func (c *Collector) processes(secs float64) ([]Proc, error) {
 		if u := kv(d+"/status", ":")["Uid"]; u != "" {
 			uid = strings.Fields(u)[0]
 		}
-		name := linuxProcName(d, stat[open+1:close])
-		list = append(list, Proc{PID: pid, Name: name, User: userName(uid), CPU: cpu, Mem: rss * page})
+		p.Name = linuxProcName(d, p.Name)
+		p.PID = pid
+		p.User = userName(uid)
+		p.CPU = cpu
+		list = append(list, p)
 	}
 	c.prevProc = seen
-	return topProcs(list, 20), nil
+	return list, nil
 }
 
 func linuxProcName(dir, name string) string {
@@ -291,3 +289,5 @@ func ports() ([]Port, error) {
 	}
 	return uniqueListeners(inodes), nil
 }
+
+func machineDiskCounts() (diskCounts, error) { return readDiskStats("/proc/diskstats") }

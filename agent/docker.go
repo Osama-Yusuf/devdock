@@ -1,7 +1,7 @@
 package main
 
 // Docker containers over the Engine API's unix socket. Reads are GET (listing, stats);
-// the only writes are start, stop and restart, and only with a signed action. Socket access is root-equivalent on most hosts, which is why the
+// writes require a signed action. Socket access is root-equivalent on most hosts, which is why the
 // Containers scope is off unless the user ticks it.
 
 import (
@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,29 +27,36 @@ type publishedPort struct {
 }
 
 type Container struct {
-	ID      string  `json:"id"`
-	Name    string  `json:"name"`
-	Image   string  `json:"image"`
-	State   string  `json:"state"`
-	Status  string  `json:"status"`
-	Created int64   `json:"created"`
-	Project string  `json:"project,omitempty"`
-	Service string  `json:"service,omitempty"`
-	Dir     string  `json:"dir,omitempty"` // where `docker compose up` ran, for updating the stack over SSH
-	CPU     float64 `json:"cpu"` // % of one core
-	Mem     uint64  `json:"mem"`
-	Limit   uint64  `json:"limit"`
-	RX      float64 `json:"rx"`
-	TX      float64 `json:"tx"`
+	FinishedAt int64   `json:"finishedAt,omitempty"`
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Image      string  `json:"image"`
+	State      string  `json:"state"`
+	Status     string  `json:"status"`
+	Created    int64   `json:"created"`
+	Project    string  `json:"project,omitempty"`
+	Service    string  `json:"service,omitempty"`
+	Dir        string  `json:"dir,omitempty"` // where `docker compose up` ran, for updating the stack over SSH
+	CPU        float64 `json:"cpu"`           // % of one core
+	Mem        uint64  `json:"mem"`
+	Limit      uint64  `json:"limit"`
+	RX         float64 `json:"rx"`
+	TX         float64 `json:"tx"`
 
 	Ports []publishedPort `json:"ports,omitempty"`
 }
 
 type Docker struct {
-	client *http.Client
-	sock   string
-	prev   map[string][4]uint64 // id -> cpu, system cpu, rx, tx
-	prevAt map[string]time.Time
+	finished       map[string]finished
+	diskMu         sync.Mutex
+	diskRefreshing bool
+	disk           *DockerDisk
+	diskAt         time.Time
+	diskErr        error
+	client         *http.Client
+	sock           string
+	prev           map[string][4]uint64 // id -> cpu, system cpu, rx, tx
+	prevAt         map[string]time.Time
 }
 
 func NewDocker() *Docker {
@@ -76,6 +84,7 @@ func (d *Docker) connect() error {
 			sock := s
 			d.sock = s
 			d.client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+				IdleConnTimeout: 30 * time.Second,
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 				},
@@ -86,10 +95,9 @@ func (d *Docker) connect() error {
 	return errors.New("no Docker socket found")
 }
 
-func (d *Docker) get(path string, v any) error {
-	r, err := d.client.Get("http://docker" + path)
+func dockerGet(client *http.Client, path string, v any) error {
+	r, err := client.Get("http://docker" + path)
 	if err != nil {
-		d.client = nil // socket moved or daemon restarted: look again next time
 		return err
 	}
 	defer r.Body.Close()
@@ -99,13 +107,16 @@ func (d *Docker) get(path string, v any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(v)
 }
 
-// post: the only writes, used by signed actions (start, stop, restart)
-func (d *Docker) post(path string) error {
+// Signed actions only. Prunes return a report and can take several minutes.
+func (d *Docker) post(path string, result any) error {
 	if err := d.connect(); err != nil {
 		return err
 	}
 	c := *d.client
 	c.Timeout = 30 * time.Second // stop waits up to 10 s for the container to exit
+	if result != nil {
+		c.Timeout = pruneTimeout
+	}
 	r, err := c.Post("http://docker"+path, "application/json", nil)
 	if err != nil {
 		return err
@@ -113,6 +124,9 @@ func (d *Docker) post(path string) error {
 	defer r.Body.Close()
 	if r.StatusCode >= 300 && r.StatusCode != 304 { // 304: already in that state
 		return fmt.Errorf("docker answered %d", r.StatusCode)
+	}
+	if result != nil {
+		return json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(result)
 	}
 	return nil
 }
@@ -128,14 +142,17 @@ func (d *Docker) Containers() ([]Container, error) {
 		Created                  int64
 		Labels                   map[string]string
 	}
-	if err := d.get("/containers/json?all=1", &list); err != nil {
+	if err := dockerGet(d.client, "/containers/json?all=1", &list); err != nil {
+		d.client = nil
 		return nil, err
 	}
 	out := make([]Container, len(list))
+	next := map[string]finished{}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	finishes := make([]finished, len(list))
 	for i, c := range list {
-		name := c.Id[:12]
+		name := c.Id[:min(12, len(c.Id))]
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
@@ -148,6 +165,22 @@ func (d *Docker) Containers() ([]Container, error) {
 				}
 				out[i].Ports = append(out[i].Ports, port)
 			}
+		}
+		if c.State != "running" && c.State != "" && containerRe.MatchString(c.Id) {
+			cached, ok := d.finished[c.Id]
+			if ok && cached.state == c.State {
+				finishes[i] = cached
+			} else {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					f, err := d.inspectFinish(c.Id, c.State)
+					if err == nil {
+						finishes[i] = f
+					}
+				}()
+			}
+			continue
 		}
 		if c.State != "running" || c.Labels["io.kubernetes.docker.type"] == "podsandbox" {
 			continue
@@ -173,7 +206,7 @@ func (d *Docker) Containers() ([]Container, error) {
 					TX uint64 `json:"tx_bytes"`
 				} `json:"networks"`
 			}
-			if d.get("/containers/"+id+"/stats?stream=false&one-shot=true", &s) != nil {
+			if dockerGet(d.client, "/containers/"+id+"/stats?stream=false&one-shot=true", &s) != nil {
 				return
 			}
 			var rx, tx uint64
@@ -201,6 +234,13 @@ func (d *Docker) Containers() ([]Container, error) {
 		}(i, c.Id)
 	}
 	wg.Wait()
+	for i, f := range finishes {
+		if f.state != "" {
+			next[out[i].ID] = f
+			out[i].FinishedAt = f.at
+		}
+	}
+	d.finished = next
 	live := map[string]bool{}
 	for _, c := range list {
 		live[c.Id] = true
@@ -212,4 +252,147 @@ func (d *Docker) Containers() ([]Container, error) {
 		}
 	}
 	return out, nil
+}
+
+type diskBucket struct {
+	Total       int64 `json:"total,omitempty"`
+	Reclaimable int64 `json:"reclaimable,omitempty"`
+}
+type DockerDisk struct {
+	Images     diskBucket `json:"images,omitempty"`
+	Containers diskBucket `json:"containers,omitempty"`
+	Volumes    diskBucket `json:"volumes,omitempty"`
+	BuildCache diskBucket `json:"buildCache,omitempty"`
+}
+type engineDF struct {
+	Images []struct {
+		Id         string
+		Size       int64
+		SharedSize int64
+	}
+	Containers []struct {
+		ImageID, State string
+		SizeRw         int64
+		Mounts         []struct {
+			Name string
+			Type string
+		}
+	}
+	Volumes []struct {
+		Name      string
+		UsageData struct {
+			Size     int64
+			RefCount *int64
+		}
+	}
+	BuildCache []struct {
+		Size  int64
+		InUse bool
+	}
+}
+
+func (df *engineDF) summary() *DockerDisk {
+	out := &DockerDisk{}
+	images := map[string]bool{}
+	volumes := map[string]bool{}
+	for _, c := range df.Containers {
+		images[c.ImageID] = true
+		for _, m := range c.Mounts {
+			if m.Type == "volume" {
+				volumes[m.Name] = true
+			}
+		}
+		size := max(0, c.SizeRw)
+		out.Containers.Total += size
+		if c.State != "running" && c.State != "paused" && c.State != "restarting" {
+			out.Containers.Reclaimable += size
+		}
+	}
+	for _, i := range df.Images {
+		out.Images.Total += max(0, i.Size)
+		if !images[i.Id] {
+			out.Images.Reclaimable += max(0, i.Size-max(0, i.SharedSize))
+		}
+	}
+	for _, v := range df.Volumes {
+		size := max(0, v.UsageData.Size)
+		out.Volumes.Total += size
+		used := volumes[v.Name]
+		if refs := v.UsageData.RefCount; refs != nil {
+			used = *refs != 0
+		}
+		if !used {
+			out.Volumes.Reclaimable += size
+		}
+	}
+	for _, b := range df.BuildCache {
+		size := max(0, b.Size)
+		out.BuildCache.Total += size
+		if !b.InUse {
+			out.BuildCache.Reclaimable += size
+		}
+	}
+	return out
+}
+
+// Return the last completed sample while a stale cache refreshes in the background.
+func (d *Docker) diskUsage() (*DockerDisk, error) {
+	d.diskMu.Lock()
+	defer d.diskMu.Unlock()
+	if !d.diskRefreshing && time.Since(d.diskAt) >= time.Minute {
+		d.diskRefreshing = true
+		client := &http.Client{Transport: d.client.Transport, Timeout: 30 * time.Second}
+		go func() {
+			var df engineDF
+			err := dockerGet(client, "/system/df", &df)
+			var sample *DockerDisk
+			if err == nil {
+				sample = df.summary()
+			}
+			d.diskMu.Lock()
+			defer d.diskMu.Unlock()
+			if err == nil {
+				d.disk = sample
+			}
+			d.diskAt, d.diskErr, d.diskRefreshing = time.Now(), err, false
+		}()
+	}
+	return d.disk, d.diskErr
+}
+
+type finished struct {
+	state string
+	at    int64
+}
+
+func (d *Docker) inspectFinish(id, state string) (finished, error) {
+	var body struct{ State struct{ FinishedAt string } }
+	if err := dockerGet(d.client, "/containers/"+id+"/json", &body); err != nil {
+		return finished{}, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, body.State.FinishedAt)
+	if err != nil {
+		return finished{}, err
+	}
+	return finished{state: state, at: max(0, at.Unix())}, nil
+}
+
+func (d *Docker) prune(path string) (uint64, error) {
+	var body struct{ SpaceReclaimed *uint64 }
+	if err := d.post(path, &body); err != nil {
+		return 0, err
+	}
+	if body.SpaceReclaimed == nil {
+		return 0, errors.New("missing SpaceReclaimed")
+	}
+	return *body.SpaceReclaimed, nil
+}
+
+const pruneTimeout = 4 * time.Minute
+
+var prunePaths = map[string]string{
+	"docker-prune-images":     "/images/prune?filters=" + url.QueryEscape(`{"dangling":["false"]}`),
+	"docker-prune-dangling":   "/images/prune?filters=" + url.QueryEscape(`{"dangling":["true"]}`),
+	"docker-prune-build":      "/build/prune?all=true",
+	"docker-prune-containers": "/containers/prune",
 }

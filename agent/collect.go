@@ -64,23 +64,30 @@ type Iface struct {
 }
 
 type Proc struct {
-	PID  int     `json:"pid"`
-	Name string  `json:"name"`
-	User string  `json:"user"`
-	CPU  float64 `json:"cpu"` // % of one core
-	Mem  uint64  `json:"mem"` // bytes resident
+	PPID  int     `json:"ppid,omitempty"`
+	Start int64   `json:"start,omitempty"`
+	PID   int     `json:"pid"`
+	Name  string  `json:"name"`
+	User  string  `json:"user"`
+	CPU   float64 `json:"cpu"` // % of one core
+	Mem   uint64  `json:"mem"` // bytes resident
 }
 
 type Port struct {
-	Addr  string `json:"addr,omitempty"`
-	User  string `json:"user,omitempty"`
-	Port  int    `json:"port"`
-	Proto string `json:"proto"`
-	PID   int    `json:"pid,omitempty"`
-	Name  string `json:"name,omitempty"`
+	CPU   float64 `json:"cpu,omitempty"`
+	Mem   uint64  `json:"mem,omitempty"`
+	Addr  string  `json:"addr,omitempty"`
+	User  string  `json:"user,omitempty"`
+	Port  int     `json:"port"`
+	Proto string  `json:"proto"`
+	PID   int     `json:"pid,omitempty"`
+	Name  string  `json:"name,omitempty"`
 }
 
 type Snapshot struct {
+	Services   []Service   `json:"services,omitempty"`
+	DiskIO     *DiskIO     `json:"diskIO,omitempty"`
+	DockerDisk *DockerDisk `json:"dockerDisk,omitempty"`
 	Version    string      `json:"version"`
 	At         int64       `json:"at"`
 	Uptime     int64       `json:"uptime"`
@@ -97,13 +104,15 @@ type Snapshot struct {
 }
 
 type Collector struct {
-	mu       sync.Mutex
-	prevAt   time.Time
-	prevCPU  [2]uint64 // busy, total ticks (linux)
-	prevNet  map[string][2]uint64
-	prevProc map[int]uint64 // pid -> cpu ticks
-	host     *Host
-	docker   *Docker
+	prevDisk    diskCounts
+	prevService map[string]uint64
+	mu          sync.Mutex
+	prevAt      time.Time
+	prevCPU     [2]uint64 // busy, total ticks (linux)
+	prevNet     map[string][2]uint64
+	prevProc    map[int]uint64 // pid -> cpu ticks
+	host        *Host
+	docker      *Docker
 }
 
 func NewCollector() *Collector {
@@ -139,21 +148,34 @@ func (c *Collector) Snapshot(s Scope) *Snapshot {
 		fail("disks", err)
 		snap.Net, err = c.network(secs)
 		fail("network", err)
+		counts, err := machineDiskCounts()
+		snap.DiskIO = c.diskRates(counts, secs)
+		fail("diskIO", err)
 	}
 	if s.Processes {
 		var err error
 		snap.Processes, err = c.processes(secs)
 		fail("processes", err)
+		if runtime.GOOS == "linux" {
+			snap.Services, err = c.services("/sys/fs/cgroup/system.slice", secs)
+			fail("services", err)
+		}
 	}
 	if s.Ports {
 		var err error
 		snap.Ports, err = ports()
 		fail("ports", err)
 	}
+	setPortUsage(snap.Ports, snap.Processes)
+	snap.Processes = topProcs(snap.Processes, 20)
 	if s.Containers {
 		var err error
 		snap.Containers, err = c.docker.Containers()
 		fail("containers", err)
+		if err == nil {
+			snap.DockerDisk, err = c.docker.diskUsage()
+			fail("dockerDisk", err)
+		}
 	}
 	c.prevAt = now
 	return snap
@@ -165,6 +187,28 @@ func rate(cur, prev uint64, secs float64) float64 {
 		return 0
 	}
 	return float64(cur-prev) / secs
+}
+
+func setPortUsage(ports []Port, procs []Proc) {
+	if len(procs) == 0 || len(ports) == 0 {
+		return
+	}
+	owners := make(map[int]int)
+	for _, port := range ports {
+		if port.PID > 0 {
+			owners[port.PID] = -1
+		}
+	}
+	for i, p := range procs {
+		if _, ok := owners[p.PID]; ok {
+			owners[p.PID] = i
+		}
+	}
+	for i, port := range ports {
+		if n, ok := owners[port.PID]; ok && n >= 0 {
+			ports[i].CPU, ports[i].Mem = procs[n].CPU, procs[n].Mem
+		}
+	}
 }
 
 func topProcs(list []Proc, n int) []Proc {
@@ -217,6 +261,9 @@ func addrsOf(name string) []string {
 	a, _ := i.Addrs()
 	out := []string{}
 	for _, x := range a {
+		if ip, ok := x.(*net.IPNet); ok && runtime.GOOS == "darwin" && ip.IP.IsLinkLocalUnicast() {
+			continue
+		}
 		out = append(out, x.String())
 	}
 	return out

@@ -13,11 +13,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -113,6 +115,11 @@ func update(args []string) error {
 		return err
 	}
 	if !newer(m.Version, version) {
+		if !*check && os.Geteuid() == 0 {
+			if err := installUpdater(); err != nil {
+				return err
+			}
+		}
 		fmt.Printf("Up to date (%s).\n", version)
 		return nil
 	}
@@ -136,16 +143,31 @@ func update(args []string) error {
 		return fmt.Errorf("the download doesn't match the signed checksum: not installing it")
 	}
 	p := paths()
-	tmp := p.Bin + ".new"
-	if err := os.WriteFile(tmp, bin, 0o755); err != nil {
+	manager := initSystem()
+	systemInstall := os.Getenv("DEVDOCK_AGENT_HOME") == ""
+	hasUpdater := systemInstall && (manager == "systemd" || manager == "launchd")
+	file, err := os.CreateTemp(filepath.Dir(p.Bin), ".devdock-agent-*")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if _, err = file.Write(bin); err == nil {
+		err = file.Chmod(0755)
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, p.Bin); err != nil {
 		return err
 	}
 	fmt.Printf("Updated %s → %s\n", version, m.Version)
-	if initSystem() != "none" {
-		return restartService()
+	var restartErr error
+	if systemInstall && manager != "none" {
+		restartErr = restartService()
 	}
-	return nil
+	if hasUpdater {
+		return errors.Join(restartErr, sh(p.Bin, "install-updater"))
+	}
+	return restartErr
 }

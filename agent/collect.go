@@ -88,6 +88,7 @@ type Port struct {
 }
 
 type Snapshot struct {
+	Updater    bool        `json:"updater"`
 	Services   []Service   `json:"services,omitempty"`
 	DiskIO     *DiskIO     `json:"diskIO,omitempty"`
 	DockerDisk *DockerDisk `json:"dockerDisk,omitempty"`
@@ -130,7 +131,7 @@ func (c *Collector) Snapshot(s Scope) *Snapshot {
 	if c.prevAt.IsZero() || secs <= 0 {
 		secs = 0 // first call: no rates yet
 	}
-	snap := &Snapshot{Version: version, At: now.Unix(), Scope: s}
+	snap := &Snapshot{Updater: updaterInstalled(), Version: version, At: now.Unix(), Scope: s}
 	fail := func(what string, err error) {
 		if err != nil {
 			snap.Errors = append(snap.Errors, what+": "+err.Error())

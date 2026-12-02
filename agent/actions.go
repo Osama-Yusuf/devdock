@@ -139,6 +139,11 @@ func errOr(err error, s string) any {
 
 func (a *Agent) do(action, target string) error {
 	switch action {
+	case "agent-update":
+		if target != "" {
+			return fmt.Errorf("update requires an empty target")
+		}
+		return requestUpdate(a.p.State, updaterInstalled())
 	case "process-stop", "process-kill", "process-hup":
 		pid, err := strconv.ParseInt(target, 10, 32)
 		if err != nil || pid <= 1 {

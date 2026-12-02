@@ -469,6 +469,13 @@ impl Machines {
         }
         let polls = list.iter().filter(|m| has(m, "agentFp") && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
         futures_util::future::join_all(polls).await;
+        if let Some(current) = self.paired.lock().unwrap().as_deref() {
+            for m in &mut list {
+                if let Some(saved) = current.iter().find(|v| v["id"] == m["id"]) {
+                    m["portPins"] = saved["portPins"].clone();
+                }
+            }
+        }
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
         Ok(json!({ "masterFp": master.fp, "machines": out }))
     }
@@ -595,12 +602,25 @@ impl Machines {
                         .is_some_and(|a| a.iter().any(|r| r["proto"] == "tcp" && r["port"].as_u64() == Some(port.into())));
                     if !listening { return Ok(json!({"up":null})); }
                     let mut cache = self.paired.lock().unwrap();
-                    cache.get_or_insert_with(|| history::paired(&load(&c.data))).iter().find(|m| m["id"] == id).map(|m| m.str_of("host").to_owned())
+                    let paired = cache.get_or_insert_with(|| history::paired(&load(&c.data)));
+                    let m = paired.iter().find(|m| m["id"] == id).ok_or_else(|| bad("Unknown machine"))?;
+                    if name == "portHealth" && !m["portPins"].as_array().is_some_and(|pins| pins.contains(&json!(format!("{port}/tcp")))) {
+                        return Ok(json!({"up":null}));
+                    }
+                    Some(m.str_of("host").to_owned())
                 }.ok_or_else(|| bad("Unknown machine"))?;
                 let host = host.trim_matches(['[', ']']);
                 if name == "portPhone" { return Ok(crate::phone::info(&json!({"port":port,"boundIp":host}))); }
                 let Ok(_slot) = PORT_CHECKS.try_acquire() else { return Ok(json!({"up":null})); };
-                let up = matches!(tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect((host, port))).await, Ok(Ok(_)));
+                let up = tokio::time::timeout(Duration::from_secs(1), async {
+                    use futures_util::stream::{FuturesUnordered, StreamExt};
+                    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else { return false; };
+                    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
+                    while let Some(result) = attempts.next().await {
+                        if result.is_ok() { return true; }
+                    }
+                    false
+                }).await.unwrap_or(false);
                 Ok(json!({"up":up}))
             }
             "usage" => self.usage(c, p).await,

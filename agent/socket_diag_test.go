@@ -53,11 +53,11 @@ func TestGroupCache(t *testing.T) {
 		return st.Sys().(*syscall.Stat_t).Ino
 	}
 	id := mkdir("system.slice/ssh.service/child")
-	groups := map[string]uint64{"1": id}
+	groups := map[string]uint64{"1": id, "init": mkdir("init.scope"), "root": mkdir(".")}
 	ports := map[string]Port{"1": {}}
 	var c groupCache
 	c.label(root, groups, ports)
-	if ports["1"].Unit != "ssh.service" {
+	if ports["1"].Unit != "ssh.service" || ports["init"].Unit != "" || ports["root"].Unit != "" {
 		t.Fatal(ports)
 	}
 	groups["2"] = mkdir("system.slice/docker-0123456789abcdef.scope")

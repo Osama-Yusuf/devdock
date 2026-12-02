@@ -52,6 +52,9 @@ var scopeID = regexp.MustCompile(`^(docker-|cri-containerd-|crio-)([a-f0-9]{12})
 func groupName(path string) string {
 	for path != "." && path != "/" {
 		n := filepath.Base(path)
+		if n == "init.scope" {
+			return ""
+		}
 		if containerID.MatchString(n) && filepath.Base(filepath.Dir(path)) == "docker" {
 			return "docker " + n[:12]
 		}
@@ -96,7 +99,7 @@ func (c *groupCache) label(root string, groups map[string]uint64, ports map[stri
 				filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 					if err == nil && d.IsDir() {
 						if st, e := d.Info(); e == nil {
-							c.names[st.Sys().(*syscall.Stat_t).Ino] = groupName(path)
+							c.names[st.Sys().(*syscall.Stat_t).Ino] = groupName(strings.TrimPrefix(path, root))
 						}
 					}
 					return nil

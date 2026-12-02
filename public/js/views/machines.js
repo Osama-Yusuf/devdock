@@ -665,9 +665,12 @@
   }
   function reachableBind(addr, host) {
     const bare = s => (s || '').replace(/^\[|\]$/g, '').toLowerCase();
-    const bind = bare(addr);
-    return !bind || bind === '0.0.0.0' || bind === '::' || bind === bare(host);
+    const bind = bare(addr), target = bare(host);
+    if (!bind || bind === '0.0.0.0' || bind === '::' || bind === target) return true;
+    const hostname = !target.includes(':') && !/^\d+(?:\.\d+){3}$/.test(target);
+    return hostname && bind !== '::1' && !bind.startsWith('127.');
   }
+  const probeTitle = up => up ? 'healthy' : up === false ? 'Not reachable from this Mac' : 'Awaiting check';
   let checks = null, pinWrites = Promise.resolve();
   function stopPortChecks() {
     if (checks) { clearTimeout(checks.timer); checks.controller.abort(); }
@@ -686,18 +689,19 @@
       if (!active()) return;
       const m = byId(id), listeners = m.snap?.ports || [];
       const canProbe = p => p.proto === 'tcp' && reachableBind(p.addr, m.host);
-      const ports = [...new Set(listeners.filter(canProbe).map(p => p.port))];
+      const ports = [...new Set(listeners.filter(p => canProbe(p) && m.portPins?.includes(`${p.port}/tcp`)).map(p => p.port))];
       async function worker() {
         while (active() && ports.length) {
-          const port = ports.shift(), current = byId(id).snap?.ports;
+          const port = ports.shift(), machine = byId(id), current = machine.snap?.ports;
+          if (!machine.portPins?.includes(`${port}/tcp`)) continue;
           if (current !== listeners && !current?.some(p => p.port === port && canProbe(p))) continue;
           const r = await fetch('/api/sources/machines/portHealth', { method: 'POST', signal: run.controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, port }) })
             .then(r => r.ok ? r.json() : null).catch(() => null);
           if (!active()) return;
-          const status = r?.up == null ? 'unknown' : r.up ? 'healthy' : 'unhealthy';
-          run.results.set(port, status);
+          const up = r?.up === true;
+          run.results.set(port, up);
           const dot = view.querySelector(`[data-machine-port="${port}"]`);
-          if (dot) { dot.className = 'health-dot ' + status; dot.title = status; }
+          if (dot) { dot.className = 'health-dot ' + (up ? 'healthy' : 'unknown'); dot.title = probeTitle(up); }
         }
       }
       const next = Date.now() + 15000;
@@ -785,11 +789,13 @@
           const host = m.host.includes(':') && !m.host.startsWith('[') ? `[${m.host}]` : m.host;
           const address = `${host}:${p.port}`, url = esc('http://' + address), tcp = p.proto === 'tcp';
           const reachable = tcp && p.addrs.some(addr => reachableBind(addr, m.host));
-          const health = (reachable && checks?.id === m.id && checks.results.get(p.port)) || 'unknown';
+          const probe = reachable && p.pinned;
+          const up = probe && checks?.id === m.id ? checks.results.get(p.port) : undefined;
+          const title = !p.pinned ? 'Pin to check it from this Mac' : !reachable ? 'Only reachable on the machine' : probeTitle(up);
           const key = Object.keys(runtimeDefs).find(k => runtimeDefs[k].commands?.some(cmd => p.name.toLowerCase().startsWith(cmd.toLowerCase())));
           const rt = runtimeDefs[key], label = rt && p.name.toLowerCase() === key ? rt.name : p.name;
           return `<tr data-key="${esc(MKEY.ports(p))}"><td><button class="fav-btn ${p.pinned ? 'is-fav' : ''}" data-key="${esc(p.key)}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} port ${p.port}" onclick="DevDockViews.machines.pinPort(this.dataset.key)">${p.pinned ? '★' : '☆'}</button></td>
-            <td>${tcp ? `<span class="health-dot ${health}" ${reachable ? `data-machine-port="${p.port}" title="${health}"` : 'title="Only reachable on the machine"'}></span>${reachable ? `<a class="code port-link" href="${url}" target="_blank">${p.port}</a>` : `<span class="code">${p.port}</span>`}` : `<span class="code">${p.port} UDP</span>`}</td>
+            <td>${tcp ? `<span class="health-dot ${up ? 'healthy' : 'unknown'}" title="${title}" ${probe ? `data-machine-port="${p.port}"` : ''}></span>${reachable ? `<a class="code port-link" href="${url}" target="_blank">${p.port}</a>` : `<span class="code">${p.port}</span>`}` : `<span class="code">${p.port} UDP</span>`}</td>
             <td>${p.owners.map(x => `<span class="pid-copy" onclick="copyText('${x.pid}', 'PID')">${x.pid}</span>`).join(', ') || '—'}</td>
             <td class="started">${p.owners.map(x => x.start ? `<span title="${new Date(x.start * 1000).toLocaleString()}">${timeAgo(x.start * 1000)}</span>` : '—').join(', ') || '—'}</td>
             <td><span class="proc">${runtimeIconHTML(key, rt?.color || '#6b7280', rt?.icon || p.name[0])}<span class="proc-name">${esc(label)}</span></span></td>

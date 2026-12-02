@@ -4,6 +4,7 @@ package main
 // from the difference with the previous request, so an agent nobody asks costs nothing.
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -169,6 +170,11 @@ func (c *Collector) Snapshot(s Scope) *Snapshot {
 		fail("ports", err)
 	}
 	setPortUsage(snap.Ports, snap.Processes)
+	sort.Slice(snap.Ports, func(i, j int) bool {
+		a, b := snap.Ports[i], snap.Ports[j]
+		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Proto, b.Proto), cmp.Compare(a.Addr, b.Addr), cmp.Compare(a.PID, b.PID),
+			cmp.Compare(a.User, b.User), cmp.Compare(a.Unit, b.Unit), cmp.Compare(a.Name, b.Name)) < 0
+	})
 	snap.Processes = topProcs(snap.Processes, 20)
 	if s.Containers {
 		var err error

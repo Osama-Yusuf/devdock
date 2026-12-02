@@ -13,9 +13,12 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 PROBE = Path(__file__).with_name("probe").resolve()
+# The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
+STARTING = threading.Lock()
 TOUR = r"""await (async () => {
     const pause = () => new Promise(resolve => setTimeout(resolve, 4000));
     for (const tab of ['home','servers','sessions','containers','apps','coding','machines','storage']) {
@@ -113,9 +116,10 @@ def measure(binary, resources):
         server = launch(stack, [binary.resolve(), "serve"], root / "serve.log", env)
         url = wait_log(server, root / "serve.log", rf"http://[^/\s]+:{port}/__auth/\S+", 20, "serve")
         log = root / "probe.log"
-        probe = launch(stack, [PROBE, url, "--seconds", "480", "--gc", "60",
-                               "--pre", "window.__DEVDOCK_APP__=true", "--js", TOUR], log)
-        ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
+        with STARTING:
+            probe = launch(stack, [PROBE, url, "--seconds", "480", "--gc", "60",
+                                   "--pre", "window.__DEVDOCK_APP__=true", "--js", TOUR], log)
+            ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
         wait_log(probe, log, "^tour complete$", 120, "demo tour")
         wait_log(probe, log, "^gc complete$", 120, "warm-up")
         start = time.monotonic()

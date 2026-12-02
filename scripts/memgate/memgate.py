@@ -20,6 +20,7 @@ PROBE = Path(__file__).with_name("probe").resolve()
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
 TOUR = r"""await (async () => {
+    if (document.hidden) throw Error('page is hidden, so rendering memory would be missed');
     const pause = () => new Promise(resolve => setTimeout(resolve, 4000));
     for (const tab of ['home','servers','sessions','containers','apps','coding','machines','storage']) {
         setTab(tab);

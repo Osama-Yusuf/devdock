@@ -20,6 +20,7 @@ PROBE = Path(__file__).with_name("probe").resolve()
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
 TOUR = r"""await (async () => {
+    if (document.hidden) throw Error('page is hidden, so rendering memory would be missed');
     const pause = () => new Promise(resolve => setTimeout(resolve, 4000));
     for (const tab of ['home','servers','sessions','containers','apps','coding','machines','storage']) {
         setTab(tab);
@@ -188,6 +189,7 @@ def main():
         p.error("supply both binaries and resource directories, positive runs and a finite budget")
     base, head = [], []
     # Each pair runs side by side so runner drift lands on both at once; WebKit processes are per app.
+    # ponytail: all six at once was 3x faster but tripled the noise floor on a 3-core runner.
     with ThreadPoolExecutor(2) as pool:
         for _ in range(a.runs):
             pair = [pool.submit(measure, a.base_bin, a.base_res), pool.submit(measure, a.head_bin, a.head_res)]

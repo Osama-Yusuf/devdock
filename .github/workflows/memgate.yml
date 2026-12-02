@@ -33,39 +33,56 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || 'main' }}
           path: base
           persist-credentials: false
-      - id: rust
-        run: echo "v=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Scope
+        id: scope
+        run: |
+          changed=$(diff -rq -x .git -x base -x target . base | sed -E 's/^Files \.\/([^ ]+) and .*/\1/; s/^Only in (\.\/)?/only:/')
+          printf '%s\n' "$changed"
+          # a release only bumps "version": nothing to measure
+          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -vqxE 'package(-lock)?\.json' \
+             && ! diff package.json base/package.json | grep '^[<>]' | grep -vq '"version":' \
+             && ! diff package-lock.json base/package-lock.json | grep '^[<>]' | grep -vq '"version":'; then
+            echo skip=true >> "$GITHUB_OUTPUT"
+          fi
+          # the web UI is served from disk, so without Rust changes head runs base's binary
+          diff -rq -x target src-tauri base/src-tauri > /dev/null && echo native=false >> "$GITHUB_OUTPUT" || true
+          echo "rust=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.scope.outputs.skip != 'true'
         id: binary
         with:
           path: base-bin/devdock
-          key: memgate-macos15-${{ runner.arch }}-rust${{ steps.rust.outputs.v }}-${{ steps.base.outputs.commit }}
+          key: memgate-macos15-${{ runner.arch }}-rust${{ steps.scope.outputs.rust }}-${{ steps.base.outputs.commit }}
       - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
+        if: steps.scope.outputs.skip != 'true'
         with:
           workspaces: |
             src-tauri -> target
             base/src-tauri -> target
       - name: Prepare runtime resources
+        if: steps.scope.outputs.skip != 'true'
         run: |
           for tree in . base; do
             (cd "$tree" && npm ci --ignore-scripts && npm run build:pickers && npm run build:info && npm run build:key)
           done
       - name: Build base release
-        if: steps.binary.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.skip != 'true' && steps.binary.outputs.cache-hit != 'true'
         run: |
           (cd base/src-tauri && cargo build --release)
           mkdir -p base-bin
           cp base/src-tauri/target/release/devdock base-bin/devdock
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: steps.binary.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.skip != 'true' && steps.binary.outputs.cache-hit != 'true'
         with:
           path: base-bin/devdock
           key: ${{ steps.binary.outputs.cache-primary-key }}
       - name: Build head release
+        if: steps.scope.outputs.skip != 'true' && steps.scope.outputs.native != 'false'
         working-directory: src-tauri
         run: cargo build --release
       - name: Measure memory
+        if: steps.scope.outputs.skip != 'true'
         run: |
           swiftc -O scripts/memgate/probe.swift -o scripts/memgate/probe
           python3 -I scripts/memgate/memgate.py --self-test
-          python3 -I scripts/memgate/memgate.py --base-bin base-bin/devdock --base-res base --head-bin src-tauri/target/release/devdock --head-res .
+          python3 -I scripts/memgate/memgate.py --base-bin base-bin/devdock --base-res base --head-bin ${{ steps.scope.outputs.native == 'false' && 'base-bin/devdock' || 'src-tauri/target/release/devdock' }} --head-res .

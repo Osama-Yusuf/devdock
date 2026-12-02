@@ -56,6 +56,11 @@ let frame = NSRect(x: -6000, y: -6000, width: 1400, height: 850)
 let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 let view = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
 window.contentView = view
+let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+if view.responds(to: occlusion) {
+    typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+    unsafeBitCast(view.method(for: occlusion), to: Setter.self)(view, occlusion, false)
+}
 window.orderBack(nil)
 
 func signalEvent(_ event: String) {

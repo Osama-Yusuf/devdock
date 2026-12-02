@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +74,8 @@ type Proc struct {
 }
 
 type Port struct {
+	Unit  string  `json:"unit,omitempty"`
+	Start int64   `json:"start,omitempty"`
 	CPU   float64 `json:"cpu,omitempty"`
 	Mem   uint64  `json:"mem,omitempty"`
 	Addr  string  `json:"addr,omitempty"`
@@ -207,6 +208,7 @@ func setPortUsage(ports []Port, procs []Proc) {
 	}
 	for i, port := range ports {
 		if n, ok := owners[port.PID]; ok && n >= 0 {
+			ports[i].Start = procs[n].Start
 			ports[i].CPU, ports[i].Mem = procs[n].CPU, procs[n].Mem
 		}
 	}
@@ -325,16 +327,6 @@ func tcpListeners(data string, users map[string]string, sockets map[string]Port)
 	}
 }
 
-func preferIPv4Loopback(rows []Port, seen map[Port]bool) []Port {
-	return slices.DeleteFunc(rows, func(p Port) bool {
-		if p.Addr != "::1" {
-			return false
-		}
-		p.Addr = "127.0.0.1"
-		return seen[p]
-	})
-}
-
 func uniqueListeners(inodes map[string]Port) []Port {
 	seen := map[Port]bool{}
 	var out []Port
@@ -344,7 +336,7 @@ func uniqueListeners(inodes map[string]Port) []Port {
 			seen[p] = true
 		}
 	}
-	return preferIPv4Loopback(out, seen)
+	return out
 }
 
 func lsofListeners(data string, command func(int) string) []Port {
@@ -383,5 +375,5 @@ func lsofListeners(data string, command func(int) string) []Port {
 			}
 		}
 	}
-	return preferIPv4Loopback(out, seen)
+	return out
 }

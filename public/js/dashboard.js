@@ -687,10 +687,10 @@
     }
 
     // a dev server on your phone: a QR code of this Mac's network address, or why it can't be reached
-    async function openPhone(port, pid) {
+    async function openPhone(port, pid, machineId) {
       closeAllMenus();
-      const r = await fetch(`/api/phone/${pid}/${port}`).then(x => x.ok ? x.json() : null).catch(() => null);
-      if (!r) return showToast('That port is gone', 'warn');
+      const r = machineId ? await sourceAction('machines', 'portPhone', { id: machineId, port }) : await fetch(`/api/phone/${pid}/${port}`).then(x => x.ok ? x.json() : null).catch(() => null);
+      if (!r || (machineId && !r.url)) return showToast('That port is gone', 'warn');
       const ov = document.createElement('div');
       ov.className = 'st-review-ov';
       const cmd = r.fix?.how || '';
@@ -739,6 +739,7 @@
 
 
     // CPU: dim at zero, colored only when it's actually busy
+    const usageBarWidth = mb => Math.max(3, Math.min(mb / 1024 * 40, 40)) + 'px';
     function cpuClass(cpu) { return cpu >= 80 ? 'cpu-hot' : cpu >= 30 ? 'cpu-warm' : cpu < 0.05 ? 'cpu-zero' : ''; }
 
     function usageColor(val, max) {
@@ -843,7 +844,7 @@
         cpuCell.firstChild.data = cpu.toFixed(1) + '%';
         memCell.title = 'Memory: ' + mem;
         bar.className = 'usage-bar ' + (mb > 2048 ? 'hot' : '');
-        bar.style.width = Math.max(3, Math.min(mb / 1024 * 40, 40)) + 'px';
+        bar.style.width = usageBarWidth(mb);
         memCell.lastChild.data = mem + '\n        ';
       }, old);
     }
@@ -1381,6 +1382,7 @@
     function setTab(next) {
       if (!TABS.includes(next)) return;
       DevDock.tab = next;
+      if (next !== 'machines') DevDockViews.machines?.stopPortChecks();
       document.body.dataset.tab = next;
       $('tabs').querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === next));
       document.querySelectorAll('[data-view]').forEach(el => { el.hidden = !el.dataset.view.split(' ').includes(next); });

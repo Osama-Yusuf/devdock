@@ -1,5 +1,6 @@
 """Measure two releases under the same WKWebView workload."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import math
@@ -182,9 +183,12 @@ def main():
     if not all((a.base_bin, a.base_res, a.head_bin, a.head_res)) or a.runs < 1 or not math.isfinite(a.budget):
         p.error("supply both binaries and resource directories, positive runs and a finite budget")
     base, head = [], []
-    for _ in range(a.runs):
-        base.append(measure(a.base_bin, a.base_res))
-        head.append(measure(a.head_bin, a.head_res))
+    # Each pair runs side by side so runner drift lands on both at once; WebKit processes are per app.
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(a.runs):
+            pair = [pool.submit(measure, a.base_bin, a.base_res), pool.submit(measure, a.head_bin, a.head_res)]
+            base.append(pair[0].result())
+            head.append(pair[1].result())
     b, h = summarize(base), summarize(head)
     rules = evaluate(b, h, a.budget)
     lines = ["| Metric | Base | Head | Delta | Threshold | Verdict |",

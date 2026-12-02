@@ -132,9 +132,11 @@
       document.getElementById('viewTools').innerHTML = '';
       setViewResult(0, 0);
       view.html = page(m);
+      syncPortChecks();
       DevDockViews.machines.panel?.refresh();
       return;
     }
+    stopPortChecks();
     const q = searchInput.value.trim().toLowerCase();
     const shown = list.filter(m => !q || [m.name, m.host, m.snap?.host?.distro, m.snap?.host?.hostname].join(' ').toLowerCase().includes(q));
     setViewResult(shown.length, list.length);
@@ -191,7 +193,7 @@
     document.querySelectorAll('.msheet-overlay').forEach(e => e.remove());
   }
   document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || DevDock.tab !== 'machines' || document.querySelector('.modal-overlay[style*="flex"]:not(.msheet-overlay)')) return;
+    if (e.key !== 'Escape' || DevDock.tab !== 'machines' || document.querySelector('.ph-sheet, .modal-overlay[style*="flex"]:not(.msheet-overlay)')) return;
     if (adding || look) close();
     else if (DevDockViews.machines.panel?.isOpen) return;
     else if (openId && !e.target.matches('input')) DevDockViews.machines.back();
@@ -542,7 +544,7 @@
   const copyItem = (value, text) => `<button data-v="${esc(String(value))}" onclick="closeAllMenus();copyText(this.dataset.v, '${text}')">${ICON.copy}Copy ${text}</button>`;
   const matches = (q, ...f) => !q || q.split(/\s+/).every(w => f.join(' ').toLowerCase().includes(w));
   // Click a header to sort by it; again to flip. Numbers start biggest first.
-  const msort = {};
+  const msort = { ports: { k: 'port', dir: 1 } };
   const expanded = new Set();
   let agentFilter = 'all';
   const reloadable = /^(?:nginx|apache2|httpd|haproxy|gunicorn|uwsgi|php-fpm.*|sshd|caddy|postgres|rsyslogd|unicorn|puma)$/;
@@ -602,7 +604,7 @@
       c => c.image && { id: `i:${c.image}`, label: c.image.replace(/:[^:/]*$/, '').split('/').pop(), title: `Containers from ${c.image}`, min: 3 },
       c => c.state !== 'running' && { id: 'stopped', label: 'not running', title: 'Stopped or exited containers' }],
   };
-  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `o:${p.port}/${p.proto}/${p.addr || ''}/${p.pid || 0}/${p.user || ''}`, containers: c => c.id };
+  const MKEY = { processes: p => `p:${p.pid}`, ports: p => `o:${p.port}/${p.proto}`, containers: c => c.id };
   function chips(all) {
     const scope = `machines:${mtab}`, seen = new Set();
     // "book" as a project and as a name stem is one group, not two chips
@@ -661,6 +663,57 @@
     });
     return table([['Name', '', 'name'], ['Image', '', 'image'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Network', '', 'net'], ['Last ran', '', 'state'], ['']], rows, 'No containers match.', 'ctr-table mctr');
   }
+  function reachableBind(addr, host) {
+    const bare = s => (s || '').replace(/^\[|\]$/g, '').toLowerCase();
+    const bind = bare(addr), target = bare(host);
+    if (!bind || bind === '0.0.0.0' || bind === '::' || bind === target) return true;
+    const hostname = !target.includes(':') && !/^\d+(?:\.\d+){3}$/.test(target);
+    return hostname && bind !== '::1' && !bind.startsWith('127.');
+  }
+  const probeTitle = up => up ? 'healthy' : up === false ? 'Not reachable from this Mac' : 'Awaiting check';
+  let checks = null, pinWrites = Promise.resolve();
+  function stopPortChecks() {
+    if (checks) { clearTimeout(checks.timer); checks.controller.abort(); }
+    checks = null;
+  }
+  function visiblePortMachine() {
+    return DevDock.tab === 'machines' && mtab === 'ports' && !document.hidden && document.hasFocus() && openId && byId(openId)?.status === 'online' && openId;
+  }
+  function syncPortChecks() {
+    const id = visiblePortMachine();
+    if (checks && checks.id !== id) stopPortChecks();
+    if (!id || checks) return;
+    const run = checks = { id, results: new Map(), controller: new AbortController() };
+    const active = () => checks === run && visiblePortMachine() === id;
+    async function scan() {
+      if (!active()) return;
+      const m = byId(id), listeners = m.snap?.ports || [];
+      const canProbe = p => p.proto === 'tcp' && reachableBind(p.addr, m.host);
+      const ports = [...new Set(listeners.filter(p => canProbe(p) && m.portPins?.includes(`${p.port}/tcp`)).map(p => p.port))];
+      async function worker() {
+        while (active() && ports.length) {
+          const port = ports.shift(), machine = byId(id), current = machine.snap?.ports;
+          if (!machine.portPins?.includes(`${port}/tcp`)) continue;
+          if (current !== listeners && !current?.some(p => p.port === port && canProbe(p))) continue;
+          const r = await fetch('/api/sources/machines/portHealth', { method: 'POST', signal: run.controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, port }) })
+            .then(r => r.ok ? r.json() : null).catch(() => null);
+          if (!active()) return;
+          const up = r?.up === true;
+          run.results.set(port, up);
+          const dot = view.querySelector(`[data-machine-port="${port}"]`);
+          if (dot) { dot.className = 'health-dot ' + (up ? 'healthy' : 'unknown'); dot.title = probeTitle(up); }
+        }
+      }
+      const next = Date.now() + 15000;
+      await Promise.all(Array.from({ length: Math.min(8, ports.length) }, worker));
+      if (active()) run.timer = setTimeout(scan, Math.max(0, next - Date.now()));
+    }
+    scan();
+  }
+  window.addEventListener('blur', stopPortChecks);
+  window.addEventListener('focus', syncPortChecks);
+  document.addEventListener('visibilitychange', syncPortChecks);
+
   function tabBody(m, q) {
     const s = m.snap;
     if (mtab === 'overview') return overview(m, q);
@@ -709,16 +762,56 @@
         // Only offer actions for a unique publisher.
         publishers.set(key, publishers.has(key) && publishers.get(key) !== c ? null : c);
       }
-      const ports = s.ports.map(p => {
-        const container = !p.pid && publishers.get(endpoint(p.proto, p.port, p.addr));
-        return { ...p, container, name: container?.name || p.name };
-      });
+      const groups = new Map(), pins = m.portPins || [];
+      for (const p of s.ports || []) {
+        const key = `${p.port}/${p.proto}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+      const common = { 22: 'SSH', 53: 'DNS', 80: 'HTTP', 443: 'HTTPS', 6443: 'Kubernetes API', 10250: 'kubelet' };
+      const ports = [...groups].map(([key, group]) => {
+        const p = group.find(x => x.name) || group[0];
+        const owners = [...new Map(group.filter(x => x.pid).map(x => [x.pid, x])).values()].sort((a, b) => a.pid - b.pid);
+        const containers = new Set(group.map(x => !x.pid && publishers.get(endpoint(x.proto, x.port, x.addr))));
+        const container = containers.size === 1 && [...containers][0];
+        const addrs = [...new Set(group.map(x => x.addr || ''))].sort();
+        const unit = [...new Set(group.map(x => x.unit).filter(Boolean))].join(', ');
+        const user = [...new Set(group.map(x => x.user).filter(Boolean))].join(', ');
+        const names = [...new Set(group.map(x => x.name).filter(Boolean))].join(', ');
+        return { ...p, key, unit, user, addrs, addr: addrs.join(' '), container, pinned: pins.includes(key),
+          owners, pid: owners[0]?.pid, cpu: owners.reduce((n, x) => n + (x.cpu || 0), 0), mem: owners.reduce((n, x) => n + (x.mem || 0), 0),
+          name: names || container?.name || unit || common[p.port] || '—',
+          search: group.map(x => [x.pid, x.name, x.addr, x.unit].join(' ')).join(' ') };
+      }).sort((a, b) => a.port - b.port);
       const ch = chips(ports);
-      const rows = sorted(ch.pick(ports.sort((a, b) => a.port - b.port))).filter(p => matches(q, p.port, p.name, p.pid, p.user))
-        .map((p, i) => `<tr data-key="${esc(MKEY.ports(p))}"><td class="mono" title="${esc(p.addr || '')}"><b>${p.port}</b></td><td>${esc(p.name || (p.user ? '' : '–'))}</td><td>${esc(p.user || '')}</td><td class="num dim">${p.pid || ''}</td><td class="dim">${esc(p.proto)}</td>
-          ${rowMenu(`mo-${p.port}-${i}`, [p.proto === 'tcp' && `<button data-u="http://${esc(m.host)}:${p.port}" onclick="closeAllMenus();window.open(this.dataset.u)">${ICON.jump}Open in browser</button>`,
-            copyItem(`${m.host}:${p.port}`, 'address'), ...(p.container ? containerItems(m, p.container) : []), p.pid && signed(m, 'process-stop', p.pid, p.name || `port ${p.port}`, ICON.stop, `Stop ${esc(p.name || 'its process')}`, 'danger')])}</tr>`);
-      return ch.html + table([['Port', '', 'port'], ['Process / container', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['Protocol', '', 'proto'], ['']], rows, 'Nothing listening matches');
+      const rows = sorted(ch.pick(ports)).filter(p => matches(q, p.port, p.name, p.user, p.unit, p.search))
+        .sort((a, b) => b.pinned - a.pinned).map((p, i) => {
+          const host = m.host.includes(':') && !m.host.startsWith('[') ? `[${m.host}]` : m.host;
+          const address = `${host}:${p.port}`, url = esc('http://' + address), tcp = p.proto === 'tcp';
+          const reachable = tcp && p.addrs.some(addr => reachableBind(addr, m.host));
+          const probe = reachable && p.pinned;
+          const up = probe && checks?.id === m.id ? checks.results.get(p.port) : undefined;
+          const title = !p.pinned ? 'Pin to check it from this Mac' : !reachable ? 'Only reachable on the machine' : probeTitle(up);
+          const key = Object.keys(runtimeDefs).find(k => runtimeDefs[k].commands?.some(cmd => p.name.toLowerCase().startsWith(cmd.toLowerCase())));
+          const rt = runtimeDefs[key], label = rt && p.name.toLowerCase() === key ? rt.name : p.name;
+          return `<tr data-key="${esc(MKEY.ports(p))}"><td><button class="fav-btn ${p.pinned ? 'is-fav' : ''}" data-key="${esc(p.key)}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} port ${p.port}" onclick="DevDockViews.machines.pinPort(this.dataset.key)">${p.pinned ? '★' : '☆'}</button></td>
+            <td>${tcp ? `<span class="health-dot ${up ? 'healthy' : 'unknown'}" title="${title}" ${probe ? `data-machine-port="${p.port}"` : ''}></span>${reachable ? `<a class="code port-link" href="${url}" target="_blank">${p.port}</a>` : `<span class="code">${p.port}</span>`}` : `<span class="code">${p.port} UDP</span>`}</td>
+            <td>${p.owners.map(x => `<span class="pid-copy" onclick="copyText('${x.pid}', 'PID')">${x.pid}</span>`).join(', ') || '—'}</td>
+            <td class="started">${p.owners.map(x => x.start ? `<span title="${new Date(x.start * 1000).toLocaleString()}">${timeAgo(x.start * 1000)}</span>` : '—').join(', ') || '—'}</td>
+            <td><span class="proc">${runtimeIconHTML(key, rt?.color || '#6b7280', rt?.icon || p.name[0])}<span class="proc-name">${esc(label)}</span></span></td>
+            <td>${p.addrs.filter(a => a && a !== '::' && a !== '0.0.0.0').map(a => `<span class="chip">${esc(a)}</span>`).join(' ')}</td><td>${esc(p.user)}</td>
+            <td class="usage-cell ${cpuClass(p.cpu || 0)}">${p.pid ? pctText(p.cpu || 0) : '—'}</td><td class="usage-cell">${p.pid ? `<span class="usage-bar ${p.mem > 2147483648 ? 'hot' : ''}" style="width:${usageBarWidth(p.mem / 1048576)}"></span>${bytes(p.mem || 0)}` : '—'}</td>
+            ${rowMenu(`mo-${p.port}-${i}`, [reachable && `<button data-u="${url}" onclick="closeAllMenus();window.open(this.dataset.u)">${ICON.jump}Open in browser</button>`,
+              copyItem(address, 'address'), reachable && `<button onclick="openPhone(${p.port}, null, '${m.id}')">${ICON.net}Open on phone</button>`,
+              ...(p.container ? containerItems(m, p.container) : []), ...p.owners.flatMap(x => {
+                const who = p.owners.length > 1 ? ` PID ${x.pid}` : '';
+                return [signed(m, 'process-stop', x.pid, x.name || p.name, ICON.stop, 'Stop' + who),
+                  signed(m, 'process-kill', x.pid, x.name || p.name, ICON.close, 'Force quit' + who, 'danger')];
+              })])}</tr>`;
+        });
+      const pub = ports.filter(p => p.addrs.some(a => a !== '::1' && !a.startsWith('127.'))).length;
+      return `<div class="subbar-count">${ports.length} listening · ${pub} public · ${ports.filter(p => p.pinned).length} pinned</div>` + ch.html +
+        table([['', 'fav-col'], ['Port', '', 'port'], ['PID', 'num', 'pid'], ['Started', 'num', 'start'], ['Process', '', 'name'], ['Address', '', 'addr'], ['User', '', 'user'], ['CPU', 'num', 'cpu'], ['MEM', 'num', 'mem'], ['']], rows, 'Nothing listening matches');
     }
     if (mtab === 'containers') {
       if (!s.containers?.length) return emptyHero({ title: 'No containers to show', text: (s.errors || []).find(e => /docker/i.test(e)) || 'Check that Docker is installed, has containers, and the agent belongs to the docker group.' });
@@ -791,7 +884,7 @@
     const s = m.snap, h = s?.host, q = searchInput.value.trim().toLowerCase();
     const tabs = tabsOf(m);
     if (!tabs.some(([k]) => k === mtab)) mtab = 'overview';
-    const count = { overview: live(m).filter(i => i.severity !== 'done').length || '', processes: s?.processes?.length, agents: m.agents?.length, services: s?.services?.length, ports: s?.ports?.length, containers: s?.containers?.length };
+    const count = { overview: live(m).filter(i => i.severity !== 'done').length || '', processes: s?.processes?.length, agents: m.agents?.length, services: s?.services?.length, ports: new Set((s?.ports || []).map(p => `${p.port}/${p.proto}`)).size, containers: s?.containers?.length };
     return `<div class="mpage" style="--mc:${m.color}">
       <header class="mphead">
         <button class="mback" onclick="DevDockViews.machines.back()" title="All machines  Esc">${ICON.back}Machines</button>
@@ -828,7 +921,17 @@
         rows: list.map(m => { const s = m.snap || {}; return [m.name, m.port && m.port !== 7337 ? `${m.host}:${m.port}` : m.host, m.status, s.host?.distro || '', s.cpu ? Math.round(s.cpu.usage) : '',
           s.mem ? bytes(s.mem.used) : '', s.mem ? bytes(s.mem.total) : '', s.uptime ? dur(s.uptime) : '', s.version || '']; }) };
     },
-    render, close,
+    render, close, stopPortChecks,
+    pinPort(key) {
+      const id = openId;
+      pinWrites = pinWrites.then(async () => {
+        const m = byId(id);
+        if (!m) return;
+        const r = await sourceAction('machines', 'pinPort', { id, key, pinned: !m.portPins?.includes(key) });
+        if (r && byId(id)) byId(id).portPins = r.portPins;
+        if (DevDock.tab === 'machines' && openId === id) render();
+      });
+    },
     snooze(id, ms) {
       if (id) snoozed[id] = Date.now() + ms; else snoozed = {};
       for (const [k, t] of Object.entries(snoozed)) if (t < Date.now()) delete snoozed[k];

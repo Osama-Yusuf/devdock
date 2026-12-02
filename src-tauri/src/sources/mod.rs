@@ -83,7 +83,7 @@ impl Sources {
             _ => Err(ApiErr::gone("Unknown action")),
         };
         // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && name == "usage" || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed") || id == "agents" && name == "models" || id == "coding" && name == "worktrees") { self.poke(id); }
+        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed") || id == "agents" && name == "models" || id == "coding" && name == "worktrees") { self.poke(id); }
         r
     }
 

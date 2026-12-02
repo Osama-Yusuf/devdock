@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -277,13 +278,20 @@ func linuxProcName(dir, name string) string {
 	return name
 }
 
-// Listening TCP ports from /proc/net/tcp{,6}; the owning process only when its file
-// descriptors are readable (the agent's own user, unless it runs with more rights).
+var listenerBoot = sync.OnceValue(func() int64 {
+	boot, _ := strconv.ParseInt(kv("/proc/stat", " ")["btime"], 10, 64)
+	return boot
+})
+
+// Fall back to /proc on kernels without socket diagnostics.
 func ports() ([]Port, error) {
 	inodes := map[string]Port{}
 	users := passwdNames(readFile("/etc/passwd"))
-	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		tcpListeners(readFile(f), users, inodes)
+	groups, ok := dumpListeners(users, inodes)
+	if !ok {
+		for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+			tcpListeners(readFile(f), users, inodes)
+		}
 	}
 	fds, _ := filepath.Glob("/proc/[0-9]*/fd/*")
 	for _, fd := range fds {
@@ -295,10 +303,13 @@ func ports() ([]Port, error) {
 		if p, ok := inodes[inode]; ok {
 			p.PID, _ = strconv.Atoi(strings.Split(fd, "/")[2])
 			dir := fmt.Sprintf("/proc/%d", p.PID)
-			p.Name = linuxProcName(dir, readFile(dir+"/comm"))
+			if owner, _, ok := statProc(readFile(dir+"/stat"), listenerBoot(), 0); ok {
+				p.Name, p.Start = linuxProcName(dir, owner.Name), owner.Start
+			}
 			inodes[inode] = p
 		}
 	}
+	listenerGroups.label("/sys/fs/cgroup", groups, inodes)
 	return uniqueListeners(inodes), nil
 }
 

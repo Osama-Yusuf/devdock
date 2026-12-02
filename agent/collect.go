@@ -4,6 +4,7 @@ package main
 // from the difference with the previous request, so an agent nobody asks costs nothing.
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +75,8 @@ type Proc struct {
 }
 
 type Port struct {
+	Unit  string  `json:"unit,omitempty"`
+	Start int64   `json:"start,omitempty"`
 	CPU   float64 `json:"cpu,omitempty"`
 	Mem   uint64  `json:"mem,omitempty"`
 	Addr  string  `json:"addr,omitempty"`
@@ -168,6 +170,11 @@ func (c *Collector) Snapshot(s Scope) *Snapshot {
 		fail("ports", err)
 	}
 	setPortUsage(snap.Ports, snap.Processes)
+	sort.Slice(snap.Ports, func(i, j int) bool {
+		a, b := snap.Ports[i], snap.Ports[j]
+		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Proto, b.Proto), cmp.Compare(a.Addr, b.Addr), cmp.Compare(a.PID, b.PID),
+			cmp.Compare(a.User, b.User), cmp.Compare(a.Unit, b.Unit), cmp.Compare(a.Name, b.Name)) < 0
+	})
 	snap.Processes = topProcs(snap.Processes, 20)
 	if s.Containers {
 		var err error
@@ -207,6 +214,7 @@ func setPortUsage(ports []Port, procs []Proc) {
 	}
 	for i, port := range ports {
 		if n, ok := owners[port.PID]; ok && n >= 0 {
+			ports[i].Start = procs[n].Start
 			ports[i].CPU, ports[i].Mem = procs[n].CPU, procs[n].Mem
 		}
 	}
@@ -325,16 +333,6 @@ func tcpListeners(data string, users map[string]string, sockets map[string]Port)
 	}
 }
 
-func preferIPv4Loopback(rows []Port, seen map[Port]bool) []Port {
-	return slices.DeleteFunc(rows, func(p Port) bool {
-		if p.Addr != "::1" {
-			return false
-		}
-		p.Addr = "127.0.0.1"
-		return seen[p]
-	})
-}
-
 func uniqueListeners(inodes map[string]Port) []Port {
 	seen := map[Port]bool{}
 	var out []Port
@@ -344,7 +342,7 @@ func uniqueListeners(inodes map[string]Port) []Port {
 			seen[p] = true
 		}
 	}
-	return preferIPv4Loopback(out, seen)
+	return out
 }
 
 func lsofListeners(data string, command func(int) string) []Port {
@@ -383,5 +381,5 @@ func lsofListeners(data string, command func(int) string) []Port {
 			}
 		}
 	}
-	return preferIPv4Loopback(out, seen)
+	return out
 }

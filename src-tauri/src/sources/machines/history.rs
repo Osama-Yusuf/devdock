@@ -3,7 +3,11 @@ use crate::usage::{self, Usage};
 
 pub(super) fn paired(list: &[Value]) -> Arc<[Value]> {
     list.iter().filter(|m| has(m, "agentFp") && m["confirmed"] != false)
-        .map(|m| json!({"id":m["id"],"host":m["host"],"port":m["port"],"agentFp":m["agentFp"]})).collect()
+        .map(|m| json!({"id":m["id"],"host":m["host"],"port":m["port"],"agentFp":m["agentFp"],"portPins":m["portPins"]})).collect()
+}
+
+fn still_paired(list: &[Value], machine: &Value) -> bool {
+    list.iter().any(|m| ["id", "host", "port", "agentFp"].iter().all(|k| m[*k] == machine[*k]))
 }
 
 fn file(dir: &Path, id: &str) -> PathBuf { dir.join(format!("usage-{id}.jsonl")) }
@@ -91,7 +95,7 @@ impl Machines {
                 let master = self.master(c).await.ok()?;
                 let client = {
                     let paired = self.paired.lock().unwrap();
-                    if !paired.as_deref()?.contains(m) { return None; }
+                    if !still_paired(paired.as_deref()?, m) { return None; }
                     self.client(&master, m).ok()?
                 };
                 Self::snapshot(&client, m).await.ok()
@@ -103,7 +107,7 @@ impl Machines {
                 if *current != generation { return Ok(()); }
                 // Removal updates this list before unlinking the file.
                 let paired = self.paired.lock().unwrap();
-                if !paired.as_deref().unwrap_or_default().contains(&machine) { return Ok(()); }
+                if !still_paired(paired.as_deref().unwrap_or_default(), &machine) { return Ok(()); }
                 let path = file(&c.data, &id);
                 let mut live = self.live.lock().unwrap();
                 let sample = entry(live.entry(id).or_default(), fetched.as_ref(), now, days, on);

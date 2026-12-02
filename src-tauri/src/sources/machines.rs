@@ -29,6 +29,7 @@ const PRUNE_REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEP: i64 = 15 * 60 * 1000;
 // what people compare by eye: the agent prints the same groups when it installs (agent keyCode)
 const READY: &str = "devdock-install";
+static PORT_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const SCOPES: [&str; 5] = ["system", "processes", "ports", "containers", "actions"];
 const COLORS: [&str; 6] = ["#60a5fa", "#a78bfa", "#34d399", "#f472b6", "#fbbf24", "#22d3ee"];
 // Coding agents on a machine: CPU is the only signal, a remote agent has no hooks
@@ -140,9 +141,11 @@ pub fn clean(b: &Value) -> Option<Value> {
     o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "ppid": bounded(&p["ppid"], i32::MAX as f64), "start": stamp(&p["start"]), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
     o.insert("ports".into(), l(&b["ports"], 256, |p| {
         let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "addr": t(&p["addr"], 64), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
+        v["unit"] = t(&p["unit"], 128);
         let pid = int(&p["pid"]);
         if pid != 0.0 {
             v["pid"] = num(pid);
+            v["start"] = stamp(&p["start"]);
             v["cpu"] = bounded(&p["cpu"], 6_553_600.0);
             v["mem"] = bytes(&p["mem"]);
         }
@@ -466,6 +469,13 @@ impl Machines {
         }
         let polls = list.iter().filter(|m| has(m, "agentFp") && m["confirmed"] != json!(false)).map(|m| self.poll(&master, m, now));
         futures_util::future::join_all(polls).await;
+        if let Some(current) = self.paired.lock().unwrap().as_deref() {
+            for m in &mut list {
+                if let Some(saved) = current.iter().find(|v| v["id"] == m["id"]) {
+                    m["portPins"] = saved["portPins"].clone();
+                }
+            }
+        }
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
         Ok(json!({ "masterFp": master.fp, "machines": out }))
     }
@@ -504,7 +514,7 @@ impl Machines {
 
     fn entry(&self, c: &Ctx, master: &Master, m: &Value, pending: Option<&String>, now: i64) -> Value {
         let mut base = Map::new();
-        for k in ["id", "name", "emoji", "color", "host", "port", "scope", "networks", "addedAt"] { if let Some(v) = m.get(k) { base.insert(k.into(), v.clone()); } }
+        for k in ["id", "name", "emoji", "color", "host", "port", "scope", "networks", "addedAt", "portPins"] { if let Some(v) = m.get(k) { base.insert(k.into(), v.clone()); } }
         let or_null = |k: &str| m.get(k).filter(|v| has(m, k) && **v != json!(0)).cloned().unwrap_or(Value::Null);
         base.insert("icon".into(), or_null("icon"));
         base.insert("picture".into(), or_null("picture"));
@@ -567,6 +577,51 @@ impl Machines {
                 let mut list = load(&c.data);
                 let m = find(&mut list, p.str_of("id"))?;
                 Ok(json!({ "target": ssh_target(&json!({ "host": m["host"] }), ssh_config) }))
+            }
+            "pinPort" => {
+                let key = p.str_of("key");
+                if !re(r"^[0-9]{1,5}/(tcp|udp)$").is_match(key) { return Err(bad("Invalid port")); }
+                let mut cache = self.paired.lock().unwrap();
+                let mut list = load(&c.data);
+                let m = find(&mut list, p.str_of("id"))?;
+                let mut pins = m["portPins"].as_array().cloned().unwrap_or_default();
+                pins.retain(|v| v != key);
+                if p["pinned"] == true { pins.push(json!(key)); }
+                m["portPins"] = json!(pins);
+                save_locked(&c.data, &list, &mut cache)?;
+                Ok(json!({"portPins":pins}))
+            }
+            "portHealth" | "portPhone" => {
+                let id = p.str_of("id");
+                let port = p["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| bad("Invalid port"))?;
+                let host = if c.demo {
+                    if name == "portHealth" { return Ok(json!({"up":null})); }
+                    crate::demo::get("machines")["machines"].as_array().and_then(|a| a.iter().find(|m| m["id"] == id)).map(|m| m.str_of("host").to_owned())
+                } else {
+                    let listening = self.live.lock().unwrap().get(id).filter(|s| s.error.is_none()).and_then(|s| s.snap.as_ref()).and_then(|s| s["ports"].as_array())
+                        .is_some_and(|a| a.iter().any(|r| r["proto"] == "tcp" && r["port"].as_u64() == Some(port.into())));
+                    if !listening { return Ok(json!({"up":null})); }
+                    let mut cache = self.paired.lock().unwrap();
+                    let paired = cache.get_or_insert_with(|| history::paired(&load(&c.data)));
+                    let m = paired.iter().find(|m| m["id"] == id).ok_or_else(|| bad("Unknown machine"))?;
+                    if name == "portHealth" && !m["portPins"].as_array().is_some_and(|pins| pins.contains(&json!(format!("{port}/tcp")))) {
+                        return Ok(json!({"up":null}));
+                    }
+                    Some(m.str_of("host").to_owned())
+                }.ok_or_else(|| bad("Unknown machine"))?;
+                let host = host.trim_matches(['[', ']']);
+                if name == "portPhone" { return Ok(crate::phone::info(&json!({"port":port,"boundIp":host}))); }
+                let Ok(_slot) = PORT_CHECKS.try_acquire() else { return Ok(json!({"up":null})); };
+                let up = tokio::time::timeout(Duration::from_secs(1), async {
+                    use futures_util::stream::{FuturesUnordered, StreamExt};
+                    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else { return false; };
+                    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
+                    while let Some(result) = attempts.next().await {
+                        if result.is_ok() { return true; }
+                    }
+                    false
+                }).await.unwrap_or(false);
+                Ok(json!({"up":up}))
             }
             "usage" => self.usage(c, p).await,
             "nearby" => self.nearby(c).await,
@@ -973,6 +1028,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn caps_simultaneous_port_checks() {
+        let slots: Vec<_> = (0..8).map(|_| PORT_CHECKS.try_acquire().unwrap()).collect();
+        assert!(PORT_CHECKS.try_acquire().is_err());
+        drop(slots);
+        assert_eq!(PORT_CHECKS.available_permits(), 8);
+    }
+
+    #[test]
     fn a_hostile_snapshot_comes_out_typed_and_harmless() {
         let x = "<img src=x onerror=alert(1)>";
         let s = clean(&json!({ "host": { "cores": x, "distro": 7 }, "cpu": { "usage": x, "load": x }, "processes": { "pid": 1 },
@@ -1037,7 +1100,9 @@ mod tests {
 
     #[test]
     fn listener_metadata_survives_cleaning() {
-        let s = clean(&json!({ "ports": [{"user":"svc","addr":"::1"}, {}], "containers": [{"ports":[{"publicPort":8080,"type":"tcp","ip":"::1","extra":1}]}, {}] })).unwrap();
+        let s = clean(&json!({ "ports": [{"user":"svc","addr":"::1","unit":"x".repeat(150),"pid":1,"start":123}, {}], "containers": [{"ports":[{"publicPort":8080,"type":"tcp","ip":"::1","extra":1}]}, {}] })).unwrap();
+        assert_eq!(s["ports"][0]["unit"], "x".repeat(128));
+        assert_eq!(s["ports"][0]["start"], 123);
         assert_eq!(s["ports"][0]["user"], "svc");
         assert_eq!(s["ports"][1]["user"], "");
         assert_eq!(s["ports"][0]["addr"], "::1");

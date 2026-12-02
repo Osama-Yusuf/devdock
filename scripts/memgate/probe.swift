@@ -42,6 +42,8 @@ func webKitProcesses() -> [Int: String] {
     return result
 }
 
+let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                     reason: "Measure DevDock memory")
 let existing = Set(webKitProcesses().keys)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -107,4 +109,4 @@ Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
     timer.invalidate()
 }
 DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
-app.run()
+withExtendedLifetime(activity) { app.run() }

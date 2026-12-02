@@ -57,7 +57,7 @@ def stop(process):
 
 def launch(stack, args, log, env=None):
     out = stack.enter_context(log.open("wb"))
-    proc = subprocess.Popen(args, stdout=out, stderr=subprocess.DEVNULL,
+    proc = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT,
                             env=env, start_new_session=True)
     stack.callback(stop, proc)
     return proc
@@ -66,11 +66,21 @@ def launch(stack, args, log, env=None):
 def wait_log(proc, log, pattern, timeout, stage):
     deadline = time.monotonic() + timeout
     while proc.poll() is None and time.monotonic() < deadline:
-        match = re.search(pattern, log.read_text(), re.MULTILINE)
+        match = re.search(pattern, log.read_text(errors="replace"), re.MULTILINE)
         if match:
             return match.group()
         time.sleep(0.2)
-    raise RuntimeError(f"{stage} failed or timed out")
+    code = proc.poll()
+    status = "still running" if code is None else f"exit code {code}"
+    details = [f"{stage} failed or timed out ({log.stem}: {status})"]
+    if stage == "serve":
+        details.append("probe: not started")
+    for name in ("probe.log", "serve.log"):
+        path = log.with_name(name)
+        lines = path.read_text(errors="replace").splitlines()[-20:] if path.exists() else []
+        tail = re.sub(r"__auth/\S+", "__auth/[redacted]", "\n".join(lines))
+        details.append(f"{name}:\n{tail or '(no output)'}")
+    raise RuntimeError("\n".join(details))
 
 
 def footprint(pid, web):
@@ -102,11 +112,11 @@ def measure(binary, resources):
         server = launch(stack, [binary.resolve(), "serve"], root / "serve.log", env)
         url = wait_log(server, root / "serve.log", rf"http://[^/\s]+:{port}/__auth/\S+", 20, "serve")
         log = root / "probe.log"
-        probe = launch(stack, [PROBE, url, "--seconds", "360", "--gc", "60",
+        probe = launch(stack, [PROBE, url, "--seconds", "480", "--gc", "60",
                                "--pre", "window.__DEVDOCK_APP__=true", "--js", TOUR], log)
         ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
         wait_log(probe, log, "^tour complete$", 120, "demo tour")
-        wait_log(probe, log, "^gc complete$", 65, "warm-up")
+        wait_log(probe, log, "^gc complete$", 120, "warm-up")
         start = time.monotonic()
         samples = []
         for tick in range(25):

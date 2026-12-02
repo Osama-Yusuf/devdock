@@ -41,7 +41,7 @@ func TestUpdateRequest(t *testing.T) {
 	if requestUpdate(dir, true) == nil {
 		t.Fatal("accepted repeat")
 	}
-	old := time.Now().Add(-time.Minute)
+	old := time.Now().Add(-6 * time.Minute)
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestUpdaterFiles(t *testing.T) {
 	p := Paths{State: "/state", Bin: "/bin/devdock-agent"}
 	files := updaterFiles("systemd", p)
 	unit := files[updateUnit+".service"]
-	for _, line := range []string{"ExecStart=/bin/devdock-agent update", "Type=oneshot", "StartLimitIntervalSec=1h", "StartLimitBurst=3"} {
+	for _, line := range []string{"ExecStart=/bin/devdock-agent update", "Type=oneshot", "StartLimitIntervalSec=1h", "StartLimitBurst=12"} {
 		if !strings.Contains(unit, "\n"+line+"\n") {
 			t.Error(line)
 		}

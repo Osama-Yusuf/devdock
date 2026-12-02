@@ -874,7 +874,7 @@
       else {
         status = updateRequests.has(m.id) ? "Update didn't finish" : 'Update available';
         if (updateRequests.has(m.id) && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
-        status += s.updater ? ' ' + signed(m, 'agent-update', '', '', ICON.update, 'Update agent', 'link-btn')
+        status += s.updater && canAct(m) ? ' ' + signed(m, 'agent-update', '', '', ICON.update, 'Update agent', 'link-btn')
           : ' · <code>sudo devdock-agent update</code> ' + copyItem('sudo devdock-agent update', 'command');
       }
     }

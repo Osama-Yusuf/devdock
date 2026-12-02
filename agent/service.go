@@ -282,6 +282,7 @@ func uninstall() error {
 		_ = sh("rc-update", "del", "devdock-agent", "default")
 		_ = os.Remove(openrcScript)
 	case "launchd":
+		_ = sh("launchctl", "remove", reloadJob)
 		_ = sh("launchctl", "bootout", updateJob)
 		_ = os.Remove(updatePlist)
 		_ = sh("launchctl", "bootout", "system/dev.devdock.agent")

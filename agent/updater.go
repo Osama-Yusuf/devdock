@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -15,6 +16,7 @@ import (
 const updateUnit = "/etc/systemd/system/devdock-agent-update"
 const updatePlist = "/Library/LaunchDaemons/dev.devdock.agent-update.plist"
 const updateJob = "system/dev.devdock.agent-update"
+const reloadJob = "dev.devdock.agent-update-reload"
 
 func updaterFiles(manager string, p Paths) map[string]string {
 	request := filepath.Join(p.State, "update-request")
@@ -24,7 +26,7 @@ func updaterFiles(manager string, p Paths) map[string]string {
 			updateUnit + ".service": fmt.Sprintf(`[Unit]
 Description=Update DevDock agent
 StartLimitIntervalSec=1h
-StartLimitBurst=3
+StartLimitBurst=12
 
 [Service]
 Type=oneshot
@@ -91,9 +93,13 @@ func checkUpdaterBinary(bin string) error {
 }
 
 // Debian's /usr/local is group-writable by staff, which Debian treats as root-equivalent.
+// On macOS staff holds every user, the agent's included.
 func rootGroup(gid uint32) bool {
+	if gid == 0 {
+		return true
+	}
 	g, err := user.LookupGroupId(strconv.Itoa(int(gid)))
-	return gid == 0 || err == nil && g.Name == "staff"
+	return runtime.GOOS == "linux" && err == nil && g.Name == "staff"
 }
 
 func installUpdater() error {
@@ -136,7 +142,9 @@ func installUpdater() error {
 		}
 		if changed {
 			// Reload from a separate job: bootout can terminate the updater doing this install.
-			return sh("launchctl", "submit", "-l", "dev.devdock.agent-update-reload", "--", "/bin/sh", "-c", "/bin/launchctl bootout "+updateJob+" && /bin/launchctl bootstrap system "+updatePlist)
+			// submit keeps its job alive, so the job removes itself when done.
+			_ = sh("launchctl", "remove", reloadJob)
+			return sh("launchctl", "submit", "-l", reloadJob, "--", "/bin/sh", "-c", "/bin/launchctl bootout "+updateJob+"; /bin/launchctl bootstrap system "+updatePlist+"; /bin/launchctl remove "+reloadJob)
 		}
 	}
 	return nil
@@ -153,8 +161,8 @@ func requestUpdate(state string, installed bool) error {
 	path := filepath.Join(state, "update-request")
 	now := time.Now()
 	info, err := os.Lstat(path)
-	if err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) < time.Minute {
-		return fmt.Errorf("wait 60 seconds between update requests")
+	if err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) < 5*time.Minute {
+		return fmt.Errorf("wait 5 minutes between update requests")
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return err

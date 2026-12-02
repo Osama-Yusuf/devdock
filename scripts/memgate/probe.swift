@@ -1,0 +1,112 @@
+import AppKit
+import WebKit
+
+func fail(_ reason: String) -> Never {
+    FileHandle.standardError.write(Data(("probe: " + reason + "\n").utf8))
+    exit(2)
+}
+
+var args = CommandLine.arguments.dropFirst().makeIterator()
+guard let address = args.next(), let url = URL(string: address) else { fail("expected URL") }
+var seconds = 300.0, pre = "", js = ""
+var collections = [Double]()
+while let flag = args.next() {
+    guard let value = args.next() else { fail("missing argument") }
+    switch flag {
+    case "--pre": pre = value
+    case "--js": js = value
+    case "--seconds", "--gc":
+        guard let n = Double(value), n.isFinite, n >= 0 else { fail("invalid duration") }
+        if flag == "--gc" { collections.append(n) } else { seconds = n }
+    default: fail("unknown option")
+    }
+}
+
+let roles = ["WebContent", "GPU", "Networking"]
+func webKitProcesses() -> [Int: String] {
+    let task = Process(), pipe = Pipe()
+    task.executableURL = URL(fileURLWithPath: "/bin/ps")
+    task.arguments = ["-axo", "pid=,comm="]
+    task.standardOutput = pipe
+    guard (try? task.run()) != nil else { return [:] }
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    var result = [Int: String]()
+    for line in String(decoding: output, as: UTF8.self).split(separator: "\n") {
+        let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " })
+        if parts.count == 2, let pid = Int(parts[0]),
+           let role = roles.first(where: { parts[1].hasSuffix("/com.apple.WebKit." + $0) }) {
+            result[pid] = role
+        }
+    }
+    return result
+}
+
+let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                     reason: "Measure DevDock memory")
+let existing = Set(webKitProcesses().keys)
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let config = WKWebViewConfiguration()
+config.websiteDataStore = .nonPersistent()
+config.userContentController.addUserScript(WKUserScript(source: pre, injectionTime: .atDocumentStart,
+                                                       forMainFrameOnly: true))
+let pool = config.processPool
+let frame = NSRect(x: -6000, y: -6000, width: 1400, height: 850)
+let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+let view = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
+window.contentView = view
+window.orderBack(nil)
+
+func signalEvent(_ event: String) {
+    print(event)
+    fflush(stdout)
+}
+
+final class Navigation: NSObject, WKNavigationDelegate {
+    var started = false
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !started else { return }
+        started = true
+        // Allow the script to await all tour stops before starting its GC timers.
+        webView.callAsyncJavaScript(js,
+                                    arguments: [:], in: nil, in: .page) { result in
+            if case .failure = result { fail("post-load JavaScript failed") }
+            signalEvent("tour complete")
+            for delay in collections {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    let selector = NSSelectorFromString("_garbageCollectJavaScriptObjectsForTesting")
+                    if pool.responds(to: selector) { _ = pool.perform(selector) }
+                    signalEvent("gc complete")
+                }
+            }
+        }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail("WebContent terminated") }
+}
+let delegate = Navigation()
+view.navigationDelegate = delegate
+view.load(URLRequest(url: url))
+
+func pid(_ object: NSObject, _ name: String) -> Int {
+    let sel = NSSelectorFromString(name)
+    guard object.responds(to: sel) else { return 0 }
+    typealias Getter = @convention(c) (AnyObject, Selector) -> Int32
+    return Int(unsafeBitCast(object.method(for: sel), to: Getter.self)(object, sel))
+}
+Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
+    var ids = ["WebContent": pid(view, "_webProcessIdentifier"), "GPU": pid(pool, "_gpuProcessIdentifier"),
+               "Networking": pid(pool, "_networkProcessIdentifier")]
+    if ids.values.contains(where: { $0 <= 0 }) {
+        let candidates = webKitProcesses().filter { !existing.contains($0.key) }
+        for role in roles where ids[role]! <= 0 {
+            let matches = candidates.filter { $0.value == role }
+            guard matches.count == 1 else { return }
+            ids[role] = matches.first!.key
+        }
+    }
+    signalEvent(String(decoding: try! JSONEncoder().encode(ids), as: UTF8.self))
+    timer.invalidate()
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+withExtendedLifetime(activity) { app.run() }

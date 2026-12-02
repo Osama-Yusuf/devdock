@@ -53,6 +53,8 @@ func main() {
 	case "doctor":
 		fix := len(args) > 0 && args[0] == "--fix"
 		os.Exit(doctor(fix))
+	case "install-updater":
+		err = installUpdater()
 	case "update":
 		err = update(args)
 	case "version", "--version", "-v":
@@ -196,6 +198,9 @@ func install(args []string) error {
 		chown(p.Config, 0, svcUser.gid)
 		chownR(p.State, svcUser.uid, svcUser.gid)
 		if err := step("service started", installService(p, svcUser)); err != nil {
+			return err
+		}
+		if err := installUpdater(); err != nil {
 			return err
 		}
 	}

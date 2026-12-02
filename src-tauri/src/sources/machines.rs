@@ -43,6 +43,7 @@ fn action_label(a: &str) -> Option<&'static str> {
         "docker-prune-dangling" => "Remove dangling images",
         "docker-prune-build" => "Remove unused build cache",
         "docker-prune-containers" => "Remove stopped containers",
+        "agent-update" => "Update agent",
         "process-kill" => "Force quit",
         "container-start" | "stack-start" => "Start",
         "container-restart" | "stack-restart" => "Restart",
@@ -108,6 +109,7 @@ fn obj(x: &Value) -> Option<&Value> { x.is_object().then_some(x) }
 pub fn clean(b: &Value) -> Option<Value> {
     let b = obj(b)?;
     let mut o = Map::new();
+    o.insert("updater".into(), json!(b["updater"] == json!(true)));
     o.insert("version".into(), t(&b["version"], 32));
     o.insert("at".into(), nv(&b["at"]));
     o.insert("uptime".into(), nv(&b["uptime"]));
@@ -737,6 +739,10 @@ impl Machines {
 
     /// One action on one machine: Touch ID signs it here, the agent checks the signature there
     async fn act(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        if p.str_of("action") == "agent-update" {
+            if !p["target"].is_null() && p["target"].as_str() != Some("") { return Err(bad("Update requires an empty target")); }
+            if c.demo { return Ok(json!({"ok": true})); }
+        } else if c.demo { return Err(ApiErr::new(403, "Disabled in demo mode")); }
         let master = self.master(c).await?;
         let mut list = load(&c.data);
         let m = find(&mut list, p.str_of("id"))?.clone();
@@ -754,7 +760,7 @@ impl Machines {
             let live = self.live.lock().unwrap();
             let s = live.get(m.str_of("id")).and_then(|l| l.snap.clone()).unwrap_or(Value::Null);
             let empty = vec![];
-            if prune { String::new() } else if action.starts_with("process") {
+            if prune || action == "agent-update" { String::new() } else if action.starts_with("process") {
                 let name = s["processes"].as_array().unwrap_or(&empty).iter().find(|x| x["pid"].as_i64().is_some_and(|pid| pid.to_string() == target)).map(|x| x.str_of("name").to_string()).filter(|x| !x.is_empty());
                 format!("{} (pid {target})", name.unwrap_or("process".into()))
             } else if action.starts_with("stack") { format!("stack {target}") } else {
@@ -1025,6 +1031,11 @@ fn coding(st: &mut Live, procs: &[Value], now: i64, add: &mut impl FnMut(&str, &
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_action_label() {
+        assert_eq!(super::action_label("agent-update"), Some("Update agent"));
+        assert_eq!(super::action_label("agent-update-extra"), None);
+    }
     use super::*;
 
     #[test]

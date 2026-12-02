@@ -269,6 +269,11 @@ func uninstall() error {
 	p := paths()
 	switch initSystem() {
 	case "systemd":
+		_ = sh("systemctl", "disable", "--now", "devdock-agent-update.timer", "devdock-agent-update.path")
+		_ = sh("systemctl", "stop", "devdock-agent-update.service")
+		for path := range updaterFiles("systemd", p) {
+			_ = os.Remove(path)
+		}
 		_ = sh("systemctl", "disable", "--now", "devdock-agent")
 		_ = os.Remove(systemdUnit)
 		_ = sh("systemctl", "daemon-reload")
@@ -277,6 +282,9 @@ func uninstall() error {
 		_ = sh("rc-update", "del", "devdock-agent", "default")
 		_ = os.Remove(openrcScript)
 	case "launchd":
+		_ = sh("launchctl", "remove", reloadJob)
+		_ = sh("launchctl", "bootout", updateJob)
+		_ = os.Remove(updatePlist)
 		_ = sh("launchctl", "bootout", "system/dev.devdock.agent")
 		_ = os.Remove(launchdPlist)
 	}

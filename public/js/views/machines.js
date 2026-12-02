@@ -517,6 +517,7 @@
     return `<section class="hhero sev-${sev}">
         <div class="horb">${sev === 'clear' ? ICON.check.replace('width="13" height="13"', 'width="30" height="30"') : `<span>${crit || items.length || '!'}</span>`}</div>
         <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section><div id="machinePanelSlot"></div>
+      ${s?.version ? `<dl class="mfacts">${agentRow(m)}</dl>` : ''}
       ${SECTIONS.map(([sv, title, hint]) => {
         const list = shown.filter(it => SEV[it.severity] === sv);
         return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it, dockerMount)).join('')}</div></section>` : '';
@@ -856,13 +857,37 @@
       <ul>${layers.map(([ic, t, d, ok]) => `<li class="${ok ? 'ok' : 'warn'}">${ok ? ICON.check : ICON.warn}<div><b>${esc(t)}</b><span>${esc(d)}</span></div></li>`).join('')}</ul></div></section>`;
   }
 
+  const updateRequests = new Map();
+  function agentRow(m) {
+    const s = m.snap;
+    if (!s?.version) return '';
+    const desktop = document.getElementById('appVersion').textContent.trim();
+    const release = /^v?\d+(?:\.\d+)*$/;
+    let status = '';
+    if (release.test(desktop) && release.test(s.version)) {
+      const parts = v => v.replace(/^v/, '').split('.').map(Number);
+      const app = parts(desktop), agent = parts(s.version);
+      let diff = 0;
+      for (let i = 0; !diff && i < Math.max(app.length, agent.length); i++) diff = (app[i] || 0) - (agent[i] || 0);
+      if (diff <= 0) updateRequests.delete(m.id);
+      else if (updateRequests.has(m.id) && Date.now() - updateRequests.get(m.id) < 180000) status = 'Updating…';
+      else {
+        status = updateRequests.has(m.id) ? "Update didn't finish" : 'Update available';
+        if (updateRequests.has(m.id) && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
+        status += s.updater && canAct(m) ? ' ' + signed(m, 'agent-update', '', '', ICON.update, 'Update agent', 'link-btn')
+          : ' · <code>sudo devdock-agent update</code> ' + copyItem('sudo devdock-agent update', 'command');
+      }
+    }
+    return `<dt>Agent</dt><dd>v${esc(s.version)}${status ? ' · ' + status : ''}</dd>`;
+  }
+
   function settingsHTML(m) {
     const s = m.snap, h = s?.host || {};
     const ips = (s?.net || []).flatMap(i => (i.addrs || []).filter(a => !a.startsWith('fe80')).map(a => `${esc(a.split('/')[0])} <em>${esc(i.name)}</em>`));
     const about = [['System', h.distro], ['Kernel', h.kernel && `${h.kernel} · ${h.arch}`], ['Processor', h.cpuModel && `${h.cpuModel} · ${h.cores} cores`],
       ['Memory', h.memTotal && bytes(h.memTotal)], ['Runs on', { bare: 'Hardware', vm: 'Virtual machine', container: 'Container' }[h.virt]], ['Model', h.model],
-      ['Up for', s && dur(s.uptime)], ['Agent', s?.version && `v${s.version}`]].filter(([, v]) => v);
-    return `${about.length ? `<section class="mgroup"><h4>About</h4><dl class="mfacts">${about.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('')}${ips.length ? `<dt>Addresses</dt><dd>${ips.join('<br>')}</dd>` : ''}</dl></section>` : ''}
+      ['Up for', s && dur(s.uptime)]].filter(([, v]) => v);
+    return `${about.length ? `<section class="mgroup"><h4>About</h4><dl class="mfacts">${about.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('')}${agentRow(m)}${ips.length ? `<dt>Addresses</dt><dd>${ips.join('<br>')}</dd>` : ''}</dl></section>` : ''}
       <div class="mcols2"><div>
       <section class="mgroup"><h4>Appearance</h4><div class="mlist">
         <div class="mlistrow mlook"><button class="mdpic" title="Change icon" onclick="DevDockViews.machines.lookOpen('${m.id}')">${avatar(m, 56)}<i>${ICON.edit}</i></button>
@@ -1070,7 +1095,11 @@
       btn.classList.add('busy');
       const r = await sourceAction('machines', 'act', { id, action, target, label });
       btn.classList.remove('busy');
-      if (r) showToast(`Done: ${label}`, 'success');
+      if (r && action === 'agent-update') {
+        updateRequests.set(id, Date.now());
+        setTimeout(() => { if (updateRequests.has(id) && DevDock.tab === 'machines' && openId === id) render(); }, 180000);
+        if (DevDock.tab === 'machines' && openId === id) render();
+      } else if (r) showToast(`Done: ${label}`, 'success');
     },
     async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch); render(); },
     async pic(id, file) {

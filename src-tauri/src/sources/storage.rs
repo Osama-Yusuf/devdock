@@ -436,13 +436,17 @@ impl Storage {
         if !ok { self.dirty.store(true, Ordering::SeqCst); } // a full disk: the map stays in memory, the only copy
     }
 
-    /// Take what's gone off the map and the list without a rescan
-    fn forget(&self, path: &str, size: u64) {
+    fn map_changed(&self) {
         self.used.store(now_ms(), Ordering::Relaxed); // fresh edits stay in memory past the save that writes them
         // saved a moment later, once for a whole run of cleans
         if !self.dirty.swap(true, Ordering::Relaxed) {
             tokio::spawn(async { tokio::time::sleep(Duration::from_secs(3)).await; let c = crate::state::ctx(); c.sources.storage.save(c).await; });
         }
+    }
+
+    /// Take what's gone off the map and the list without a rescan
+    fn forget(&self, path: &str, size: u64) {
+        self.map_changed();
         let mut st = self.st.lock().unwrap();
         st.items.retain(|i| i.path.as_deref().is_none_or(|p| p != path && !p.starts_with(&format!("{path}/"))));
         st.disk = None;
@@ -506,6 +510,54 @@ impl Storage {
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
+    /// A terminated prune may already have removed files. Keep an accurate folded
+    /// cache total until the next full scan rebuilds its individual map entries.
+    async fn refresh_stopped(&self, c: &Ctx, item: &Item) {
+        let path = item.path.as_deref();
+        let dir = path.and_then(|p| safe(p, &c.data).ok())
+            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
+        let measured = if let Some(dir) = dir {
+            tokio::task::spawn_blocking(move || {
+                let tree = walk::walk(&dir.to_string_lossy(), &[], &Progress::default());
+                let root = &tree.nodes[0];
+                (!root.closed).then_some((root.size, root.files))
+            }).await.ok().flatten()
+        } else { None };
+        let (size, files) = measured.unwrap_or_default();
+        let mut st = self.st.lock().unwrap();
+        let Some(current) = st.items.iter_mut().find(|i| i.id == item.id) else { return };
+        current.size = size;
+        if measured.is_none() {
+            // Docker and simulator estimates come from their tools, not a single folder.
+            current.blocked = Some("Scan again to measure what remains".into());
+        } else if size == 0 {
+            st.items.retain(|i| i.id != item.id);
+        }
+        st.disk = None;
+        let Some(path) = path else { return };
+        // A folder within this cache may also have appeared in the review.
+        let prefix = format!("{path}/");
+        st.items.retain(|i| !i.path.as_deref().is_some_and(|p| p.starts_with(&prefix)));
+        let Some(tree) = st.tree.as_mut() else { return };
+        let Some(index) = tree.find(path) else { return };
+        let tree = Arc::make_mut(tree);
+        let node = &mut tree.nodes[index as usize];
+        let (old_size, old_files) = (node.size, node.files);
+        node.kids.clear();
+        node.big.clear();
+        node.folded = true;
+        node.closed = measured.is_none();
+        let mut up = index;
+        loop {
+            let n = &mut tree.nodes[up as usize];
+            n.size = n.size.saturating_sub(old_size).saturating_add(size);
+            n.files = n.files.saturating_sub(old_files).saturating_add(files);
+            if up == 0 { break; }
+            up = n.parent;
+        }
+        self.map_changed();
+    }
+
     async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
         let result = self.clean_item(c, id, step).await;
         match &result {
@@ -527,8 +579,17 @@ impl Storage {
         match &item.how {
             How::Command(argv) => {
                 let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("DevDock couldn't find {} on its PATH", argv[0])))?;
-                if !self.tools.run(&bin, argv, step, Duration::from_secs(120)).await? {
-                    return Ok(json!({ "stopped": true }));
+                match self.tools.run(&bin, argv, step, tool::OVERALL_LIMIT).await? {
+                    tool::Outcome::Completed => {}
+                    tool::Outcome::NeverStarted => return Ok(json!({ "stopped": true })),
+                    tool::Outcome::TimedOut(reason) => {
+                        self.refresh_stopped(c, &item).await;
+                        return Err(ApiErr::new(500, reason));
+                    }
+                    tool::Outcome::Stopped => {
+                        self.refresh_stopped(c, &item).await;
+                        return Ok(json!({ "stopped": true }));
+                    }
                 }
             }
             How::Delete | How::Trash => {
@@ -540,7 +601,7 @@ impl Storage {
                 else { tokio::task::spawn_blocking(move || delete(&p)).await.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| ApiErr::new(500, format!("Couldn't delete it: {e}")))?; }
             }
         }
-        let freed = free_bytes().saturating_sub(before);
+        let freed = command_bytes(id, free_bytes().saturating_sub(before), item.size);
         let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
         log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how, "status": "done" }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
@@ -947,6 +1008,12 @@ fn trash(p: &Path) -> Result<String, String> {
     Ok(out.and_then(|u| u.path()).map(|s| s.to_string()).unwrap_or_default())
 }
 
+/// A Docker prune reclaims space inside its VM. Up to one MiB of host movement
+/// is filesystem noise; use Docker's own reclaimable estimate in that range.
+fn command_bytes(id: &str, delta: u64, size: u64) -> u64 {
+    if id.starts_with("docker:") && size > 0 && delta <= 1 << 20 { size } else { delta }
+}
+
 /// Every clean that freed space, as [when, bytes], and when this session began. Trash doesn't count:
 /// the space comes back only when the Trash is emptied.
 fn freed_log(c: &Ctx, since: i64) -> Value {
@@ -955,7 +1022,10 @@ fn freed_log(c: &Ctx, since: i64) -> Value {
         .filter(|v| v["status"] != "failed" && v["status"] != "stopped" && v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
         .map(|v| {
             let freed = v["freed"].as_u64().unwrap_or(0);
-            let bytes = if v["status"] == "done" && v["how"] == "command" { freed } else { freed.max(v["size"].as_u64().unwrap_or(0)) };
+            let size = v["size"].as_u64().unwrap_or(0);
+            let bytes = if v["how"] == "command" && v["freed"].is_u64() {
+                command_bytes(v.str_of("do"), freed, size)
+            } else { freed.max(size) };
             json!([v["t"], bytes])
         }).collect();
     json!({ "since": since, "log": log })

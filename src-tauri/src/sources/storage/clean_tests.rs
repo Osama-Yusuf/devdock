@@ -25,6 +25,7 @@ fn in_fixture(test: &str) -> Option<&'static Ctx> {
     for dir in ["home", "bin", "data", "tmp"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
+    let root = root.canonicalize().unwrap();
     fs::create_dir(fixture.join("outside")).unwrap();
     fs::write(fixture.join("outside/keep"), "untouched").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -162,7 +163,7 @@ async fn stop_reaps_hanging_tool_and_its_child() {
             .unwrap()
             .items
             .iter()
-            .any(|i| i.id == "fixture-hang")
+            .any(|i| i.id == "fixture-hang" && i.size == 0 && i.blocked.is_some())
     );
     assert!(!storage.tools.stop("mine"));
     assert!(!storage.prog.stop.load(Ordering::Relaxed));
@@ -222,8 +223,8 @@ async fn failed_step_reports_reason_and_next_step_succeeds() {
 }
 
 #[tokio::test]
-async fn uv_lock_and_tool_timeout_end_the_step() {
-    let Some(c) = in_fixture("uv_lock_and_tool_timeout_end_the_step") else {
+async fn uv_0_12_cache_in_use_fails_fast() {
+    let Some(c) = in_fixture("uv_0_12_cache_in_use_fails_fast") else {
         return;
     };
     let tools = &c.sources.storage.tools;
@@ -232,8 +233,9 @@ async fn uv_lock_and_tool_timeout_end_the_step() {
         "fixture-uv",
         r#"
         test "$UV_LOCK_TIMEOUT" = 0
-        printf 'Waiting for another ' >&2
-        printf 'uv process' >&2
+        printf 'Cache is currently in-use, waiting for other uv ' >&2
+        /bin/sleep 0.05
+        printf 'processes to finish (use `--force` to override)' >&2
         exec /bin/sleep 86400
     "#,
     );
@@ -243,7 +245,7 @@ async fn uv_lock_and_tool_timeout_end_the_step() {
             bin.to_str().unwrap(),
             &["uv".into()],
             "busy",
-            Duration::from_secs(120),
+            tool::OVERALL_LIMIT,
         ),
     )
     .await
@@ -254,8 +256,24 @@ async fn uv_lock_and_tool_timeout_end_the_step() {
             .msg
             .contains("Close the other uv process")
     );
-    let bin = tool(c, "fixture-timeout", "exec /bin/sleep 86400");
-    let error = tools
+}
+
+#[tokio::test]
+async fn timeout_allows_cleanup_and_uses_singular_second() {
+    let Some(c) = in_fixture("timeout_allows_cleanup_and_uses_singular_second") else {
+        return;
+    };
+    let tools = &c.sources.storage.tools;
+    let bin = tool(
+        c,
+        "fixture-timeout",
+        r#"
+        trap 'echo finished > "$HOME/term"; exit 0' TERM
+        /bin/sleep 86400 &
+        wait
+    "#,
+    );
+    let outcome = tools
         .run(
             bin.to_str().unwrap(),
             &["fixture-timeout".into()],
@@ -263,6 +281,219 @@ async fn uv_lock_and_tool_timeout_end_the_step() {
             Duration::from_secs(1),
         )
         .await
-        .unwrap_err();
-    assert!(error.msg.contains("timed out after 1 second"));
+        .unwrap();
+    assert_eq!(
+        outcome,
+        tool::Outcome::TimedOut("fixture-timeout timed out after 1 second".into())
+    );
+    assert_eq!(
+        fs::read_to_string(home().join("term")).unwrap(),
+        "finished\n"
+    );
+}
+
+async fn wait_for_file(name: &str) {
+    timeout(Duration::from_secs(3), async {
+        while !home().join(name).exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn early_stop_prevents_spawn_and_is_scoped_to_its_step() {
+    let Some(c) = in_fixture("early_stop_prevents_spawn_and_is_scoped_to_its_step") else {
+        return;
+    };
+    let storage = &c.sources.storage;
+    tool(c, "fixture-mark", r#"echo ran > "$HOME/ran""#);
+    storage
+        .action(c, "stopClean", &json!({"step":"early"}))
+        .await
+        .unwrap();
+    let result = storage
+        .action(c, "run", &json!({"step":"early","id":"fixture-mark"}))
+        .await
+        .unwrap();
+    assert_eq!(result["stopped"], true);
+    assert!(!home().join("ran").exists());
+    let item = storage.st.lock().unwrap().items[0].clone();
+    assert_eq!(item.size, 1234);
+    assert!(item.blocked.is_none());
+    storage
+        .action(c, "run", &json!({"step":"other","id":"fixture-mark"}))
+        .await
+        .unwrap();
+    assert!(home().join("ran").is_file());
+}
+
+#[tokio::test]
+async fn stop_grants_grace_then_kills_a_term_ignoring_descendant() {
+    let Some(c) = in_fixture("stop_grants_grace_then_kills_a_term_ignoring_descendant") else {
+        return;
+    };
+    let storage = &c.sources.storage;
+    tool(
+        c,
+        "fixture-group",
+        r#"
+        trap 'echo term > "$HOME/term"; exit 0' TERM
+        /bin/sh -c 'trap "" TERM; echo $$ > "$HOME/stubborn"; exec /bin/sleep 86400' </dev/null >/dev/null 2>&1 &
+        wait
+    "#,
+    );
+    let task = tokio::spawn(async move {
+        storage
+            .action(c, "run", &json!({"id":"fixture-group","step":"group"}))
+            .await
+    });
+    wait_for_file("stubborn").await;
+    let pid = fs::read_to_string(home().join("stubborn"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(storage.tools.stop("group"));
+    wait_for_file("term").await;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    assert_eq!(
+        timeout(Duration::from_secs(8), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()["stopped"],
+        true
+    );
+    assert!(started.elapsed() >= Duration::from_millis(4800));
+    timeout(Duration::from_secs(1), async {
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[tokio::test]
+async fn manual_and_weekly_tools_can_progress_past_120_seconds() {
+    let Some(c) = in_fixture("manual_and_weekly_tools_can_progress_past_120_seconds") else {
+        return;
+    };
+    assert_eq!(tool::OVERALL_LIMIT, Duration::from_secs(600));
+    for (name, step) in [("fixture-manual", "manual"), ("fixture-weekly", "")] {
+        let script = format!(
+            r#"
+            echo progress
+            marker="$HOME/{name}"
+            echo ready > "$marker"
+            while [ ! -e "$marker.go" ]; do /bin/sleep 0.02; done
+            echo finished
+        "#
+        );
+        tool(c, name, &script);
+        let storage = &c.sources.storage;
+        let task = tokio::spawn(async move { storage.run(c, name, step).await });
+        wait_for_file(name).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(121)).await;
+        // Poll the tool deadline while the fixture still owns both pipes.
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        fs::write(home().join(format!("{name}.go")), "").unwrap();
+        let result = timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(result["freed"].is_u64());
+    }
+}
+
+#[tokio::test]
+async fn docker_fallback_matches_live_and_historical_bytes() {
+    let Some(c) = in_fixture("docker_fallback_matches_live_and_historical_bytes") else {
+        return;
+    };
+    let size = 90 << 20;
+    for (id, delta, expected) in [
+        ("docker:images", 0, size),
+        ("docker:build", 8192, size),
+        ("docker:build", 8 << 20, 8 << 20),
+        ("cache:pnpm", 0, 0),
+        ("cache:pnpm", 8192, 8192),
+    ] {
+        assert_eq!(command_bytes(id, delta, size), expected);
+        for status in [Value::Null, json!("done")] {
+            log(
+                c,
+                json!({"do":id,"how":"command","freed":delta,"size":size,"status":status}),
+            );
+            assert_eq!(
+                freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1],
+                expected
+            );
+        }
+    }
+    tool(c, "fixture-docker", "exit 0");
+    let storage = &c.sources.storage;
+    {
+        let mut st = storage.st.lock().unwrap();
+        st.items[0].id = "docker:images".into();
+        st.items[0].size = size;
+    }
+    let result = storage.run(c, "docker:images", "vm").await.unwrap();
+    assert_eq!(
+        freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1],
+        result["freed"]
+    );
+}
+
+#[tokio::test]
+async fn stopped_prune_refreshes_list_and_map_after_term_cleanup() {
+    let Some(c) = in_fixture("stopped_prune_refreshes_list_and_map_after_term_cleanup") else {
+        return;
+    };
+    let storage = &c.sources.storage;
+    let dir = home().join("store");
+    fs::create_dir_all(dir.join("old")).unwrap();
+    fs::write(dir.join("old/download"), vec![1; 2 << 20]).unwrap();
+    fs::write(dir.join("keep"), vec![2; 1 << 20]).unwrap();
+    tool(
+        c,
+        "fixture-partial",
+        r#"
+        trap '/bin/rm "$HOME/store/old/download"; exit 0' TERM
+        echo ready > "$HOME/ready"
+        /bin/sleep 86400 &
+        wait
+    "#,
+    );
+    let tree = walk::walk(home().to_str().unwrap(), &[], &Progress::default());
+    let old_size = tree.size(dir.to_str().unwrap()).unwrap();
+    let old_root = tree.nodes[0].size;
+    {
+        let mut st = storage.st.lock().unwrap();
+        st.items[0].path = Some(dir.to_str().unwrap().into());
+        st.items[0].size = old_size;
+        st.tree = Some(Arc::new(tree));
+    }
+    let task = tokio::spawn(async move { storage.run(c, "fixture-partial", "partial").await });
+    wait_for_file("ready").await;
+    assert!(storage.tools.stop("partial"));
+    assert_eq!(task.await.unwrap().unwrap()["stopped"], true);
+    let measured = uninstall::size(&dir);
+    assert!(measured > 0 && measured < old_size);
+    let st = storage.st.lock().unwrap();
+    let tree = st.tree.as_ref().unwrap();
+    assert_eq!(st.items[0].size, measured);
+    assert_eq!(tree.size(dir.to_str().unwrap()), Some(measured));
+    assert_eq!(tree.nodes[0].size, old_root - old_size + measured);
+    assert!(tree.find(dir.join("old").to_str().unwrap()).is_none());
 }

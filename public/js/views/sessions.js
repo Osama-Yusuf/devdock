@@ -34,6 +34,7 @@
     const open = s.canOpen || s.canShow;
     const menu = [
       open && `<button onclick="DevDockViews.sessions.open(this.dataset.key)" data-key="${esc(s.key)}">${ICON_OPEN}${s.canOpen ? 'Open here' : `Show in ${esc(label(s.mux))}`}</button>`,
+      s.canOpen && s.canShow && s.state === 'running' && `<button onclick="DevDockViews.sessions.show(this.dataset.key)" data-key="${esc(s.key)}">${ICON_OPEN}Show in terminal</button>`,
       s.cwd && `<button onclick="openEditor(this.dataset.path)" data-path="${esc(s.cwd)}">${ICON_CODE}Open in ${esc(editorName())}</button>`,
       s.github && s.branch && `<button onclick="window.open(this.dataset.url)" data-url="${esc(s.github + '/tree/' + s.branch.split('/').map(encodeURIComponent).join('/'))}">${ICON_BRANCH}Open branch on GitHub</button>`,
       s.canRename && `<button onclick="DevDockViews.sessions.rename(this.dataset.key)" data-key="${esc(s.key)}">${ICON_EDIT}Rename</button>`,
@@ -155,7 +156,15 @@
     const s = byKey[key];
     if (!s) return;
     if (s.canOpen) openSession({ mux: s.mux, id: s.id }, `${label(s.mux)} · ${s.name}`);
-    else sourceAction('sessions', 'show', { mux: s.mux, id: s.id });
+    else show(key);
+  }
+
+  async function show(key) {
+    closeAllMenus();
+    const s = byKey[key];
+    if (!s) return;
+    const result = await sourceAction('sessions', 'show', { mux: s.mux, id: s.id });
+    if (result?.here && s.canOpen) open(key);
   }
 
   // ── selection (js/selection.js) ──
@@ -172,5 +181,5 @@
     return list.length ? [{ label: `Close ${list.length}`, icon: ICON_CLOSE, danger: true, run: () => killMany(list, 'selected') }] : [];
   }
 
-  DevDockViews.sessions = { render, open, rename, kill, setMux(m) { mux = m; try { localStorage.setItem('devdock:sessions-mux', m); } catch {} render(); }, killIdle, killMatching, pick, bulk };
+  DevDockViews.sessions = { render, open, show, rename, kill, setMux(m) { mux = m; try { localStorage.setItem('devdock:sessions-mux', m); } catch {} render(); }, killIdle, killMatching, pick, bulk };
 })();

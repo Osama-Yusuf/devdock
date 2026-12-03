@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 pub mod agents;
 pub mod apps;
 pub mod coding;
+mod focus;
 pub mod containers;
 pub mod home;
 pub mod limits;

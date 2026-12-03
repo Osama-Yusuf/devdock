@@ -9,7 +9,7 @@
 use crate::detect::{agent_of, app_from_path, git_branch};
 use crate::state::Ctx;
 use crate::table::Table;
-use crate::util::{basename, find_bin, now_ms, pid_of, round1, run, secs, ApiErr, ApiResult};
+use crate::util::{basename, now_ms, pid_of, round1, ApiErr, ApiResult};
 use super::worktrees;
 use regex_lite::Regex;
 use serde_json::{json, Value};
@@ -77,6 +77,19 @@ pub fn where_of(t: &Table, pid: i32, panes: &HashMap<i32, Value>) -> Value {
     })
 }
 
+fn agent_location(t: &Table, pid: i32, panes: &HashMap<i32, Value>, sessions: &[super::sessions::Session]) -> Value {
+    let location = where_of(t, pid, panes);
+    if location["mux"].is_string() { return location; }
+    let Some((s, target)) = super::focus::process_pane(t, pid, sessions) else { return location };
+    // A GUI app launched from a Rex shell can inherit the shell's block.
+    if s.raw.mux == Some(super::sessions::Mux::Rex) && !matches!(location["app"].as_str(), None | Some("Rex" | "Rex Server")) {
+        return location;
+    }
+    let mut pane = json!({ "mux": s.public["mux"], "id": s.raw.id, "name": s.raw.name, "target": target });
+    if location["background"] == true { pane["background"] = json!(true); }
+    pane
+}
+
 fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 
 impl Coding {
@@ -95,7 +108,8 @@ impl Coding {
         let kids = children(&t);
         // shell pid of each multiplexer pane DevDock lists -> the session (and tmux pane)
         let mut panes: HashMap<i32, Value> = HashMap::new();
-        for s in c.sources.sessions.last() {
+        let sessions = c.sources.sessions.last();
+        for s in &sessions {
             for (i, pid) in s.raw.root_pids.iter().enumerate() {
                 panes.insert(*pid, json!({ "mux": s.public["mux"], "id": s.public["id"], "name": s.public["name"], "target": s.raw.targets.get(i) }));
             }
@@ -121,7 +135,7 @@ impl Coding {
                 "pid": pid.to_string(), "agent": agent, "name": name, "state": state,
                 "branch": cwd.as_deref().and_then(git_branch), "cwd": cwd,
                 "sessionId": if claude { c.claude.session_id(pid) } else { None },
-                "where": where_of(&t, pid, &panes), "startedAt": p.started_at,
+                "where": agent_location(&t, pid, &panes, &sessions), "startedAt": p.started_at,
                 "cpu": sum(|p| p.cpu), "memMB": sum(|p| p.mem_mb),
                 "processes": tree.len(),
                 "pids": tree.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
@@ -146,16 +160,13 @@ impl Coding {
             "focus" => {
                 let a = self.find(c, p).await?;
                 let w = &a["where"];
-                match w["mux"].as_str() {
-                    // no deep link to a Herdr tab
-                    Some("herdr") => return if run("/usr/bin/open", &["-a", "Herdr"], secs(10)).await.code == 0 { Ok(json!({})) } else { here() },
-                    Some("tmux") => return Ok(focus_tmux(c, w).await),
-                    Some(_) => return here(),
-                    None => {}
+                if let Some(mux) = w["mux"].as_str() {
+                    if !matches!(mux, "tmux" | "herdr" | "rex") { return here(); }
+                    let s = c.sources.sessions.find(c, w).await?;
+                    return super::focus::session(c, &s.raw, w["target"].as_str()).await;
                 }
-                let Some(app) = w["app"].as_str() else { return Err(bad("It isn't running in a terminal app DevDock can find")) };
-                if app == "Ghostty" && focus_ghostty(a["cwd"].as_str(), a["name"].as_str().unwrap_or("")).await { return Ok(json!({})); }
-                if run("/usr/bin/open", &["-a", app], secs(10)).await.code != 0 { return Err(bad(format!("Could not bring {app} to the front"))); }
+                let app = w["app"].as_str().ok_or_else(|| bad("Could not identify the terminal app"))?;
+                super::focus::app(app, a["cwd"].as_str(), a["name"].as_str().unwrap_or(""), None).await?;
                 Ok(json!({}))
             }
             "worktrees" => {
@@ -192,54 +203,6 @@ impl Coding {
             _ => Err(crate::sources::unknown()),
         }
     }
-}
-
-/// A tmux pane: point the client showing its session (else any client) at the pane, then
-/// bring that client's terminal tab forward. No client anywhere -> open it here.
-async fn focus_tmux(c: &Ctx, w: &Value) -> Value {
-    let tmux = find_bin("tmux").unwrap_or_else(|| "tmux".into());
-    let id = w["id"].as_str().unwrap_or("");
-    let r = run(&tmux, &["list-clients", "-F", "#{client_pid} #{client_tty} #{session_name}"], secs(10)).await;
-    let clients: Vec<Vec<String>> = if r.code == 0 { r.stdout.trim().lines().filter(|l| !l.is_empty()).map(|l| l.split(' ').map(String::from).collect()).collect() } else { vec![] };
-    let Some(cl) = clients.iter().find(|x| x.get(2).map(String::as_str) == Some(id)).or(clients.first()) else { return json!({ "here": true }) };
-    let target = match w["target"].as_str() { Some(t) => format!("{id}:{t}"), None => id.to_string() };
-    let _ = run(&tmux, &["switch-client", "-c", cl.get(1).map(String::as_str).unwrap_or(""), "-t", &target], secs(10)).await;
-    let t = c.table();
-    let mut app = None;
-    let mut cur: Option<i32> = cl[0].parse().ok();
-    for _ in 0..40 {
-        let Some(x) = cur.filter(|x| *x != 1) else { break };
-        app = t.get(&x).and_then(|p| app_from_path(&p.comm)).map(String::from);
-        if app.is_some() { break; }
-        cur = t.get(&x).map(|p| p.ppid);
-    }
-    let Some(app) = app else { return json!({ "here": true }) };
-    let client_cwd = cl[0].parse().ok().and_then(crate::procs::cwd).map(|d| d.to_string_lossy().into_owned());
-    if app == "Ghostty" && focus_ghostty(client_cwd.as_deref(), id).await { return json!({}); }
-    if run("/usr/bin/open", &["-a", &app], secs(10)).await.code == 0 { json!({}) } else { json!({ "here": true }) }
-}
-
-/// How much of `title` (leading punctuation dropped) matches the start of `want`
-fn title_score(title: &str, want: &str) -> usize {
-    let t = title.to_lowercase();
-    let t = t.trim_start_matches(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'));
-    t.chars().zip(want.chars()).take_while(|(a, b)| a == b).count()
-}
-
-/// Ghostty 1.3's AppleScript lists terminals with a title and folder, not a tty or pid, so
-/// the agent's tab is the one in its folder; several there -> the title closest to its name
-async fn focus_ghostty(cwd: Option<&str>, name: &str) -> bool {
-    // three lists, each joined by linefeeds, the lists split by a record-separator marker
-    let r = run("/usr/bin/osascript", &["-e", "tell application \"Ghostty\" to set {i, d, n} to {id, working directory, name} of every terminal",
-        "-e", "set AppleScript's text item delimiters to linefeed", "-e", "return (i as text) & \"\u{241E}\" & (d as text) & \"\u{241E}\" & (n as text)"], secs(5)).await;
-    if r.code != 0 { return false; }
-    let parts: Vec<Vec<&str>> = r.stdout.strip_suffix('\n').unwrap_or(&r.stdout).split('\u{241E}').map(|x| x.split('\n').collect()).collect();
-    let (ids, dirs, names) = (parts.first().cloned().unwrap_or_default(), parts.get(1).cloned().unwrap_or_default(), parts.get(2).cloned().unwrap_or_default());
-    let want = name.to_lowercase();
-    let mut terms: Vec<(&str, &str)> = ids.iter().enumerate().filter(|(k, _)| dirs.get(*k).copied() == cwd).map(|(k, id)| (*id, names.get(k).copied().unwrap_or(""))).collect();
-    if terms.is_empty() { return false; }
-    terms.sort_by_key(|(_, title)| std::cmp::Reverse(title_score(title, &want)));
-    run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application \"Ghostty\" to focus (first terminal whose id is (item 1 of argv))", "-e", "end run", terms[0].0], secs(5)).await.code == 0
 }
 
 #[cfg(test)]
@@ -282,6 +245,7 @@ mod tests {
     }
     #[test]
     fn ghostty_titles() {
+        use super::super::focus::title_score;
         assert_eq!(title_score("✳ storefront", "storefront"), 10);
         assert!(title_score("store", "storefront") > title_score("zsh", "storefront"));
     }

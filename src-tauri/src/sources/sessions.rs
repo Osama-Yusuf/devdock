@@ -28,7 +28,7 @@ impl Mux {
     fn label(self) -> &'static str {
         match self { Mux::Tmux => "tmux", Mux::Zellij => "Zellij", Mux::Screen => "screen", Mux::Herdr => if core() { "Herdr" } else { "herdr" }, Mux::Rex => "Rex" }
     }
-    fn bin(self) -> Option<String> {
+    pub(super) fn bin(self) -> Option<String> {
         match self {
             Mux::Herdr => find_bin("herdr").or_else(|| find_bin("hc")),
             Mux::Rex => find_bin("rex").or_else(|| {
@@ -41,7 +41,7 @@ impl Mux {
     fn can_attach(self) -> bool { self != Mux::Rex }
     fn can_kill(self) -> bool { self != Mux::Rex }
     fn can_rename(self) -> bool { self == Mux::Tmux }
-    fn can_show(self) -> bool { self == Mux::Rex }
+    fn can_show(self) -> bool { matches!(self, Mux::Rex | Mux::Tmux | Mux::Herdr) }
 }
 
 /// The Herdr desktop app ships herdr-core, `hc`, instead of the herdr TUI
@@ -62,6 +62,8 @@ pub struct Raw {
     pub cwd: Option<String>,
     pub root_pids: Vec<i32>,
     pub targets: Vec<String>,
+    pub rex_windows: HashMap<String, String>,
+    pub herdr_socket: Option<String>,
     /// set when the multiplexer itself knows its agents (herdr)
     pub agents: Option<Vec<String>>,
     pub agent_status: Option<String>,
@@ -155,7 +157,7 @@ impl Sessions {
     }
 
     /// Only sessions from a scan; the list may be stale if nobody was watching, so rescan once
-    async fn find(&self, c: &Ctx, p: &Value) -> ApiResult<Session> {
+    pub(super) async fn find(&self, c: &Ctx, p: &Value) -> ApiResult<Session> {
         let get = || self.last.lock().unwrap().iter().find(|s| s.raw.mux.map(Mux::key) == Some(p.str_of("mux")) && s.raw.id == p.str_of("id")).cloned();
         if get().is_none() { let _ = self.scan(c).await; }
         get().ok_or_else(|| ApiErr::gone("That session is gone"))
@@ -189,16 +191,13 @@ impl Sessions {
             }
             "show" => {
                 if !m.can_show() { return Err(ApiErr::bad("Not supported")); }
-                // the scripting id is "<server uuid>/session:<uuid>"; match on the suffix
-                (run("/usr/bin/osascript", &["-e", "on run argv",
-                    "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
-                    "-e", "end run", id], secs(10)).await, "Could not open the session")
+                return super::focus::session(c, &s.raw, None).await;
             }
             _ => return Err(crate::sources::unknown()),
         };
         let (out, fallback) = r;
         if out.code != 0 {
-            let msg = if name == "show" { out.stderr.trim().to_string() } else { [out.stderr.trim(), out.stdout.trim()].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string() };
+            let msg = [out.stderr.trim(), out.stdout.trim()].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string();
             return Err(ApiErr::new(500, if msg.is_empty() { fallback.to_string() } else { msg }));
         }
         Ok(json!({}))
@@ -214,6 +213,13 @@ impl Sessions {
     }
 }
 
+/// Both external focus and an in-app attach select the window before its pane.
+pub(super) fn tmux_select_args(id: &str, pane: &str) -> Vec<String> {
+    let Some((window, _)) = pane.split_once('.') else { return vec![] };
+    vec![";".into(), "select-window".into(), "-t".into(), format!("={id}:{window}"),
+         ";".into(), "select-pane".into(), "-t".into(), format!("={id}:{pane}")]
+}
+
 fn attach_args(m: Mux, bin: &str, s: &Raw, target: &str) -> Vec<String> {
     let id = s.id.clone();
     match m {
@@ -221,7 +227,7 @@ fn attach_args(m: Mux, bin: &str, s: &Raw, target: &str) -> Vec<String> {
         Mux::Tmux => {
             let mut a = vec!["attach-session".into(), "-t".into(), format!("={id}")];
             if s.targets.iter().any(|t| t == target) {
-                a.extend([";".into(), "select-window".into(), "-t".into(), format!("={id}:{target}"), ";".into(), "select-pane".into(), "-t".into(), format!("={id}:{target}")]);
+                a.extend(tmux_select_args(&id, target));
             }
             a
         }
@@ -303,8 +309,8 @@ pub fn tmux_parse(sessions: &str, panes: &str) -> Vec<Raw> {
             last_active: Some(n(f[2]) * 1000), // last output in any pane
             windows: Some(n(f[4]) as usize), panes: Some(list.len()),
             cwd: list.iter().find(|x| x.3).or(list.first()).map(|x| x.2.to_string()).filter(|c| !c.is_empty()),
-            root_pids: list.iter().map(|x| x.1).filter(|p| *p > 0).collect(),
-            targets: list.iter().map(|x| x.0.to_string()).collect(),
+            root_pids: list.iter().filter(|x| x.1 > 0).map(|x| x.1).collect(),
+            targets: list.iter().filter(|x| x.1 > 0).map(|x| x.0.to_string()).collect(),
             ..Default::default()
         })
     }).collect()
@@ -403,6 +409,8 @@ pub fn herdr_session(s: &Value, panes: Option<&[Value]>) -> Raw {
         let a = [p.str_of("display_agent"), p.str_of("agent")].into_iter().find(|x| !x.is_empty());
         if let Some(a) = a { if !agents.iter().any(|x| x == a) { agents.push(a.into()); } }
     }
+    r.herdr_socket = s["socket_path"].as_str().map(String::from);
+    r.targets = panes.iter().filter_map(|p| p["pane_id"].as_str().map(String::from)).collect();
     r.panes = Some(panes.len());
     r.windows = Some(tabs.len());
     r.cwd = focused.and_then(|f| [f.str_of("foreground_cwd"), f.str_of("cwd")].into_iter().find(|x| !x.is_empty())).map(String::from);
@@ -443,18 +451,26 @@ pub fn hc_session(t: &Value, pid: Option<i32>, created: Option<i64>) -> Raw {
 // No attach: Rex is its own terminal app, so sessions open there. --autostart=false
 // keeps DevDock from starting Rex's server just by looking.
 async fn rex_list(bin: &str) -> Result<Vec<Raw>, String> {
-    let Some(d) = json_of(&run(bin, &["ls", "--json", "--autostart=false"], secs(10)).await) else { return Ok(vec![]) }; // Rex isn't running
+    let Some(d) = json_of(&run(bin, &["ls", "--json", "--short=false", "--autostart=false"], secs(10)).await) else { return Ok(vec![]) }; // Rex isn't running
     let mut out = vec![];
     for s in d["sessions"].as_array().cloned().unwrap_or_default() {
         let id = s.str_of("session_id");
-        let blocks = json_of(&run(bin, &["block", "ls", "-s", id, "--json", "--autostart=false"], secs(10)).await)
+        let blocks = json_of(&run(bin, &["block", "ls", "-s", id, "--json", "--short=false", "--autostart=false"], secs(10)).await)
             .and_then(|b| b["blocks"].as_array().cloned()).unwrap_or_default();
-        let mut w: Vec<String> = blocks.iter().map(|b| b["window_id"].to_string()).collect();
-        w.sort();
-        w.dedup();
-        out.push(Raw { id: id.into(), name: s.str_of("label").into(), state: "running".into(), windows: Some(w.len()), panes: Some(blocks.len()), ..Default::default() });
+        out.push(rex_session(&s, &blocks));
     }
     Ok(out)
+}
+
+fn rex_session(session: &Value, blocks: &[Value]) -> Raw {
+    let rex_windows: HashMap<_, _> = blocks.iter().filter_map(|block| {
+        Some((block["block_id"].as_str()?.to_owned(), block["window_id"].as_str()?.to_owned()))
+    }).collect();
+    Raw {
+        id: session.str_of("session_id").into(), name: session.str_of("label").into(), state: "running".into(),
+        windows: Some(rex_windows.values().collect::<HashSet<_>>().len()), panes: Some(blocks.len()),
+        rex_windows, ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -498,9 +514,28 @@ mod tests {
         assert_eq!((c.name.as_str(), c.state.as_str(), c.agents.clone(), c.root_pids.clone()), ("store / pay", "running", Some(vec!["Claude Code".to_string()]), vec![9]));
     }
     #[test]
+    fn rex_keeps_block_to_window_mapping() {
+        let s = rex_session(&json!({"session_id":"session:s","label":"project"}), &[
+            json!({"block_id":"block:a", "window_id":"window:one"}),
+            json!({"block_id":"block:b", "window_id":"window:one"}),
+            json!({"block_id":"block:c", "window_id":"window:two"}),
+        ]);
+        assert_eq!(s.windows, Some(2));
+        assert_eq!(s.rex_windows["block:b"], "window:one");
+        assert_eq!(s.rex_windows["block:c"], "window:two");
+    }
+
+    #[test]
+    fn tmux_pid_and_target_stay_paired() {
+        let sessions = tmux_parse("app space\t1\t2\t1\t1", "app space\t0.0\t-\t/a\t1\t0\napp space\t0.1\t42\t/a\t1\t1");
+        assert_eq!(sessions[0].root_pids, [42]);
+        assert_eq!(sessions[0].targets, ["0.1"]);
+    }
+
+    #[test]
     fn tmux_attach_picks_a_pane_only_if_it_exists() {
         let s = Raw { id: "api".into(), targets: vec!["1.0".into()], ..Default::default() };
-        assert_eq!(attach_args(Mux::Tmux, "tmux", &s, "1.0").len(), 11);
+        assert_eq!(attach_args(Mux::Tmux, "tmux", &s, "1.0"), ["attach-session", "-t", "=api", ";", "select-window", "-t", "=api:1", ";", "select-pane", "-t", "=api:1.0"]);
         assert_eq!(attach_args(Mux::Tmux, "tmux", &s, "9.9; kill-server"), ["attach-session", "-t", "=api"]);
     }
 }

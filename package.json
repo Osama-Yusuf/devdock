@@ -5,7 +5,7 @@
   "description": "Everything running. One dock. Servers, sessions, containers, apps and agents on your Mac.",
   "scripts": {
     "start": "npm run build:prep && cd src-tauri && cargo run",
-    "test": "cd src-tauri && cargo test",
+    "test": "node --test tests/storage-clean.test.js && cd src-tauri && cargo test",
     "build:mac": "npm run build:prep && cd src-tauri && cargo tauri build",
     "build:prep": "npm run -s build:key && npm run -s build:info && npm run -s build:pickers",
     "build:info": "node -e \"const x=c=>require('child_process').execSync(c).toString().trim();require('fs').writeFileSync('build.json',JSON.stringify({version:require('./package.json').version,build:x('git rev-list --count HEAD')+' ('+x('git rev-parse --short HEAD')+')'}))\"",

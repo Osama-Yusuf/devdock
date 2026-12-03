@@ -2,11 +2,14 @@
 //! Every cleanup is listed with its exact path or command, size and what happens after,
 //! and nothing runs until the page asks for that one item. Caches that rebuild themselves
 //! are deleted (that's what frees the space); anything else goes to the Trash.
+mod tool;
+
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
 use super::{dupes, uninstall};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,6 +23,26 @@ const MIN_ITEM: u64 = 20 << 20;
 const LOG: &str = "storage-log.jsonl";
 /// the last scan, so a restart opens on it instead of an empty map
 const MAP: &str = "storage-map.bin";
+const RESCANS: &str = "storage-rescans.json";
+
+// Each command ID invalidates snapshots through the marked scan. A newer full
+// scan clears the block even if the app exits between saving the map and a clean.
+fn rescan_marks(data: &Path) -> std::io::Result<BTreeMap<String, i64>> {
+    match std::fs::read(data.join(RESCANS)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn save_rescan_mark(data: &Path, id: &str, at: i64) -> std::io::Result<()> {
+    let mut marks = rescan_marks(data)?;
+    marks.insert(id.into(), at);
+    let path = data.join(RESCANS);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&marks)?)?;
+    std::fs::rename(tmp, path)
+}
 
 /// Folders macOS asks the user about (or hides) unless DevDock has Full Disk Access:
 /// skipped so a scan never pops a permission prompt
@@ -29,6 +52,7 @@ const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile D
 #[derive(Default)]
 pub struct Storage {
     prog: Arc<Progress>,
+    tools: tool::Tools,
     st: Mutex<St>,
     /// the map changed since it was saved (a clean took something off it)
     dirty: AtomicBool,
@@ -87,6 +111,11 @@ pub struct Item {
 pub enum How { Delete, Trash, Command(Vec<String>) }
 
 impl Item {
+    fn require_rescan(&mut self) {
+        self.size = 0;
+        self.blocked = Some("Scan again to measure what remains".into());
+    }
+
     fn json(&self) -> Value {
         let (how, cmd) = match &self.how { How::Delete => ("delete", None), How::Trash => ("trash", None), How::Command(c) => ("command", Some(c.join(" "))) };
         json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
@@ -145,7 +174,8 @@ impl Storage {
                 for i in st.items.iter_mut().filter(|i| i.id.starts_with("appcache:")) { i.blocked = open_app(&i.id["appcache:".len()..], &running); }
                 Ok(json!({ "items": st.items.iter().map(Item::json).collect::<Vec<_>>() }))
             }
-            "run" => self.run(c, p.str_of("id")).await,
+            "run" => self.run(c, p.str_of("id"), p.str_of("step")).await,
+            "stopClean" => Ok(json!({ "active": self.tools.stop(p.str_of("step")) })),
             // the bin asks before it takes something: the same rules a trash runs by, nothing moved
             "trashCheck" => {
                 let path = p.str_of("path").to_string();
@@ -408,16 +438,20 @@ impl Storage {
             // judged as of the scan, not today: what you worked on since shows its age then, and a
             // project that only crossed the stale line while DevDock was closed isn't picked for you
             let items = me.list(c, &t, at).await;
-            if me.restored(t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
+            if me.restored(&c.data, t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
         });
     }
 
     /// The saved scan in place, unless a scan of your own got there first. Read for the totals and
     /// the clean list, not looked at: the map goes at the next check unless the page asks for it
     /// (reading it back takes ~30 ms)
-    fn restored(&self, t: Arc<Tree>, items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
+    fn restored(&self, data: &Path, t: Arc<Tree>, mut items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
         let mut st = self.st.lock().unwrap();
         if st.running || st.at != 0 { return false; }
+        let Ok(marks) = rescan_marks(data) else { return false };
+        for item in &mut items {
+            if marks.get(&item.id).is_some_and(|marked| *marked >= at) { item.require_rescan(); }
+        }
         (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snapshots);
         true
     }
@@ -432,13 +466,17 @@ impl Storage {
         if !ok { self.dirty.store(true, Ordering::SeqCst); } // a full disk: the map stays in memory, the only copy
     }
 
-    /// Take what's gone off the map and the list without a rescan
-    fn forget(&self, path: &str, size: u64) {
+    fn map_changed(&self) {
         self.used.store(now_ms(), Ordering::Relaxed); // fresh edits stay in memory past the save that writes them
         // saved a moment later, once for a whole run of cleans
         if !self.dirty.swap(true, Ordering::Relaxed) {
             tokio::spawn(async { tokio::time::sleep(Duration::from_secs(3)).await; let c = crate::state::ctx(); c.sources.storage.save(c).await; });
         }
+    }
+
+    /// Take what's gone off the map and the list without a rescan
+    fn forget(&self, path: &str, size: u64) {
+        self.map_changed();
         let mut st = self.st.lock().unwrap();
         st.items.retain(|i| i.path.as_deref().is_none_or(|p| p != path && !p.starts_with(&format!("{path}/"))));
         st.disk = None;
@@ -502,7 +540,25 @@ impl Storage {
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
-    async fn run(&self, c: &Ctx, id: &str) -> ApiResult<Value> {
+    fn mark_for_rescan(&self, data: &Path, id: &str) -> ApiResult<()> {
+        let mut st = self.st.lock().unwrap();
+        if let Some(item) = st.items.iter_mut().find(|i| i.id == id) { item.require_rescan(); }
+        st.disk = None;
+        save_rescan_mark(data, id, st.at)
+            .map_err(|e| ApiErr::new(500, format!("Couldn't save the rescan requirement: {e}")))
+    }
+
+    async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
+        let result = self.clean_item(c, id, step).await;
+        match &result {
+            Err(e) => log(c, json!({ "do": id, "status": "failed", "error": e.msg })),
+            Ok(r) if r["stopped"] == true => log(c, json!({ "do": id, "status": "stopped" })),
+            _ => {}
+        }
+        result
+    }
+
+    async fn clean_item(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
         let _map = self.hold(c).await; // a clean takes its folder off the map, which must be here to save it
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
@@ -510,12 +566,21 @@ impl Storage {
         // the app may have opened since the scan
         if item.group == "apps" { if let Some(b) = open_app(item.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(""), &running(c).await) { return Err(ApiErr::bad(b)); } }
         let before = free_bytes();
-        match &item.how {
+        let reported = match &item.how {
             How::Command(argv) => {
-                let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("{} isn't installed", argv[0])))?;
-                let args: Vec<&str> = argv[1..].iter().map(|s| s.as_str()).collect();
-                let o = run(&bin, &args, Duration::from_secs(600)).await;
-                if o.code != 0 { return Err(ApiErr::new(500, format!("{} failed: {}", argv.join(" "), o.stderr.lines().last().unwrap_or("").trim()))); }
+                let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("DevDock couldn't find {} on its PATH", argv[0])))?;
+                match self.tools.run(&bin, argv, step, tool::OVERALL_LIMIT).await? {
+                    tool::Outcome::Completed { reclaimed } => reclaimed,
+                    tool::Outcome::NeverStarted => return Ok(json!({ "stopped": true })),
+                    tool::Outcome::TimedOut(reason) => {
+                        self.mark_for_rescan(&c.data, id)?;
+                        return Err(ApiErr::new(500, reason));
+                    }
+                    tool::Outcome::Stopped => {
+                        self.mark_for_rescan(&c.data, id)?;
+                        return Ok(json!({ "stopped": true }));
+                    }
+                }
             }
             How::Delete | How::Trash => {
                 let path = item.path.clone().unwrap_or_default();
@@ -524,11 +589,12 @@ impl Storage {
                 if item.group == "builds" && !project_still_there(&p) { return Err(ApiErr::gone("Its project changed; scan again")); }
                 if item.how == How::Trash { trash(&p).map_err(|e| ApiErr::new(500, e))?; }
                 else { tokio::task::spawn_blocking(move || delete(&p)).await.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| ApiErr::new(500, format!("Couldn't delete it: {e}")))?; }
+                None
             }
-        }
-        let freed = free_bytes().saturating_sub(before);
+        };
+        let freed = if id.starts_with("docker:") { reported.unwrap_or(item.size) } else { free_bytes().saturating_sub(before) };
         let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
-        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how }));
+        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how, "status": "done" }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
         Ok(json!({ "freed": freed, "size": item.size }))
     }
@@ -573,7 +639,7 @@ impl Storage {
         let ids: Vec<(String, bool)> = weekly(&self.st.lock().unwrap().items).map(|i| (i.id.clone(), matches!(i.how, How::Command(_)))).filter(|(_, cmd)| !test || !cmd).collect();
         let (mut freed, mut done) = (0u64, vec![]);
         for (id, cmd) in ids {
-            match self.run(c, &id).await {
+            match self.run(c, &id, "").await {
                 // a deleted folder frees its size; a tool's prune, only what the disk says it did
                 Ok(r) => { freed += r[if cmd { "freed" } else { "size" }].as_u64().unwrap_or(0); done.push(id); }
                 Err(e) => eprintln!("Weekly clean {id}: {e}"),
@@ -880,7 +946,7 @@ pub fn docker_size(s: &str) -> u64 {
     let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let n: f64 = s[..i].parse().unwrap_or(0.0);
     let m = match &s[i..] { "kB" | "KB" => 1e3, "MB" => 1e6, "GB" => 1e9, "TB" => 1e12, _ => 1.0 };
-    (n * m) as u64
+    (n * m).round() as u64
 }
 
 fn project_still_there(p: &Path) -> bool {
@@ -933,20 +999,32 @@ fn trash(p: &Path) -> Result<String, String> {
     Ok(out.and_then(|u| u.path()).map(|s| s.to_string()).unwrap_or_default())
 }
 
+fn docker_reclaimed(line: &[u8]) -> Option<u64> {
+    let size = line.strip_prefix(b"Total reclaimed space:").or_else(|| line.strip_prefix(b"Total:\t"))?;
+    Some(docker_size(std::str::from_utf8(size).ok()?.trim()))
+}
+
 /// Every clean that freed space, as [when, bytes], and when this session began. Trash doesn't count:
 /// the space comes back only when the Trash is emptied.
 fn freed_log(c: &Ctx, since: i64) -> Value {
     let text = std::fs::read_to_string(c.data.join(LOG)).unwrap_or_default();
     let log: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
-        .map(|v| json!([v["t"], v["size"].as_u64().unwrap_or(0).max(v["freed"].as_u64().unwrap_or(0))])).collect();
+        .filter(|v| v["status"] != "failed" && v["status"] != "stopped" && v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
+        .map(|v| {
+            let freed = v["freed"].as_u64().unwrap_or(0);
+            let size = v["size"].as_u64().unwrap_or(0);
+            let bytes = if v["how"] == "command" && v["freed"].is_u64() {
+                freed
+            } else { freed.max(size) };
+            json!([v["t"], bytes])
+        }).collect();
     json!({ "since": since, "log": log })
 }
 
 fn log(c: &Ctx, mut v: Value) {
     use std::io::Write;
     v["t"] = json!(now_ms());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.data.join(LOG)) { let _ = writeln!(f, "{v}"); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.data.join(LOG)) { let _ = f.write_all(format!("{v}\n").as_bytes()); }
 }
 
 /// Can DevDock read everything? Opening the privacy database answers without a prompt
@@ -1015,11 +1093,12 @@ mod tests {
     fn a_map_nobody_looked_at_goes_at_the_next_check() {
         let s = Storage::default();
         let map = || Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into() });
-        assert!(s.restored(map(), vec![], 1, 2, 0)); // what launch reads back
+        let data = home().join("empty-data");
+        assert!(s.restored(&data, map(), vec![], 1, 2, 0)); // what launch reads back
         s.let_go();
         assert!(s.st.lock().unwrap().tree.is_none());
         assert_eq!(s.st.lock().unwrap().scanned, Some(7)); // the total stays for the page
-        assert!(!s.restored(map(), vec![], 1, 2, 0)); // not over a scan already in place
+        assert!(!s.restored(&data, map(), vec![], 1, 2, 0)); // not over a scan already in place
         s.st.lock().unwrap().tree = Some(map());
         s.used.store(now_ms(), Ordering::Relaxed); // the page asked for it
         s.let_go();
@@ -1124,3 +1203,6 @@ mod tests {
         assert_eq!(docker_size("0B"), 0);
     }
 }
+
+#[cfg(test)]
+mod clean_tests;

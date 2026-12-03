@@ -1433,14 +1433,16 @@
       resultInfo.textContent = searchInput.value && shown !== total ? `Showing ${shown} of ${total}` : '';
     }
     $('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
-    // POST an action to a source; errors become a toast. Returns the result or null.
-    async function sourceAction(source, action, params) {
+    // Returns the result or null. A view can handle the error inline instead of showing a toast.
+    async function sourceAction(source, action, params, onError) {
       const res = await fetch(`/api/sources/${source}/${action}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),
       }).catch(() => null);
       const body = res && await res.json().catch(() => ({}));
       if (res?.ok) return body;
-      showToast(body?.error || 'Something went wrong', 'warn');
+      const message = body?.error || 'Something went wrong';
+      if (onError) onError(message);
+      else showToast(message, 'warn');
       return null;
     }
     // Selection (js/selection.js) asks each tab what a row is and what it can do to many

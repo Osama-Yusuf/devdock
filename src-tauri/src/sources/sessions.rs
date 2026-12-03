@@ -66,6 +66,7 @@ pub struct Raw {
     pub targets: Vec<String>,
     pub rex_windows: HashMap<String, String>,
     pub herdr_socket: Option<String>,
+    pub hc_name: Option<String>,
     /// set when the multiplexer itself knows its agents (herdr)
     pub agents: Option<Vec<String>>,
     pub agent_status: Option<String>,
@@ -98,7 +99,7 @@ impl Sessions {
             match self.list(m, &bin).await {
                 Ok(mut sessions) => {
                     if m == Mux::Herdr && !sessions.is_empty() {
-                        let viewers = super::focus::herdr_viewers(&c.table(), &bin);
+                        let viewers = super::focus::herdr_viewers(&c.table(), &bin, sessions.iter());
                         for s in &mut sessions {
                             if viewers.iter().any(|v| v.session == s.id) { s.attached = Some(true); }
                         }
@@ -455,6 +456,7 @@ pub fn hc_session(t: &Value, pid: Option<i32>, created: Option<i64>) -> Raw {
     let status = t.str_of("status");
     Raw {
         attached: t["attached"].as_bool(), id: addr.into(), name: [t.str_of("where"), addr].into_iter().find(|x| !x.is_empty()).unwrap_or("").into(),
+        hc_name: t["name"].as_str().filter(|name| !name.is_empty()).map(String::from),
         state: if st == "live" { "running".into() } else { st.into() },
         created_at: created, cwd: t["cwd"].as_str().filter(|x| !x.is_empty()).map(String::from),
         root_pids: pid.into_iter().collect(),

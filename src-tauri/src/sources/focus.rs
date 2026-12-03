@@ -7,9 +7,22 @@ use crate::table::Table;
 use crate::util::{basename, run, secs, ApiErr, ApiResult, Out};
 use serde_json::{json, Value};
 
+fn pane_host_matches(host: Option<&str>, mux: Option<Mux>) -> bool {
+    match mux {
+        Some(Mux::Herdr) => matches!(host, None | Some("Herdr")),
+        Some(Mux::Rex) => matches!(host, None | Some("Rex" | "Rex Server")),
+        _ => false,
+    }
+}
+
+fn has_pane_sessions(sessions: &[Session], host: Option<&str>) -> bool {
+    sessions.iter().any(|s| pane_host_matches(host, s.raw.mux))
+}
+
 // A wrapper may clear its child's environment. Stop at the hosting app so its own
 // launch environment cannot point us back to a different terminal.
 pub(super) fn process_pane<'a>(table: &crate::table::Table, mut pid: i32, sessions: &'a [Session], host: Option<&str>) -> Option<(&'a Session, Option<String>)> {
+    if !has_pane_sessions(sessions, host) { return None; }
     for _ in 0..40 {
         let p = table.get(&pid)?;
         if pid <= 1 { break; }
@@ -22,10 +35,10 @@ pub(super) fn process_pane<'a>(table: &crate::table::Table, mut pid: i32, sessio
 
 // A GUI launched from someone's terminal can inherit all three pane identifiers.
 fn environment_pane<'a>(env: &TerminalEnv, sessions: &'a [Session], host: Option<&str>) -> Option<(&'a Session, Option<String>)> {
-    if matches!(host, None | Some("Herdr")) {
+    if pane_host_matches(host, Some(Mux::Herdr)) {
         if let Some(pane) = herdr_environment_pane(env, sessions) { return Some(pane); }
     }
-    if !matches!(host, None | Some("Rex" | "Rex Server")) { return None; }
+    if !pane_host_matches(host, Some(Mux::Rex)) { return None; }
     let block = env.rex_block.as_ref()?;
     let s = sessions.iter().find(|s| s.raw.mux == Some(Mux::Rex) && s.raw.rex_windows.contains_key(block))?;
     Some((s, Some(block.clone())))
@@ -59,21 +72,24 @@ async fn show_app(host: &str, exact: bool, execute: impl AsyncFn(&str, &[&str], 
 }
 
 async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
-    show_app("Rex", exact_rex(s, block).await.is_ok(), run).await
+    let bin = block.and_then(|_| Mux::Rex.bin());
+    show_rex(s, block, bin.as_deref(), run).await
 }
 
-async fn exact_rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
+async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
     let id = &s.id;
-    if let Some(block) = block {
-        let window = s.rex_windows.get(block).ok_or_else(|| ApiErr::gone("That Rex pane is gone"))?;
-        let bin = Mux::Rex.bin().ok_or_else(|| ApiErr::gone("Rex CLI is unavailable"))?;
-        checked(run(&bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await, "Could not focus the Rex tab")?;
-        checked(run(&bin, &["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block], secs(10)).await, "Could not focus the Rex pane")?;
+    let pane = block.and_then(|block| s.rex_windows.get_key_value(block));
+    if let (Some(bin), Some((block, window))) = (bin, pane) {
+        let tab = execute(bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await;
+        if tab.code == 0 {
+            execute(bin, &["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block], secs(10)).await;
+        }
     }
     // The CLI updates the server layout. 'show' also selects the session in the local Mac app and raises it.
-    checked(run("/usr/bin/osascript", &["-e", "on run argv",
+    let shown = execute("/usr/bin/osascript", &["-e", "on run argv",
         "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
-        "-e", "end run", id], secs(10)).await, "Could not show the Rex session")
+        "-e", "end run", id], secs(10)).await.code == 0;
+    show_app("Rex", shown, execute).await
 }
 
 pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>) -> ApiResult<Value> {
@@ -90,7 +106,7 @@ pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>) -> ApiResult
 #[derive(Clone, Copy)]
 struct Client<'a> { pid: i32, tty: &'a str, session: &'a str }
 
-async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, raise: impl Fn(Client<'a>) -> F) -> Option<Client<'a>> {
+async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, raise: impl Fn(i32, &'a str, &'a str) -> F) -> Option<Client<'a>> {
     let mut clients: Vec<_> = output.lines().filter_map(|line| {
         let mut fields = line.splitn(3, '\t');
         let pid = fields.next()?.parse::<i32>().ok().filter(|p| *p > 0)?;
@@ -100,7 +116,7 @@ async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, ra
     }).collect();
     clients.sort_by_key(|client| client.session != id);
     for client in clients {
-        if raise(client).await { return Some(client); }
+        if raise(client.pid, client.session, client.tty).await { return Some(client); }
     }
     None
 }
@@ -108,8 +124,8 @@ async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, ra
 async fn tmux(c: &Ctx, id: &str, pane: Option<&str>) -> ApiResult<bool> {
     let bin = Mux::Tmux.bin().ok_or_else(|| ApiErr::gone("tmux is unavailable"))?;
     let list = run(&bin, &["list-clients", "-F", "#{client_pid}\t#{client_tty}\t#{session_name}"], secs(10)).await;
-    let client = tmux_client(&list.stdout, id, |cl| async move {
-        show_client(c, cl.pid, id, Some(cl.tty)).await.unwrap_or(false)
+    let client = tmux_client(&list.stdout, id, |pid, session, tty| async move {
+        show_client(c, pid, session, Some(tty)).await.unwrap_or(false)
     }).await;
     let Some(client) = client else { return Ok(false) };
     let args = tmux_focus_args(&client, id, pane);
@@ -170,11 +186,22 @@ pub(super) struct HerdrViewer {
     tty: String,
 }
 
-pub(super) fn herdr_viewers(table: &Table, bin: &str) -> Vec<HerdrViewer> {
+fn herdr_viewer_id<'a>(target: &str, core: bool, sessions: impl Iterator<Item = &'a Raw> + Clone) -> Option<&'a str> {
+    let sessions = sessions.filter(|s| s.mux == Some(Mux::Herdr));
+    if let Some(s) = sessions.clone().find(|s| s.id == target) { return Some(&s.id); }
+    if !core || target.is_empty() { return None; }
+    let mut named = sessions.filter(|s| s.hc_name.as_deref().unwrap_or(&s.name) == target);
+    let session = named.next()?;
+    named.next().is_none().then_some(&session.id)
+}
+
+pub(super) fn herdr_viewers<'a>(table: &Table, bin: &str, sessions: impl Iterator<Item = &'a Raw> + Clone) -> Vec<HerdrViewer> {
+    let core = basename(bin) == "hc";
     let mut viewers: Vec<_> = table.values().filter(|p| herdr_executable(bin, &p.comm, &p.name)).filter_map(|p| {
         let argv = procs::argv(p.pid)?;
         let env = procs::terminal_env(p.pid);
-        let session = herdr_client(&argv, basename(bin) == "hc", env.herdr_session.as_deref())?;
+        let target = herdr_client(&argv, core, env.herdr_session.as_deref())?;
+        let session = herdr_viewer_id(target, core, sessions.clone())?;
         let tty = crate::fds::describe(p.pid, &[0, 1]).into_iter().filter_map(|fd| fd.path)
             .find(|path| path.starts_with("/dev/tty"))?;
         Some(HerdrViewer { session: session.to_owned(), pid: p.pid, tty })
@@ -200,11 +227,17 @@ async fn herdr(c: &Ctx, s: &Raw, target: Option<&str>) -> ApiResult<bool> {
     let bin = Mux::Herdr.bin().ok_or_else(|| ApiErr::gone("Herdr is unavailable"))?;
     let selected = focus_herdr_pane(&bin, s, target).await;
     // Even a stale inner pane may still have a live viewer we can raise.
-    for viewer in herdr_viewers(&c.table(), &bin).iter().filter(|v| v.session == s.id) {
+    let sessions = c.sources.sessions.last();
+    for viewer in herdr_viewers(&c.table(), &bin, sessions.iter().map(|s| &s.raw)).iter().filter(|v| v.session == s.id) {
         if show_client(c, viewer.pid, &s.id, Some(&viewer.tty)).await.unwrap_or(false) { return Ok(true); }
     }
-    if basename(&bin) == "hc" && show_app("Herdr", false, run).await.is_ok() { return Ok(true); }
+    if basename(&bin) == "hc" { return Ok(show_hc_terminal(&s.id, run).await); }
     selected.map(|_| false)
+}
+
+async fn show_hc_terminal(id: &str, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> bool {
+    execute("herdr-app", &["do", "pane.focus", "--terminal", id], secs(10)).await.code == 0
+        && show_app("Herdr", false, execute).await.is_ok()
 }
 
 async fn show_client(c: &Ctx, pid: i32, name: &str, tty: Option<&str>) -> ApiResult<bool> {
@@ -312,16 +345,102 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn hc_desktop_requires_terminal_selection_and_activation() {
+        for (select, activate) in [(1, 0), (0, 1), (0, 0)] {
+            let shown = show_hc_terminal("t7", async |file, args, _| {
+                let code = match file {
+                    "herdr-app" => {
+                        assert_eq!(args, ["do", "pane.focus", "--terminal", "t7"]);
+                        select
+                    }
+                    "/usr/bin/open" if select == 0 => {
+                        assert_eq!(args, ["-a", "Herdr"]);
+                        activate
+                    }
+                    _ => panic!("unexpected command"),
+                };
+                Out { code, ..Default::default() }
+            }).await;
+            assert_eq!(shown, select == 0 && activate == 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn tmux_raises_current_session_before_switching_to_target() {
+        let selected = tmux_client("2\t/dev/ttys002\tcurrent", "target", async |pid, session, tty| {
+            (pid, session, tty) == (2, "current", "/dev/ttys002")
+        }).await.unwrap();
+        assert_eq!(tmux_focus_args(&selected, "target", None),
+            ["switch-client", "-c", "/dev/ttys002", "-t", "=target:"]);
+    }
+
+    #[test]
+    fn hc_viewer_names_resolve_to_canonical_addresses() {
+        let terminal = |id: &str, name: &str, location: &str| Raw { mux: Some(Mux::Herdr), ..super::super::sessions::hc_session(
+            &json!({"address": id, "name": name, "where": location}), None, None) };
+        let sessions = [terminal("t1", "build", "work / tab"), terminal("t2", "t1", "work / tab"),
+            terminal("t3", "", "legacy"), terminal("t4", "shared", ""), terminal("t5", "shared", "")];
+        let resolve = |target| herdr_viewer_id(target, true, sessions.iter());
+        assert_eq!(resolve("build"), Some("t1"));
+        assert_eq!(resolve("t1"), Some("t1"));
+        assert_eq!(resolve("legacy"), Some("t3"));
+        assert_eq!(resolve("shared"), None);
+        assert_eq!(resolve("missing"), None);
+        assert_eq!(herdr_viewer_id("build", false, sessions.iter()), None);
+    }
+
+    #[tokio::test]
+    async fn rex_shows_session_after_tab_or_block_focus_fails() {
+        let s = Raw { id: "session:s".into(), rex_windows: [("b".into(), "w".into())].into(), ..Default::default() };
+        for (tab, block) in [(1, 0), (0, 1)] {
+            for (show, activate) in [(0, 1), (1, 0), (1, 1)] {
+                let result = show_rex(&s, Some("b"), Some("rex"), async |file, args, _| {
+                    let code = match file {
+                        "rex" if args[0] == "focus" => tab,
+                        "rex" if args[0] == "block" && tab == 0 => block,
+                        "/usr/bin/osascript" => {
+                            assert_eq!(args.last(), Some(&"session:s"));
+                            show
+                        }
+                        "/usr/bin/open" if show != 0 => {
+                            assert_eq!(args, ["-a", "Rex"]);
+                            activate
+                        }
+                        _ => panic!("unexpected command"),
+                    };
+                    Out { code, ..Default::default() }
+                }).await;
+                assert_eq!(result.is_ok(), show == 0 || activate == 0);
+            }
+        }
+    }
+
+    #[test]
+    fn env_walk_requires_a_session_compatible_with_host() {
+        let session = |mux| Session { raw: Raw { mux: Some(mux), ..Default::default() }, public: Value::Null };
+        assert!(!has_pane_sessions(&[], None));
+        assert!(!has_pane_sessions(&[session(Mux::Tmux)], None));
+        for (mux, host) in [(Mux::Herdr, "Herdr"), (Mux::Rex, "Rex"), (Mux::Rex, "Rex Server")] {
+            let sessions = [session(mux)];
+            assert!(has_pane_sessions(&sessions, None));
+            assert!(has_pane_sessions(&sessions, Some(host)));
+            assert!(!has_pane_sessions(&sessions, Some("Ghostty")));
+            let other = if mux == Mux::Herdr { "Rex" } else { "Herdr" };
+            assert!(!has_pane_sessions(&sessions, Some(other)));
+        }
+    }
+
+    #[tokio::test]
     async fn tmux_only_uses_a_client_it_can_raise_preferring_the_target_session() {
         let clients = "bad\n1\t/dev/ttys001\tapp\n2\t/dev/ttys002\tapp tests\n3\t\tno tty";
-        let selected = tmux_client(clients, "app tests", async |_| true).await.unwrap();
+        let selected = tmux_client(clients, "app tests", async |_, _, _| true).await.unwrap();
         assert_eq!(selected.pid, 2);
         assert!(tmux_focus_args(&selected, "app tests", None).is_empty());
         assert_eq!(tmux_focus_args(&selected, "app tests", Some("1.2"))[0], "select-window");
-        assert!(tmux_client(clients, "other", async |_| false).await.is_none());
-        assert!(tmux_client(clients, "app", async |_| false).await.is_none());
-        assert_eq!(tmux_client(clients, "other", async |cl| cl.pid == 2).await.unwrap().pid, 2);
-        assert!(tmux_client("garbage", "app", async |_| true).await.is_none());
+        assert!(tmux_client(clients, "other", async |_, _, _| false).await.is_none());
+        assert!(tmux_client(clients, "app", async |_, _, _| false).await.is_none());
+        assert_eq!(tmux_client(clients, "other", async |pid, _, _| pid == 2).await.unwrap().pid, 2);
+        assert!(tmux_client("garbage", "app", async |_, _, _| true).await.is_none());
     }
 
     #[tokio::test]

@@ -92,11 +92,20 @@ async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl
     show_app("Rex", shown, execute).await
 }
 
-pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>) -> ApiResult<Value> {
+#[derive(Clone, Copy)]
+pub(super) enum Action { Show, Jump }
+
+impl Action {
+    fn allows_tmux_client(self, session: &str, requested: &str) -> bool {
+        session == requested || matches!(self, Self::Jump)
+    }
+}
+
+pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>, action: Action) -> ApiResult<Value> {
     if s.mux == Some(Mux::Tmux) && target.is_some_and(|v| !s.targets.iter().any(|t| t == v)) { return Err(ApiErr::gone("That pane is gone")); }
     let shown = match s.mux {
         Some(Mux::Rex) => { rex(s, target).await?; true }
-        Some(Mux::Tmux) => tmux(c, &s.id, target).await?,
+        Some(Mux::Tmux) => tmux(c, &s.id, target, action).await?,
         Some(Mux::Herdr) => herdr(c, s, target).await?,
         _ => return Err(ApiErr::bad("Cannot show this session")),
     };
@@ -106,14 +115,14 @@ pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>) -> ApiResult
 #[derive(Clone, Copy)]
 struct Client<'a> { pid: i32, tty: &'a str, session: &'a str }
 
-async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, raise: impl Fn(i32, &'a str, &'a str) -> F) -> Option<Client<'a>> {
+async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, action: Action, raise: impl Fn(i32, &'a str, &'a str) -> F) -> Option<Client<'a>> {
     let mut clients: Vec<_> = output.lines().filter_map(|line| {
         let mut fields = line.splitn(3, '\t');
         let pid = fields.next()?.parse::<i32>().ok().filter(|p| *p > 0)?;
         let tty = fields.next()?.trim();
         if !tty.starts_with("/dev/tty") { return None; }
         Some(Client { pid, tty, session: fields.next()? })
-    }).collect();
+    }).filter(|client| action.allows_tmux_client(client.session, id)).collect();
     clients.sort_by_key(|client| client.session != id);
     for client in clients {
         if raise(client.pid, client.session, client.tty).await { return Some(client); }
@@ -121,10 +130,10 @@ async fn tmux_client<'a, F: Future<Output = bool>>(output: &'a str, id: &str, ra
     None
 }
 
-async fn tmux(c: &Ctx, id: &str, pane: Option<&str>) -> ApiResult<bool> {
+async fn tmux(c: &Ctx, id: &str, pane: Option<&str>, action: Action) -> ApiResult<bool> {
     let bin = Mux::Tmux.bin().ok_or_else(|| ApiErr::gone("tmux is unavailable"))?;
     let list = run(&bin, &["list-clients", "-F", "#{client_pid}\t#{client_tty}\t#{session_name}"], secs(10)).await;
-    let client = tmux_client(&list.stdout, id, |pid, session, tty| async move {
+    let client = tmux_client(&list.stdout, id, action, |pid, session, tty| async move {
         show_client(c, pid, session, Some(tty)).await.unwrap_or(false)
     }).await;
     let Some(client) = client else { return Ok(false) };
@@ -365,9 +374,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn show_only_allows_clients_displaying_the_requested_tmux_session() {
+        assert!(Action::Show.allows_tmux_client("app", "app"));
+        assert!(!Action::Show.allows_tmux_client("app tests", "app"));
+        assert!(Action::Jump.allows_tmux_client("app tests", "app"));
+    }
+
     #[tokio::test]
     async fn tmux_raises_current_session_before_switching_to_target() {
-        let selected = tmux_client("2\t/dev/ttys002\tcurrent", "target", async |pid, session, tty| {
+        let selected = tmux_client("2\t/dev/ttys002\tcurrent", "target", Action::Jump, async |pid, session, tty| {
             (pid, session, tty) == (2, "current", "/dev/ttys002")
         }).await.unwrap();
         assert_eq!(tmux_focus_args(&selected, "target", None),
@@ -433,14 +449,14 @@ mod tests {
     #[tokio::test]
     async fn tmux_only_uses_a_client_it_can_raise_preferring_the_target_session() {
         let clients = "bad\n1\t/dev/ttys001\tapp\n2\t/dev/ttys002\tapp tests\n3\t\tno tty";
-        let selected = tmux_client(clients, "app tests", async |_, _, _| true).await.unwrap();
+        let selected = tmux_client(clients, "app tests", Action::Jump, async |_, _, _| true).await.unwrap();
         assert_eq!(selected.pid, 2);
         assert!(tmux_focus_args(&selected, "app tests", None).is_empty());
         assert_eq!(tmux_focus_args(&selected, "app tests", Some("1.2"))[0], "select-window");
-        assert!(tmux_client(clients, "other", async |_, _, _| false).await.is_none());
-        assert!(tmux_client(clients, "app", async |_, _, _| false).await.is_none());
-        assert_eq!(tmux_client(clients, "other", async |pid, _, _| pid == 2).await.unwrap().pid, 2);
-        assert!(tmux_client("garbage", "app", async |_, _, _| true).await.is_none());
+        assert!(tmux_client(clients, "other", Action::Jump, async |_, _, _| false).await.is_none());
+        assert!(tmux_client(clients, "app", Action::Jump, async |_, _, _| false).await.is_none());
+        assert_eq!(tmux_client(clients, "other", Action::Jump, async |pid, _, _| pid == 2).await.unwrap().pid, 2);
+        assert!(tmux_client("garbage", "app", Action::Jump, async |_, _, _| true).await.is_none());
     }
 
     #[tokio::test]

@@ -159,7 +159,7 @@ impl Coding {
                 if let Some(mux) = w["mux"].as_str() {
                     if !matches!(mux, "tmux" | "herdr" | "rex") { return here(); }
                     let s = c.sources.sessions.find(c, w).await?;
-                    return super::focus::session(c, &s.raw, w["target"].as_str()).await;
+                    return super::focus::session(c, &s.raw, w["target"].as_str(), super::focus::Action::Jump).await;
                 }
                 let app = w["app"].as_str().ok_or_else(|| bad("Could not identify the terminal app"))?;
                 super::focus::app(app, a["cwd"].as_str(), a["name"].as_str().unwrap_or(""), None).await?;

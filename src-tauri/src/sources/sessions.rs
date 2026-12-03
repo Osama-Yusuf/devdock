@@ -202,7 +202,7 @@ impl Sessions {
             }
             "show" => {
                 if !m.can_show(s.raw.attached) { return Err(ApiErr::bad("Not supported")); }
-                return super::focus::session(c, &s.raw, None).await;
+                return super::focus::session(c, &s.raw, None, super::focus::Action::Show).await;
             }
             _ => return Err(crate::sources::unknown()),
         };

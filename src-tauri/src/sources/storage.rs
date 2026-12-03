@@ -9,6 +9,7 @@ use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
 use super::{dupes, uninstall};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,26 @@ const MIN_ITEM: u64 = 20 << 20;
 const LOG: &str = "storage-log.jsonl";
 /// the last scan, so a restart opens on it instead of an empty map
 const MAP: &str = "storage-map.bin";
+const RESCANS: &str = "storage-rescans.json";
+
+// Each command ID invalidates snapshots through the marked scan. A newer full
+// scan clears the block even if the app exits between saving the map and a clean.
+fn rescan_marks(data: &Path) -> std::io::Result<BTreeMap<String, i64>> {
+    match std::fs::read(data.join(RESCANS)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn save_rescan_mark(data: &Path, id: &str, at: i64) -> std::io::Result<()> {
+    let mut marks = rescan_marks(data)?;
+    marks.insert(id.into(), at);
+    let path = data.join(RESCANS);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&marks)?)?;
+    std::fs::rename(tmp, path)
+}
 
 /// Folders macOS asks the user about (or hides) unless DevDock has Full Disk Access:
 /// skipped so a scan never pops a permission prompt
@@ -90,6 +111,11 @@ pub struct Item {
 pub enum How { Delete, Trash, Command(Vec<String>) }
 
 impl Item {
+    fn require_rescan(&mut self) {
+        self.size = 0;
+        self.blocked = Some("Scan again to measure what remains".into());
+    }
+
     fn json(&self) -> Value {
         let (how, cmd) = match &self.how { How::Delete => ("delete", None), How::Trash => ("trash", None), How::Command(c) => ("command", Some(c.join(" "))) };
         json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
@@ -412,16 +438,20 @@ impl Storage {
             // judged as of the scan, not today: what you worked on since shows its age then, and a
             // project that only crossed the stale line while DevDock was closed isn't picked for you
             let items = me.list(c, &t, at).await;
-            if me.restored(t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
+            if me.restored(&c.data, t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
         });
     }
 
     /// The saved scan in place, unless a scan of your own got there first. Read for the totals and
     /// the clean list, not looked at: the map goes at the next check unless the page asks for it
     /// (reading it back takes ~30 ms)
-    fn restored(&self, t: Arc<Tree>, items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
+    fn restored(&self, data: &Path, t: Arc<Tree>, mut items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
         let mut st = self.st.lock().unwrap();
         if st.running || st.at != 0 { return false; }
+        let Ok(marks) = rescan_marks(data) else { return false };
+        for item in &mut items {
+            if marks.get(&item.id).is_some_and(|marked| *marked >= at) { item.require_rescan(); }
+        }
         (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snapshots);
         true
     }
@@ -510,13 +540,12 @@ impl Storage {
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
-    fn mark_for_rescan(&self, id: &str) {
+    fn mark_for_rescan(&self, data: &Path, id: &str) -> ApiResult<()> {
         let mut st = self.st.lock().unwrap();
-        if let Some(item) = st.items.iter_mut().find(|i| i.id == id) {
-            item.size = 0;
-            item.blocked = Some("Scan again to measure what remains".into());
-        }
+        if let Some(item) = st.items.iter_mut().find(|i| i.id == id) { item.require_rescan(); }
         st.disk = None;
+        save_rescan_mark(data, id, st.at)
+            .map_err(|e| ApiErr::new(500, format!("Couldn't save the rescan requirement: {e}")))
     }
 
     async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
@@ -544,11 +573,11 @@ impl Storage {
                     tool::Outcome::Completed { reclaimed } => reclaimed,
                     tool::Outcome::NeverStarted => return Ok(json!({ "stopped": true })),
                     tool::Outcome::TimedOut(reason) => {
-                        self.mark_for_rescan(id);
+                        self.mark_for_rescan(&c.data, id)?;
                         return Err(ApiErr::new(500, reason));
                     }
                     tool::Outcome::Stopped => {
-                        self.mark_for_rescan(id);
+                        self.mark_for_rescan(&c.data, id)?;
                         return Ok(json!({ "stopped": true }));
                     }
                 }
@@ -971,7 +1000,7 @@ fn trash(p: &Path) -> Result<String, String> {
 }
 
 fn docker_reclaimed(line: &[u8]) -> Option<u64> {
-    let size = line.strip_prefix(b"Total reclaimed space:")?;
+    let size = line.strip_prefix(b"Total reclaimed space:").or_else(|| line.strip_prefix(b"Total:\t"))?;
     Some(docker_size(std::str::from_utf8(size).ok()?.trim()))
 }
 
@@ -1064,11 +1093,12 @@ mod tests {
     fn a_map_nobody_looked_at_goes_at_the_next_check() {
         let s = Storage::default();
         let map = || Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into() });
-        assert!(s.restored(map(), vec![], 1, 2, 0)); // what launch reads back
+        let data = home().join("empty-data");
+        assert!(s.restored(&data, map(), vec![], 1, 2, 0)); // what launch reads back
         s.let_go();
         assert!(s.st.lock().unwrap().tree.is_none());
         assert_eq!(s.st.lock().unwrap().scanned, Some(7)); // the total stays for the page
-        assert!(!s.restored(map(), vec![], 1, 2, 0)); // not over a scan already in place
+        assert!(!s.restored(&data, map(), vec![], 1, 2, 0)); // not over a scan already in place
         s.st.lock().unwrap().tree = Some(map());
         s.used.store(now_ms(), Ordering::Relaxed); // the page asked for it
         s.let_go();

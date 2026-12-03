@@ -32,6 +32,10 @@
       return this.stopRequested ? 'Stopping…' : `Cleaning ${Math.min(this.n + 1, this.total)} of ${this.total}`;
     }
     get fraction() { return this.done ? 1 : this.n / this.total; }
+    projection(free, capacity, estimate) {
+      const gain = this.done ? this.freed : estimate;
+      return { freeAfter: free + gain, gainPercent: gain / capacity * 100 };
+    }
   }
   if (typeof module !== 'undefined' && module.exports) { module.exports = CleanProgress; return; }
 
@@ -700,7 +704,7 @@
       <button class="st-min" id="stRvMin" title="Minimize: keeps cleaning in a pill at the bottom" aria-label="Minimize" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
       <h3>Clean <span id="stRvTotal">${fmt(total)}</span></h3>
       <div class="st-diskbar"><i class="used" style="width:${(1 - d.free / C) * 100}%"></i><i class="gain" id="stGain" style="width:0%"></i></div>
-      <div class="st-diskline"><span>${fmt(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter">${fmt(d.free + total)} free after</b></div>
+      <div class="st-diskline"><span>${fmt(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter"></b></div>
       <div class="st-plan">${['delete', 'command', 'trash'].map(h => {
         const l = by(h); if (!l.length) return '';
         return `<div class="st-plan-g"><div class="st-plan-h">${HOW[h][2]}<b>${HOW[h][0]}</b><span>${HOW[h][1]}</span><em>${fmt(l.reduce((a, i) => a + i.size, 0))}</em></div>
@@ -710,11 +714,16 @@
       <div class="st-review-btns">${reviewer() ? `<button class="sel-ask ask-${esc(reviewer().id)} st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask ${esc(reviewer().label)}</span></button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
-    requestAnimationFrame(() => { ov.classList.add('in'); ov.querySelector('#stGain').style.width = `${total / C * 100}%`; });
     const close = () => { if (ov.dataset.running) return; pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
     const key = e => { if (e.key === 'Escape' && !ov.dataset.running && !ov.classList.contains('min')) close(); };
     // Minimized: the sheet folds into a pill at the bottom left that keeps counting; a click opens it again
     const prog = new CleanProgress(sel.length);
+    const paintProjection = () => {
+      const { freeAfter, gainPercent } = prog.projection(d.free, C, total);
+      ov.querySelector('#stAfter').textContent = `${fmt(freeAfter)} free after`;
+      ov.querySelector('#stGain').style.width = `${gainPercent}%`;
+    };
+    requestAnimationFrame(() => { ov.classList.add('in'); paintProjection(); });
     let pill = null;
     const paintPill = () => {
       if (!pill) return;
@@ -797,6 +806,7 @@
         paintPill();
       }
       prog.done = true;
+      paintProjection();
       const { stopped, skipped, failed } = prog;
       paintPill();
       ov.querySelector('.st-review-btns').innerHTML = `${stopped ? '<span class="st-running">Stopped</span>' : ''}${skipped ? `<span class="st-running">${skipped} skipped</span>` : ''}${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;

@@ -494,6 +494,60 @@ async fn docker_prune_uses_reported_bytes_in_results_and_history() {
 }
 
 #[tokio::test]
+async fn docker_builder_prune_uses_tabbed_total() {
+    let Some(c) = in_fixture("docker_builder_prune_uses_tabbed_total") else { return };
+    let storage = &c.sources.storage;
+    for (size, bytes) in [("0B", 0), ("1.5GB", 1_500_000_000)] {
+        let script = format!(r#"test "$*" = 'builder prune -a -f' && printf 'Total:\t%s\n' '{size}'"#);
+        tool(c, "fixture-docker", &script);
+        {
+            let mut st = storage.st.lock().unwrap();
+            let item = st.items.last_mut().unwrap();
+            item.id = "docker:build".into();
+            item.how = How::Command(["fixture-docker", "builder", "prune", "-a", "-f"].map(String::from).into());
+        }
+        let result = storage.run(c, "docker:build", "builder").await.unwrap();
+        assert_eq!(result["freed"], bytes);
+        assert_eq!(entries(c).last().unwrap()["freed"], bytes);
+    }
+}
+
+#[test]
+fn rescan_block_survives_restore_until_a_new_scan() {
+    let Some(c) = in_fixture("rescan_block_survives_restore_until_a_new_scan") else { return };
+    let h = home();
+    let cache = h.join(".cache/uv");
+    fs::create_dir_all(&cache).unwrap();
+    let snapshot = c.data.join(MAP);
+    let scan = |at| {
+        walk::walk(h.to_str().unwrap(), &[], &Progress::default())
+            .save(&snapshot, [at, 1, 0]).unwrap();
+    };
+    let restore = || {
+        let (tree, [at, took, snaps]) = Tree::load(&snapshot).unwrap();
+        let items = findings(&tree, h.to_str().unwrap(), at, &[], |bin| bin == "uv");
+        let storage = Storage::default();
+        assert!(storage.restored(&c.data, Arc::new(tree), items, at, took, snaps as usize));
+        storage
+    };
+
+    fs::write(cache.join("entry"), vec![1; 8192]).unwrap();
+    scan(100);
+    restore().mark_for_rescan(&c.data, "cache:uv").unwrap();
+    let item = restore().st.into_inner().unwrap().items.remove(0);
+    assert_eq!(item.id, "cache:uv");
+    assert_eq!(item.blocked.as_deref(), Some("Scan again to measure what remains"));
+    assert_eq!(item.size, 0);
+
+    fs::write(cache.join("entry"), vec![1; 32768]).unwrap();
+    scan(200);
+    let fresh = restore().st.into_inner().unwrap().items.remove(0);
+    assert_eq!(fresh.id, item.id);
+    assert!(fresh.blocked.is_none());
+    assert!(fresh.size >= 32768);
+}
+
+#[tokio::test]
 async fn interrupted_prune_needs_rescan_and_preserves_map() {
     let Some(c) = in_fixture("interrupted_prune_needs_rescan_and_preserves_map") else {
         return;

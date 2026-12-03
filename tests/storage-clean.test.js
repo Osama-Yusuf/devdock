@@ -38,3 +38,14 @@ test('finished_pill_is_full_after_trailing_unpicks', () => {
   assert.equal(run.fraction, 1);
   assert.equal(run.label, 'Cleaned');
 });
+
+test('finished_projection_uses_reported_bytes', () => {
+  for (const freed of [0, 250]) {
+    const run = new CleanProgress(2);
+    assert.deepEqual(run.projection(1000, 5000, 2000), { freeAfter: 3000, gainPercent: 40 });
+    run.finishStep(0, 'command', { freed, size: 1500 });
+    run.finishStep(1, 'command', { stopped: true });
+    run.done = true;
+    assert.deepEqual(run.projection(1000, 5000, 2000), { freeAfter: 1000 + freed, gainPercent: freed / 50 });
+  }
+});

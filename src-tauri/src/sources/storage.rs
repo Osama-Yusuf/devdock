@@ -2,6 +2,8 @@
 //! Every cleanup is listed with its exact path or command, size and what happens after,
 //! and nothing runs until the page asks for that one item. Caches that rebuild themselves
 //! are deleted (that's what frees the space); anything else goes to the Trash.
+mod tool;
+
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
@@ -29,6 +31,7 @@ const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile D
 #[derive(Default)]
 pub struct Storage {
     prog: Arc<Progress>,
+    tools: tool::Tools,
     st: Mutex<St>,
     /// the map changed since it was saved (a clean took something off it)
     dirty: AtomicBool,
@@ -145,7 +148,8 @@ impl Storage {
                 for i in st.items.iter_mut().filter(|i| i.id.starts_with("appcache:")) { i.blocked = open_app(&i.id["appcache:".len()..], &running); }
                 Ok(json!({ "items": st.items.iter().map(Item::json).collect::<Vec<_>>() }))
             }
-            "run" => self.run(c, p.str_of("id")).await,
+            "run" => self.run(c, p.str_of("id"), p.str_of("step")).await,
+            "stopClean" => Ok(json!({ "active": self.tools.stop(p.str_of("step")) })),
             // the bin asks before it takes something: the same rules a trash runs by, nothing moved
             "trashCheck" => {
                 let path = p.str_of("path").to_string();
@@ -502,7 +506,17 @@ impl Storage {
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
-    async fn run(&self, c: &Ctx, id: &str) -> ApiResult<Value> {
+    async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
+        let result = self.clean_item(c, id, step).await;
+        match &result {
+            Err(e) => log(c, json!({ "do": id, "status": "failed", "error": e.msg })),
+            Ok(r) if r["stopped"] == true => log(c, json!({ "do": id, "status": "stopped" })),
+            _ => {}
+        }
+        result
+    }
+
+    async fn clean_item(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
         let _map = self.hold(c).await; // a clean takes its folder off the map, which must be here to save it
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
@@ -512,10 +526,10 @@ impl Storage {
         let before = free_bytes();
         match &item.how {
             How::Command(argv) => {
-                let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("{} isn't installed", argv[0])))?;
-                let args: Vec<&str> = argv[1..].iter().map(|s| s.as_str()).collect();
-                let o = run(&bin, &args, Duration::from_secs(600)).await;
-                if o.code != 0 { return Err(ApiErr::new(500, format!("{} failed: {}", argv.join(" "), o.stderr.lines().last().unwrap_or("").trim()))); }
+                let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("DevDock couldn't find {} on its PATH", argv[0])))?;
+                if !self.tools.run(&bin, argv, step, Duration::from_secs(120)).await? {
+                    return Ok(json!({ "stopped": true }));
+                }
             }
             How::Delete | How::Trash => {
                 let path = item.path.clone().unwrap_or_default();
@@ -528,7 +542,7 @@ impl Storage {
         }
         let freed = free_bytes().saturating_sub(before);
         let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
-        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how }));
+        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how, "status": "done" }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
         Ok(json!({ "freed": freed, "size": item.size }))
     }
@@ -573,7 +587,7 @@ impl Storage {
         let ids: Vec<(String, bool)> = weekly(&self.st.lock().unwrap().items).map(|i| (i.id.clone(), matches!(i.how, How::Command(_)))).filter(|(_, cmd)| !test || !cmd).collect();
         let (mut freed, mut done) = (0u64, vec![]);
         for (id, cmd) in ids {
-            match self.run(c, &id).await {
+            match self.run(c, &id, "").await {
                 // a deleted folder frees its size; a tool's prune, only what the disk says it did
                 Ok(r) => { freed += r[if cmd { "freed" } else { "size" }].as_u64().unwrap_or(0); done.push(id); }
                 Err(e) => eprintln!("Weekly clean {id}: {e}"),
@@ -938,15 +952,19 @@ fn trash(p: &Path) -> Result<String, String> {
 fn freed_log(c: &Ctx, since: i64) -> Value {
     let text = std::fs::read_to_string(c.data.join(LOG)).unwrap_or_default();
     let log: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
-        .map(|v| json!([v["t"], v["size"].as_u64().unwrap_or(0).max(v["freed"].as_u64().unwrap_or(0))])).collect();
+        .filter(|v| v["status"] != "failed" && v["status"] != "stopped" && v["do"] != "trash" && v["how"] != "trash" && v["do"] != "xcode:xcarchives" && v["t"].is_i64())
+        .map(|v| {
+            let freed = v["freed"].as_u64().unwrap_or(0);
+            let bytes = if v["status"] == "done" && v["how"] == "command" { freed } else { freed.max(v["size"].as_u64().unwrap_or(0)) };
+            json!([v["t"], bytes])
+        }).collect();
     json!({ "since": since, "log": log })
 }
 
 fn log(c: &Ctx, mut v: Value) {
     use std::io::Write;
     v["t"] = json!(now_ms());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.data.join(LOG)) { let _ = writeln!(f, "{v}"); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.data.join(LOG)) { let _ = f.write_all(format!("{v}\n").as_bytes()); }
 }
 
 /// Can DevDock read everything? Opening the privacy database answers without a prompt
@@ -1124,3 +1142,6 @@ mod tests {
         assert_eq!(docker_size("0B"), 0);
     }
 }
+
+#[cfg(test)]
+mod clean_tests;

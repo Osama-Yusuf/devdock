@@ -682,15 +682,16 @@
     const close = () => { if (ov.dataset.running) return; pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
     const key = e => { if (e.key === 'Escape' && !ov.dataset.running && !ov.classList.contains('min')) close(); };
     // Minimized: the sheet folds into a pill at the bottom left that keeps counting; a click opens it again
-    const prog = { n: 0, freed: 0, done: false };
+    const prog = { n: 0, freed: 0, done: false, label: '' };
     let pill = null;
     const paintPill = () => {
       if (!pill) return;
-      const C2 = 2 * Math.PI * 16, k = prog.done ? 1 : prog.n / sel.length;
+      const C2 = 2 * Math.PI * 16, k = prog.n / sel.length;
+      const icon = prog.done ? I.stop : I.spark;
       pill.classList.toggle('done', prog.done);
-      pill.innerHTML = `<svg viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16" stroke-dasharray="${(C2 * k).toFixed(1)} ${C2.toFixed(1)}"/></svg>
-        <span class="st-pill-ico">${prog.done ? I.check : I.spark}</span>
-        <span class="st-pill-t"><em>${prog.done ? 'Cleaned' : `Cleaning ${Math.min(prog.n + 1, sel.length)} of ${sel.length}`}</em><b>${big(prog.freed)}</b></span>`;
+      pill.innerHTML = `<span class="st-pill-ico" aria-hidden="true"><svg class="st-pill-ring" viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16" stroke-dasharray="${(C2 * k).toFixed(1)} ${C2.toFixed(1)}"/></svg>
+        ${prog.label === 'Cleaned' ? I.check : icon}</span>
+        <span class="st-pill-t"><em>${prog.label || `Cleaning ${Math.min(prog.n + 1, sel.length)} of ${sel.length}`}</em><b>${fmt(prog.freed)} freed</b></span>`;
     };
     const minimize = () => {
       ov.classList.add('min'); ov.inert = true; // hidden sheet takes no keys either
@@ -717,27 +718,65 @@
     ov.querySelector('#stRvGo').onclick = async () => {
       ov.dataset.running = '1';
       ov.querySelector('#stRvMin').hidden = false;
-      // Stop lands between items: the one in hand finishes, so nothing is left half-deleted
+      ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
+      countTo(ov.querySelector('#stRvTotal'), 0);
       ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span><button class="hbtn st-stop" id="stRvStop">${I.stop} Stop</button>`;
       let freed = 0, failed = 0, halt = false, skipped = 0;
       const stopBtn = ov.querySelector('#stRvStop');
-      stopBtn.onclick = () => { halt = true; stopBtn.disabled = true; stopBtn.innerHTML = 'Stopping after this one…'; };
-      for (const i of sel) {
-        if (halt || !picked.has(i.id)) { skipped++; continue; } // unpicked in the list while minimized: left alone
+      let activeStep = null;
+      stopBtn.onclick = async () => {
+        halt = true;
+        stopBtn.disabled = true;
+        stopBtn.textContent = prog.label = 'Stopping…';
+        paintPill();
+        const step = activeStep;
+        while (step && activeStep === step) {
+          const r = await sourceAction('storage', 'stopClean', { step });
+          if (r?.active || activeStep !== step) return;
+          if (!r) { stopBtn.textContent = 'Retry Stop'; stopBtn.disabled = false; return; }
+          // Stop can reach the server before the matching run has spawned its tool.
+          await new Promise(resolve => setTimeout(resolve, 75));
+        }
+      };
+      for (const [index, i] of sel.entries()) {
+        if (halt || !picked.has(i.id)) { skipped++; continue; } // unpicked while minimized
         const li = ov.querySelector(`li[data-id="${CSS.escape(i.id)}"]`);
         li.classList.add('doing'); li.scrollIntoView({ block: 'nearest' });
-        const r = await sourceAction('storage', 'run', { id: i.id });
+        prog.n = index; paintPill();
+        activeStep = i.how === 'command' ? crypto.getRandomValues(new Uint32Array(4)).join('-') : null;
+        let reason;
+        const r = await sourceAction('storage', 'run', { id: i.id, step: activeStep }, message => { reason = message; });
+        activeStep = null;
         li.classList.remove('doing');
-        if (r) { li.classList.add('done'); li.querySelector('.st-st').innerHTML = I.check; freed += Math.max(r.freed || 0, i.how === 'trash' ? 0 : r.size || 0); picked.delete(i.id); }
-        else { li.classList.add('failed'); failed++; }
+        if (r?.stopped) {
+          halt = true;
+          li.classList.add('stopped');
+          reason = 'Stopped';
+        } else if (r) {
+          li.classList.add('done'); li.querySelector('.st-st').innerHTML = I.check;
+          freed += i.how === 'delete' ? Math.max(r.freed || 0, r.size || 0) : r.freed || 0;
+          picked.delete(i.id);
+        } else {
+          li.classList.add('failed'); failed++;
+          reason ||= "Couldn't clean this item.";
+        }
+        if (reason) {
+          const detail = document.createElement('span');
+          detail.className = 'st-plan-reason';
+          detail.textContent = reason;
+          li.appendChild(detail);
+        }
         countTo(ov.querySelector('#stRvTotal'), freed);
-        Object.assign(prog, { n: prog.n + 1, freed }); paintPill();
+        Object.assign(prog, { n: r?.stopped ? index : index + 1, freed }); paintPill();
       }
-      prog.done = true; paintPill();
-      ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
-      ov.querySelector('.st-review-btns').innerHTML = `${skipped ? `<span class="st-running">${halt ? 'Stopped · ' : ''}${skipped} left as they were</span>` : ''}${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
-      ov.querySelector('.st-review').classList.add('celebrate');
-      burst(ov.querySelector('.st-review h3'));
+      prog.done = true;
+      prog.label = halt ? 'Stopped' : failed ? 'Finished with errors' : 'Cleaned';
+      paintPill();
+      ov.querySelector('.st-review-btns').innerHTML = `${halt ? '<span class="st-running">Stopped</span>' : ''}${skipped ? `<span class="st-running">${skipped} skipped</span>` : ''}${failed ? `<span class="st-fail">${failed} couldn't be cleaned</span>` : ''}<button class="st-go" id="stRvDone">Done</button>`;
+      if (!halt && !failed) {
+        ov.querySelector('.st-review').classList.add('celebrate');
+        burst(ov.querySelector('.st-review h3'));
+      }
       delete ov.dataset.running;
       ov.querySelector('#stRvDone').onclick = close;
       const c = await sourceAction('storage', 'clean');

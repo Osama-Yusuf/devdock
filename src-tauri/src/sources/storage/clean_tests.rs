@@ -303,6 +303,54 @@ async fn wait_for_file(name: &str) {
 }
 
 #[tokio::test]
+async fn exited_shim_keeps_sleeping_worker_stoppable() {
+    let Some(c) = in_fixture("exited_shim_keeps_sleeping_worker_stoppable") else {
+        return;
+    };
+    let storage = &c.sources.storage;
+    tool(
+        c,
+        "fixture-shim",
+        r#"
+        /bin/sleep 5 </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$HOME/worker"
+        exit 0
+    "#,
+    );
+    let mut task = tokio::spawn(async move { storage.run(c, "fixture-shim", "shim").await });
+    wait_for_file("worker").await;
+    let worker = fs::read_to_string(home().join("worker"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The worker is orphaned once the shim exits, even while the shim is unreaped.
+    timeout(Duration::from_secs(2), async {
+        while libproc::proc_pid::pidinfo::<libproc::bsd_info::BSDInfo>(worker, 0)
+            .unwrap()
+            .pbi_ppid
+            != 1
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), &mut task)
+            .await
+            .is_err()
+    );
+    assert!(storage.tools.stop("shim"));
+    assert_eq!(task.await.unwrap().unwrap()["stopped"], true);
+    assert_eq!(unsafe { libc::kill(worker, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[tokio::test]
 async fn early_stop_prevents_spawn_and_is_scoped_to_its_step() {
     let Some(c) = in_fixture("early_stop_prevents_spawn_and_is_scoped_to_its_step") else {
         return;
@@ -417,54 +465,43 @@ async fn manual_and_weekly_tools_can_progress_past_120_seconds() {
 }
 
 #[tokio::test]
-async fn docker_fallback_matches_live_and_historical_bytes() {
-    let Some(c) = in_fixture("docker_fallback_matches_live_and_historical_bytes") else {
+async fn docker_prune_uses_reported_bytes_in_results_and_history() {
+    let Some(c) = in_fixture("docker_prune_uses_reported_bytes_in_results_and_history") else {
         return;
     };
-    let size = 90 << 20;
-    for (id, delta, expected) in [
-        ("docker:images", 0, size),
-        ("docker:build", 8192, size),
-        ("docker:build", 8 << 20, 8 << 20),
-        ("cache:pnpm", 0, 0),
-        ("cache:pnpm", 8192, 8192),
-    ] {
-        assert_eq!(command_bytes(id, delta, size), expected);
-        for status in [Value::Null, json!("done")] {
-            log(
-                c,
-                json!({"do":id,"how":"command","freed":delta,"size":size,"status":status}),
-            );
-            assert_eq!(
-                freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1],
-                expected
-            );
-        }
-    }
-    tool(c, "fixture-docker", "exit 0");
     let storage = &c.sources.storage;
-    {
-        let mut st = storage.st.lock().unwrap();
-        st.items[0].id = "docker:images".into();
-        st.items[0].size = size;
+    for (output, reported) in [
+        ("Total reclaimed space: 1.2GB", Some(1_200_000_000)),
+        ("Total reclaimed space: 0B", Some(0)),
+        ("Total reclaimed space: 512.3MB", Some(512_300_000)),
+        ("No summary", None),
+    ] {
+        assert_eq!(docker_reclaimed(output.as_bytes()), reported);
+        let script = format!(
+            "echo '{output}'\ni=0; while [ $i -lt 300 ]; do echo 'more output'; i=$((i+1)); done"
+        );
+        tool(c, "fixture-docker", &script);
+        storage.st.lock().unwrap().items[0].id = "docker:images".into();
+        let result = storage.run(c, "docker:images", "vm").await.unwrap();
+        let bytes = reported.unwrap_or(1234);
+        assert_eq!(result["freed"], bytes);
+        assert_eq!(entries(c).last().unwrap()["freed"], bytes);
+        assert_eq!(
+            freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1],
+            bytes
+        );
     }
-    let result = storage.run(c, "docker:images", "vm").await.unwrap();
-    assert_eq!(
-        freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1],
-        result["freed"]
-    );
 }
 
 #[tokio::test]
-async fn stopped_prune_refreshes_list_and_map_after_term_cleanup() {
-    let Some(c) = in_fixture("stopped_prune_refreshes_list_and_map_after_term_cleanup") else {
+async fn interrupted_prune_needs_rescan_and_preserves_map() {
+    let Some(c) = in_fixture("interrupted_prune_needs_rescan_and_preserves_map") else {
         return;
     };
     let storage = &c.sources.storage;
     let dir = home().join("store");
     fs::create_dir_all(dir.join("old")).unwrap();
-    fs::write(dir.join("old/download"), vec![1; 2 << 20]).unwrap();
-    fs::write(dir.join("keep"), vec![2; 1 << 20]).unwrap();
+    fs::write(dir.join("old/download"), "removed on Stop").unwrap();
     tool(
         c,
         "fixture-partial",
@@ -488,12 +525,36 @@ async fn stopped_prune_refreshes_list_and_map_after_term_cleanup() {
     wait_for_file("ready").await;
     assert!(storage.tools.stop("partial"));
     assert_eq!(task.await.unwrap().unwrap()["stopped"], true);
-    let measured = uninstall::size(&dir);
-    assert!(measured > 0 && measured < old_size);
+    assert!(!dir.join("old/download").exists());
+
+    // A simulator prune has no single path. Exercise its deadline with an exited shim.
+    tool(
+        c,
+        "fixture-simulators",
+        r#"
+        /bin/sleep 10 </dev/null >/dev/null 2>&1 &
+        echo ready > "$HOME/simulator-ready"
+    "#,
+    );
+    storage.st.lock().unwrap().items.last_mut().unwrap().id = "xcode:unavailable".into();
+    let task = tokio::spawn(async move { storage.run(c, "xcode:unavailable", "simulators").await });
+    wait_for_file("simulator-ready").await;
+    tokio::time::pause();
+    tokio::time::advance(tool::OVERALL_LIMIT).await;
+    tokio::time::resume();
+    assert!(task.await.unwrap().unwrap_err().msg.contains("timed out"));
+
     let st = storage.st.lock().unwrap();
     let tree = st.tree.as_ref().unwrap();
-    assert_eq!(st.items[0].size, measured);
-    assert_eq!(tree.size(dir.to_str().unwrap()), Some(measured));
-    assert_eq!(tree.nodes[0].size, old_root - old_size + measured);
-    assert!(tree.find(dir.join("old").to_str().unwrap()).is_none());
+    for id in ["fixture-partial", "xcode:unavailable"] {
+        let item = st.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(
+            item.blocked.as_deref(),
+            Some("Scan again to measure what remains")
+        );
+        assert_eq!(item.size, 0);
+    }
+    assert_eq!(tree.size(dir.to_str().unwrap()), Some(old_size));
+    assert_eq!(tree.nodes[0].size, old_root);
+    assert!(tree.find(dir.join("old").to_str().unwrap()).is_some());
 }

@@ -26,7 +26,7 @@ pub(super) struct Tools {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Outcome {
-    Completed,
+    Completed { reclaimed: Option<u64> },
     Stopped,
     NeverStarted,
     TimedOut(String),
@@ -87,10 +87,11 @@ impl Tools {
             }
             child
         };
+        let group = child.id().expect("a newly spawned child has a pid") as i32;
         let mut guard = Step {
             tools: self,
             step,
-            group: child.id().map(|id| id as i32),
+            group: Some(group),
         };
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -100,6 +101,7 @@ impl Tools {
         tokio::pin!(drain);
         let output = async {
             let (out, err) = (&mut drain).await?;
+            wait_for_group(group).await;
             Ok::<_, ApiErr>((child.wait().await.map_err(io_error)?, out, err))
         };
         let outcome = tokio::select! {
@@ -108,10 +110,10 @@ impl Tools {
             result = output => match result {
                 Ok((status, out, err)) => {
                     guard.group = None; // the leader has been reaped
-                    if status.success() { return Ok(Outcome::Completed); }
+                    if status.success() { return Ok(Outcome::Completed { reclaimed: out.reclaimed.or(err.reclaimed) }); }
                     // A short-lived uv can print its lock diagnostic and exit in one poll.
                     if *lock_wait.borrow() { return Err(ApiErr::bad(UV_BUSY)); }
-                    let diagnostics: Vec<_> = [err.trim(), out.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+                    let diagnostics: Vec<_> = [err.text.trim(), out.text.trim()].into_iter().filter(|s| !s.is_empty()).collect();
                     let mut reason = format!("{name} ({status})");
                     if !diagnostics.is_empty() { reason.push_str(&format!(": {}", diagnostics.join("\n"))); }
                     return Err(ApiErr::new(500, reason));
@@ -146,12 +148,10 @@ impl Step<'_> {
         unsafe {
             libc::kill(-group, libc::SIGTERM);
         }
-        let finished = async {
-            while !group_finished(group) {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        };
-        if tokio::time::timeout(TERM_GRACE, finished).await.is_err() {
+        if tokio::time::timeout(TERM_GRACE, wait_for_group(group))
+            .await
+            .is_err()
+        {
             self.kill_group();
         } else {
             self.group = None;
@@ -172,6 +172,12 @@ impl Drop for Step<'_> {
         if !self.step.is_empty() {
             self.tools.steps.lock().unwrap().remove(self.step);
         }
+    }
+}
+
+async fn wait_for_group(group: i32) {
+    while !group_finished(group) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -210,27 +216,50 @@ fn uv_lock(bytes: &[u8]) -> bool {
     })
 }
 
+struct Output {
+    text: String,
+    reclaimed: Option<u64>,
+}
+
 // Some prunes list every removed package. Drain both pipes but keep only diagnostics at the end.
 async fn tail(
     mut pipe: impl AsyncRead + Unpin,
     name: &str,
     busy: &watch::Sender<bool>,
-) -> ApiResult<String> {
+) -> ApiResult<Output> {
     const LIMIT: usize = 2048;
     let mut kept = Vec::with_capacity(LIMIT);
     let mut chunk = [0; LIMIT];
+    let mut reclaimed = None;
+    let mut line_start = Some(0);
     loop {
         let n = pipe
             .read(&mut chunk)
             .await
             .map_err(|e| ApiErr::new(500, format!("{name}: {e}")))?;
         if n == 0 {
-            return Ok(String::from_utf8_lossy(&kept).into_owned());
+            if let Some(start) = line_start {
+                reclaimed = super::docker_reclaimed(&kept[start..]).or(reclaimed);
+            }
+            return Ok(Output {
+                text: String::from_utf8_lossy(&kept).into_owned(),
+                reclaimed,
+            });
         }
-        kept.extend_from_slice(&chunk[..n]);
+        for part in chunk[..n].split_inclusive(|&b| b == b'\n') {
+            kept.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if let Some(start) = line_start {
+                    reclaimed = super::docker_reclaimed(&kept[start..]).or(reclaimed);
+                }
+                line_start = Some(kept.len());
+            }
+        }
         if name == "uv" && uv_lock(&kept) {
             busy.send_replace(true);
         }
-        kept.drain(..kept.len().saturating_sub(LIMIT));
+        let discard = kept.len().saturating_sub(LIMIT);
+        kept.drain(..discard);
+        line_start = line_start.and_then(|start| start.checked_sub(discard));
     }
 }

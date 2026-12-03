@@ -510,52 +510,13 @@ impl Storage {
         if let Some(t) = st.tree.take() { st.scanned = Some(t.nodes[0].size); } // a clean may have changed it
     }
 
-    /// A terminated prune may already have removed files. Keep an accurate folded
-    /// cache total until the next full scan rebuilds its individual map entries.
-    async fn refresh_stopped(&self, c: &Ctx, item: &Item) {
-        let path = item.path.as_deref();
-        let dir = path.and_then(|p| safe(p, &c.data).ok())
-            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
-        let measured = if let Some(dir) = dir {
-            tokio::task::spawn_blocking(move || {
-                let tree = walk::walk(&dir.to_string_lossy(), &[], &Progress::default());
-                let root = &tree.nodes[0];
-                (!root.closed).then_some((root.size, root.files))
-            }).await.ok().flatten()
-        } else { None };
-        let (size, files) = measured.unwrap_or_default();
+    fn mark_for_rescan(&self, id: &str) {
         let mut st = self.st.lock().unwrap();
-        let Some(current) = st.items.iter_mut().find(|i| i.id == item.id) else { return };
-        current.size = size;
-        if measured.is_none() {
-            // Docker and simulator estimates come from their tools, not a single folder.
-            current.blocked = Some("Scan again to measure what remains".into());
-        } else if size == 0 {
-            st.items.retain(|i| i.id != item.id);
+        if let Some(item) = st.items.iter_mut().find(|i| i.id == id) {
+            item.size = 0;
+            item.blocked = Some("Scan again to measure what remains".into());
         }
         st.disk = None;
-        let Some(path) = path else { return };
-        // A folder within this cache may also have appeared in the review.
-        let prefix = format!("{path}/");
-        st.items.retain(|i| !i.path.as_deref().is_some_and(|p| p.starts_with(&prefix)));
-        let Some(tree) = st.tree.as_mut() else { return };
-        let Some(index) = tree.find(path) else { return };
-        let tree = Arc::make_mut(tree);
-        let node = &mut tree.nodes[index as usize];
-        let (old_size, old_files) = (node.size, node.files);
-        node.kids.clear();
-        node.big.clear();
-        node.folded = true;
-        node.closed = measured.is_none();
-        let mut up = index;
-        loop {
-            let n = &mut tree.nodes[up as usize];
-            n.size = n.size.saturating_sub(old_size).saturating_add(size);
-            n.files = n.files.saturating_sub(old_files).saturating_add(files);
-            if up == 0 { break; }
-            up = n.parent;
-        }
-        self.map_changed();
     }
 
     async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
@@ -576,18 +537,18 @@ impl Storage {
         // the app may have opened since the scan
         if item.group == "apps" { if let Some(b) = open_app(item.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(""), &running(c).await) { return Err(ApiErr::bad(b)); } }
         let before = free_bytes();
-        match &item.how {
+        let reported = match &item.how {
             How::Command(argv) => {
                 let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("DevDock couldn't find {} on its PATH", argv[0])))?;
                 match self.tools.run(&bin, argv, step, tool::OVERALL_LIMIT).await? {
-                    tool::Outcome::Completed => {}
+                    tool::Outcome::Completed { reclaimed } => reclaimed,
                     tool::Outcome::NeverStarted => return Ok(json!({ "stopped": true })),
                     tool::Outcome::TimedOut(reason) => {
-                        self.refresh_stopped(c, &item).await;
+                        self.mark_for_rescan(id);
                         return Err(ApiErr::new(500, reason));
                     }
                     tool::Outcome::Stopped => {
-                        self.refresh_stopped(c, &item).await;
+                        self.mark_for_rescan(id);
                         return Ok(json!({ "stopped": true }));
                     }
                 }
@@ -599,9 +560,10 @@ impl Storage {
                 if item.group == "builds" && !project_still_there(&p) { return Err(ApiErr::gone("Its project changed; scan again")); }
                 if item.how == How::Trash { trash(&p).map_err(|e| ApiErr::new(500, e))?; }
                 else { tokio::task::spawn_blocking(move || delete(&p)).await.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| ApiErr::new(500, format!("Couldn't delete it: {e}")))?; }
+                None
             }
-        }
-        let freed = command_bytes(id, free_bytes().saturating_sub(before), item.size);
+        };
+        let freed = if id.starts_with("docker:") { reported.unwrap_or(item.size) } else { free_bytes().saturating_sub(before) };
         let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
         log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how, "status": "done" }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
@@ -955,7 +917,7 @@ pub fn docker_size(s: &str) -> u64 {
     let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let n: f64 = s[..i].parse().unwrap_or(0.0);
     let m = match &s[i..] { "kB" | "KB" => 1e3, "MB" => 1e6, "GB" => 1e9, "TB" => 1e12, _ => 1.0 };
-    (n * m) as u64
+    (n * m).round() as u64
 }
 
 fn project_still_there(p: &Path) -> bool {
@@ -1008,10 +970,9 @@ fn trash(p: &Path) -> Result<String, String> {
     Ok(out.and_then(|u| u.path()).map(|s| s.to_string()).unwrap_or_default())
 }
 
-/// A Docker prune reclaims space inside its VM. Up to one MiB of host movement
-/// is filesystem noise; use Docker's own reclaimable estimate in that range.
-fn command_bytes(id: &str, delta: u64, size: u64) -> u64 {
-    if id.starts_with("docker:") && size > 0 && delta <= 1 << 20 { size } else { delta }
+fn docker_reclaimed(line: &[u8]) -> Option<u64> {
+    let size = line.strip_prefix(b"Total reclaimed space:")?;
+    Some(docker_size(std::str::from_utf8(size).ok()?.trim()))
 }
 
 /// Every clean that freed space, as [when, bytes], and when this session began. Trash doesn't count:
@@ -1024,7 +985,7 @@ fn freed_log(c: &Ctx, since: i64) -> Value {
             let freed = v["freed"].as_u64().unwrap_or(0);
             let size = v["size"].as_u64().unwrap_or(0);
             let bytes = if v["how"] == "command" && v["freed"].is_u64() {
-                command_bytes(v.str_of("do"), freed, size)
+                freed
             } else { freed.max(size) };
             json!([v["t"], bytes])
         }).collect();

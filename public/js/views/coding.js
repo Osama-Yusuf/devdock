@@ -43,9 +43,13 @@
     if (w.background) return 'background';
     return 'no terminal';
   }
-  const canJump = a => !!(a.where?.mux || a.where?.app);
-
-  const canOpenHere = a => !!a?.where?.mux && a.where.mux !== 'rex';
+  const attachable = new Set(['tmux', 'herdr', 'zellij', 'screen']);
+  const canOpenHere = a => !!a?.where?.id && attachable.has(a.where.mux);
+  function canJump(a) {
+    const w = a?.where;
+    if (w?.mux) return canOpenHere(a) || (w.mux === 'rex' && !!w.id);
+    return !!w?.app;
+  }
 
   // Pattern chips (DevDockPatterns in js/selection.js)
   const PATTERNS = [

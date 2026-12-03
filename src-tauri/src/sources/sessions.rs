@@ -41,7 +41,9 @@ impl Mux {
     fn can_attach(self) -> bool { self != Mux::Rex }
     fn can_kill(self) -> bool { self != Mux::Rex }
     fn can_rename(self) -> bool { self == Mux::Tmux }
-    fn can_show(self) -> bool { matches!(self, Mux::Rex | Mux::Tmux | Mux::Herdr) }
+    fn can_show(self, attached: Option<bool>) -> bool {
+        self == Mux::Rex || (matches!(self, Mux::Tmux | Mux::Herdr) && attached == Some(true))
+    }
 }
 
 /// The Herdr desktop app ships herdr-core, `hc`, instead of the herdr TUI
@@ -94,7 +96,15 @@ impl Sessions {
         let results = futures_util::future::join_all(MUXES.map(|m| async move {
             let Some(bin) = m.bin() else { return (m, false, None, vec![]) };
             match self.list(m, &bin).await {
-                Ok(s) => (m, true, None, s),
+                Ok(mut sessions) => {
+                    if m == Mux::Herdr && !sessions.is_empty() {
+                        let viewers = super::focus::herdr_viewers(&c.table(), &bin);
+                        for s in &mut sessions {
+                            if viewers.iter().any(|v| v.session == s.id) { s.attached = Some(true); }
+                        }
+                    }
+                    (m, true, None, sessions)
+                }
                 Err(e) => (m, true, Some(e), vec![]),
             }
         })).await;
@@ -190,7 +200,7 @@ impl Sessions {
                 (run(&bin, &["rename-session", "-t", &format!("={id}"), new], secs(10)).await, "Could not rename the session")
             }
             "show" => {
-                if !m.can_show() { return Err(ApiErr::bad("Not supported")); }
+                if !m.can_show(s.raw.attached) { return Err(ApiErr::bad("Not supported")); }
                 return super::focus::session(c, &s.raw, None).await;
             }
             _ => return Err(crate::sources::unknown()),
@@ -204,20 +214,27 @@ impl Sessions {
     }
 
     /// The attach command for the in-app terminal (or Terminal.app)
-    pub async fn terminal(&self, c: &Ctx, p: &Value) -> Option<TermSpec> {
-        let s = self.find(c, p).await.ok()?;
-        let m = s.raw.mux?;
-        if !m.can_attach() { return None; }
-        let bin = m.bin()?;
-        Some(TermSpec { args: attach_args(m, &bin, &s.raw, p.str_of("target")), file: bin, ..Default::default() })
+    pub async fn terminal(&self, c: &Ctx, p: &Value) -> ApiResult<Option<TermSpec>> {
+        let s = self.find(c, p).await?;
+        let Some(m) = s.raw.mux.filter(|m| m.can_attach()) else { return Ok(None) };
+        let bin = m.bin().ok_or_else(|| ApiErr::gone("The session command is unavailable"))?;
+        prepare_attach(m, &bin, &s.raw, p.str_of("target")).await.map(Some)
     }
 }
 
+async fn prepare_attach(m: Mux, bin: &str, s: &Raw, target: &str) -> ApiResult<TermSpec> {
+    if m == Mux::Herdr && !target.is_empty() {
+        super::focus::focus_herdr_pane(bin, s, Some(target)).await?;
+    }
+    Ok(TermSpec { args: attach_args(m, bin, s, target), file: bin.into(), ..Default::default() })
+}
+
 /// Both external focus and an in-app attach select the window before its pane.
-pub(super) fn tmux_select_args(id: &str, pane: &str) -> Vec<String> {
-    let Some((window, _)) = pane.split_once('.') else { return vec![] };
-    vec![";".into(), "select-window".into(), "-t".into(), format!("={id}:{window}"),
-         ";".into(), "select-pane".into(), "-t".into(), format!("={id}:{pane}")]
+pub(super) fn append_tmux_selection(args: &mut Vec<String>, id: &str, pane: &str) {
+    let Some((window, _)) = pane.split_once('.') else { return };
+    if !args.is_empty() { args.push(";".into()); }
+    args.extend(["select-window".into(), "-t".into(), format!("={id}:{window}"),
+         ";".into(), "select-pane".into(), "-t".into(), format!("={id}:{pane}")]);
 }
 
 fn attach_args(m: Mux, bin: &str, s: &Raw, target: &str) -> Vec<String> {
@@ -227,7 +244,7 @@ fn attach_args(m: Mux, bin: &str, s: &Raw, target: &str) -> Vec<String> {
         Mux::Tmux => {
             let mut a = vec!["attach-session".into(), "-t".into(), format!("={id}")];
             if s.targets.iter().any(|t| t == target) {
-                a.extend(tmux_select_args(&id, target));
+                append_tmux_selection(&mut a, &id, target);
             }
             a
         }
@@ -270,7 +287,7 @@ fn enrich(c: &Ctx, s: &Raw, t: &crate::table::Table, kids: &HashMap<i32, Vec<i32
         "key": format!("{}:{}", m.key(), s.id), "cwd": cwd,
         "branch": cwd.as_deref().and_then(git_branch), "github": cwd.as_deref().and_then(github_url),
         "agents": agents, "agentState": agent_state, "ports": ps, "idle": idle,
-        "canOpen": m.can_attach(), "canShow": m.can_show(), "canKill": m.can_kill(), "canRename": m.can_rename(),
+        "canOpen": m.can_attach(), "canShow": m.can_show(s.attached), "canKill": m.can_kill(), "canRename": m.can_rename(),
     });
     // fields an adapter doesn't know stay out, as in the JS
     if let Some(x) = s.last_active { v["lastActive"] = json!(x); }
@@ -397,7 +414,7 @@ async fn herdr_list(bin: &str) -> Result<Vec<Raw>, String> {
 
 pub fn herdr_session(s: &Value, panes: Option<&[Value]>) -> Raw {
     let running = s.bool_of("running");
-    let mut r = Raw { id: s.str_of("name").into(), name: s.str_of("name").into(), state: if running { "running" } else { "stopped" }.into(), ..Default::default() };
+    let mut r = Raw { attached: s["attached"].as_bool(), id: s.str_of("name").into(), name: s.str_of("name").into(), state: if running { "running" } else { "stopped" }.into(), ..Default::default() };
     if !running { return r; }
     let panes = panes.unwrap_or(&[]);
     let focused = panes.iter().find(|x| x.bool_of("focused")).or(panes.first());
@@ -437,7 +454,7 @@ pub fn hc_session(t: &Value, pid: Option<i32>, created: Option<i64>) -> Raw {
     let st = t.str_of("state");
     let status = t.str_of("status");
     Raw {
-        id: addr.into(), name: [t.str_of("where"), addr].into_iter().find(|x| !x.is_empty()).unwrap_or("").into(),
+        attached: t["attached"].as_bool(), id: addr.into(), name: [t.str_of("where"), addr].into_iter().find(|x| !x.is_empty()).unwrap_or("").into(),
         state: if st == "live" { "running".into() } else { st.into() },
         created_at: created, cwd: t["cwd"].as_str().filter(|x| !x.is_empty()).map(String::from),
         root_pids: pid.into_iter().collect(),
@@ -476,6 +493,33 @@ fn rex_session(session: &Value, blocks: &[Value]) -> Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn show_in_terminal_requires_a_viewer() {
+        for mux in [Mux::Tmux, Mux::Herdr] {
+            assert!(!mux.can_show(None));
+            assert!(!mux.can_show(Some(false)));
+            assert!(mux.can_show(Some(true)));
+        }
+        assert!(Mux::Rex.can_show(None));
+    }
+
+    #[tokio::test]
+    async fn open_here_focuses_the_requested_herdr_pane_before_attach() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("devdock-herdr-attach-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let bin = dir.join("herdr");
+        // Stand-in CLI records argv. It has no connection to a terminal.
+        std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let s = Raw { id: "a b".into(), targets: vec!["w1:p2".into()], ..Default::default() };
+        let spec = prepare_attach(Mux::Herdr, bin.to_str().unwrap(), &s, "w1:p2").await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("herdr.args")).unwrap(), "--session\na b\nagent\nfocus\nw1:p2\n");
+        assert_eq!(spec.args, ["session", "attach", "a b"]);
+        assert!(prepare_attach(Mux::Herdr, bin.to_str().unwrap(), &s, "gone").await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn humantime() {
         assert_eq!(humantime_ms("2h 3m 5s"), Some((2 * 3600000 + 3 * 60000 + 5000) as f64));

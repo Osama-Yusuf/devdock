@@ -90,7 +90,7 @@ impl Sources {
 
     pub async fn terminal(&self, c: &Ctx, id: &str, p: &Value) -> ApiResult<Option<TermSpec>> {
         match id {
-            "sessions" => Ok(self.sessions.terminal(c, p).await),
+            "sessions" => self.sessions.terminal(c, p).await,
             "containers" => self.containers.terminal(c, p).await,
             "agents" => Ok(self.agents.terminal(c, p)),
             "machines" => self.machines.terminal(c, p),

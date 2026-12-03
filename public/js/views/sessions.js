@@ -34,7 +34,7 @@
     const open = s.canOpen || s.canShow;
     const menu = [
       open && `<button onclick="DevDockViews.sessions.open(this.dataset.key)" data-key="${esc(s.key)}">${ICON_OPEN}${s.canOpen ? 'Open here' : `Show in ${esc(label(s.mux))}`}</button>`,
-      s.canOpen && s.canShow && s.state === 'running' && `<button onclick="DevDockViews.sessions.show(this.dataset.key)" data-key="${esc(s.key)}">${ICON_OPEN}Show in terminal</button>`,
+      s.canOpen && s.canShow && s.attached === true && s.state === 'running' && `<button onclick="DevDockViews.sessions.show(this.dataset.key)" data-key="${esc(s.key)}">${ICON_OPEN}Show in terminal</button>`,
       s.cwd && `<button onclick="openEditor(this.dataset.path)" data-path="${esc(s.cwd)}">${ICON_CODE}Open in ${esc(editorName())}</button>`,
       s.github && s.branch && `<button onclick="window.open(this.dataset.url)" data-url="${esc(s.github + '/tree/' + s.branch.split('/').map(encodeURIComponent).join('/'))}">${ICON_BRANCH}Open branch on GitHub</button>`,
       s.canRename && `<button onclick="DevDockViews.sessions.rename(this.dataset.key)" data-key="${esc(s.key)}">${ICON_EDIT}Rename</button>`,

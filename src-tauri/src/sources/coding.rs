@@ -80,11 +80,7 @@ pub fn where_of(t: &Table, pid: i32, panes: &HashMap<i32, Value>) -> Value {
 fn agent_location(t: &Table, pid: i32, panes: &HashMap<i32, Value>, sessions: &[super::sessions::Session]) -> Value {
     let location = where_of(t, pid, panes);
     if location["mux"].is_string() { return location; }
-    let Some((s, target)) = super::focus::process_pane(t, pid, sessions) else { return location };
-    // A GUI app launched from a Rex shell can inherit the shell's block.
-    if s.raw.mux == Some(super::sessions::Mux::Rex) && !matches!(location["app"].as_str(), None | Some("Rex" | "Rex Server")) {
-        return location;
-    }
+    let Some((s, target)) = super::focus::process_pane(t, pid, sessions, location["app"].as_str()) else { return location };
     let mut pane = json!({ "mux": s.public["mux"], "id": s.raw.id, "name": s.raw.name, "target": target });
     if location["background"] == true { pane["background"] = json!(true); }
     pane

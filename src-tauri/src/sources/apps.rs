@@ -108,7 +108,9 @@ pub fn parse(out: &str) -> Vec<Listed> {
 
 fn system(path: Option<&str>, bundle_id: Option<&str>, kind: &str) -> bool {
     let Some(p) = path else { return true };
-    if kind == "app" && p.starts_with("/System/Applications/") { return false }
+    // Safari ships in a Cryptex: /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app
+    let apps = p.strip_prefix("/System/Volumes/Preboot/Cryptexes/App").unwrap_or(p);
+    if kind == "app" && apps.starts_with("/System/Applications/") { return false }
     ["/System/", "/usr/", "/Library/Apple/"].iter().any(|x| p.starts_with(x))
         || (p.starts_with("/Library/") && bundle_id.is_some_and(|b| b.starts_with("com.apple.")))
 }
@@ -358,6 +360,8 @@ mod tests {
         assert!(system(home, Some("com.apple.Home"), "menu"));
         assert!(system(home, Some("com.apple.Home"), "background"));
         assert!(!system(Some("/System/Applications/Utilities/Terminal.app"), None, "app"));
+        assert!(!system(Some("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"), Some("com.apple.Safari"), "app"));
+        assert!(system(Some("/System/Volumes/Preboot/Cryptexes/App/usr/libexec/AuthenticationServicesAgent"), None, "background"));
         assert!(system(Some("/System/Library/CoreServices/SystemUIServer.app"), None, "menu"));
         assert!(system(Some("/System/Library/CoreServices/Finder.app"), None, "app"));
         assert!(system(Some("/Library/Foo.app"), Some("com.apple.x"), "app"));

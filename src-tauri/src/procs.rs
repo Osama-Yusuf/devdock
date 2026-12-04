@@ -75,6 +75,21 @@ pub fn all_pids() -> Vec<i32> {
 /// argv[0] from KERN_PROCARGS2: [argc: i32][exec path\0][\0 padding][argv[0]\0]...
 /// Only readable for our own processes; None otherwise.
 pub fn argv0(pid: i32) -> Option<String> {
+    let buf = procargs(pid)?;
+    let (_, arg) = argument_fields(&buf)?;
+    let end = arg.iter().position(|&b| b == 0).unwrap_or(arg.len());
+    let s = String::from_utf8_lossy(&arg[..end]).into_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Every argument, from the same KERN_PROCARGS2 buffer: [argc][exec path][padding][argv...][env...]
+pub fn argv(pid: i32) -> Option<Vec<String>> {
+    let buf = procargs(pid)?;
+    let (argc, fields) = argument_fields(&buf)?;
+    Some(fields.split(|&b| b == 0).take(argc).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
+fn procargs(pid: i32) -> Option<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
     if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size < 8 {
@@ -85,30 +100,47 @@ pub fn argv0(pid: i32) -> Option<String> {
         return None;
     }
     buf.truncate(size);
-    let rest = &buf[size_of::<c_int>()..];
-    let exec_end = rest.iter().position(|&b| b == 0)?;
-    let args = &rest[exec_end..];
-    let start = args.iter().position(|&b| b != 0)?;
-    let arg = &args[start..];
-    let end = arg.iter().position(|&b| b == 0).unwrap_or(arg.len());
-    let s = String::from_utf8_lossy(&arg[..end]).into_owned();
-    (!s.is_empty()).then_some(s)
+    Some(buf)
 }
 
-/// Every argument, from the same KERN_PROCARGS2 buffer: [argc][exec path][padding][argv...][env...]
-pub fn argv(pid: i32) -> Option<Vec<String>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut size: libc::size_t = 0;
-    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size < 8 { return None; }
-    let mut buf = vec![0u8; size];
-    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0) } != 0 { return None; }
-    buf.truncate(size);
-    let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
-    let rest = &buf[size_of::<c_int>()..];
-    let exec_end = rest.iter().position(|&b| b == 0)?;
-    let args = &rest[exec_end..];
-    let start = args.iter().position(|&b| b != 0)?;
-    Some(args[start..].split(|&b| b == 0).take(argc).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+fn argument_fields(buf: &[u8]) -> Option<(usize, &[u8])> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).try_into().ok()?;
+    let rest = buf.get(4..)?;
+    let args = &rest[rest.iter().position(|&b| b == 0)?..];
+    Some((argc, &args[args.iter().position(|&b| b != 0)?..]))
+}
+
+#[derive(Default)]
+pub struct TerminalEnv {
+    pub rex_block: Option<String>,
+    pub herdr_socket: Option<String>,
+    pub herdr_pane: Option<String>,
+    pub herdr_session: Option<String>,
+    pub hc_terminal: Option<String>,
+}
+
+// Keep only terminal identifiers. Arguments may themselves look like environment entries.
+fn terminal_env_from(buf: &[u8]) -> Option<TerminalEnv> {
+    let (argc, fields) = argument_fields(buf)?;
+    let mut env = TerminalEnv::default();
+    for field in fields.split(|&b| b == 0).skip(argc).take_while(|v| !v.is_empty()) {
+        let Some((key, value)) = std::str::from_utf8(field).ok().and_then(|s| s.split_once('=')) else { continue };
+        if value.is_empty() { continue; }
+        let slot = match key {
+            "REX_BLOCK" => &mut env.rex_block,
+            "HERDR_SOCKET_PATH" => &mut env.herdr_socket,
+            "HERDR_PANE_ID" => &mut env.herdr_pane,
+            "HERDR_SESSION" => &mut env.herdr_session,
+            "HC_TERMINAL_ID" => &mut env.hc_terminal,
+            _ => continue,
+        };
+        *slot = Some(value.to_owned());
+    }
+    Some(env)
+}
+
+pub fn terminal_env(pid: i32) -> TerminalEnv {
+    procargs(pid).and_then(|buf| terminal_env_from(&buf)).unwrap_or_default()
 }
 
 pub fn exe_path(pid: i32) -> Option<String> {
@@ -217,6 +249,18 @@ impl Reader {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn terminal_env_skips_arguments_and_padding() {
+        let mut buf = 3_i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/sh\0\0sh\0\0REX_BLOCK=argument\0REX_BLOCK=block:abc\0HERDR_SOCKET_PATH=/socket\0HERDR_PANE_ID=w1:p1\0\0");
+        let env = terminal_env_from(&buf).unwrap();
+        assert_eq!(env.rex_block.as_deref(), Some("block:abc"));
+        assert_eq!(env.herdr_socket.as_deref(), Some("/socket"));
+        assert_eq!(env.herdr_pane.as_deref(), Some("w1:p1"));
+        assert!(env.herdr_session.is_none());
+        assert!(terminal_env_from(b"bad").is_none());
+    }
 
     /// ps's own view of a pid: (ppid, cpu seconds, rss KB, comm)
     fn ps(pid: i32) -> (i32, f64, u64, String) {

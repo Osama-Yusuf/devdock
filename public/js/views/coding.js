@@ -1,6 +1,4 @@
-// Agents tab: every coding agent running on this Mac, from sources/coding.js. Click one to
-// jump to it: its tmux pane or Herdr terminal opens in DevDock; otherwise its terminal app
-// comes to the front.
+// Agents tab. Jump shows the owning terminal. Open here attaches to a multiplexer.
 (function () {
   const view = document.getElementById('codingView');
   const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -45,7 +43,13 @@
     if (w.background) return 'background';
     return 'no terminal';
   }
-  const canJump = a => !!(a.where?.mux || a.where?.app);
+  const attachable = new Set(['tmux', 'herdr', 'zellij', 'screen']);
+  const canOpenHere = a => !!a?.where?.id && attachable.has(a.where.mux);
+  function canJump(a) {
+    const w = a?.where;
+    if (w?.mux) return canOpenHere(a) || (w.mux === 'rex' && !!w.id);
+    return !!w?.app;
+  }
 
   // Pattern chips (DevDockPatterns in js/selection.js)
   const PATTERNS = [
@@ -59,7 +63,7 @@
   function rowHTML(a, i) {
     const menu = [
       canJump(a) && `<button onclick="DevDockViews.coding.jump('${a.pid}')">${ICON.jump}Jump to it</button>`,
-      a.where?.mux && `<button onclick="DevDockViews.coding.openHere('${a.pid}')">${ICON.term}Open here</button>`,
+      canOpenHere(a) && `<button onclick="DevDockViews.coding.openHere('${a.pid}')">${ICON.term}Open here</button>`,
       a.cwd && `<button onclick="openEditor(this.dataset.path)" data-path="${esc(a.cwd)}">${ICON.code}Open in ${esc(editorName())}</button>`,
       a.sessionId && `<button onclick="copyText(this.dataset.v, 'Resume command')" data-v="${esc(`cd ${a.cwd} && claude --resume ${a.sessionId}`)}">${ICON.copy}Copy resume command</button>`,
       '<div class="actions-divider"></div>',
@@ -217,7 +221,6 @@
     closeAllMenus();
     const a = byPid(pid);
     if (!a) return;
-    const w = a.where || {};
     sourceAction('coding', 'focus', { pid }).then(r => r?.here && openHere(pid));
   }
   // a multiplexer pane, opened in DevDock's own terminal
@@ -239,6 +242,7 @@
 
   DevDockViews.coding = {
     render, jump, openHere,
+    canOpenHere: pid => canOpenHere(byPid(String(pid))),
     canJump: pid => { const a = byPid(String(pid)) || byPid(+pid); return !!a && canJump(a); },
     sort(k, num) {
       sort = k === 'state' ? null : { k, dir: sort?.k === k ? -sort.dir : num ? -1 : 1 };

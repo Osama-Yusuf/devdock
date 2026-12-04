@@ -20,7 +20,7 @@
     background: ks('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
     system: ks('<path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z"/>'),
   };
-  const FILTERS = [['all', 'All', 'Your apps, menu bar apps and background agents'], ['app', 'Apps', 'Apps with a Dock icon'], ['menu', 'Menu bar', 'Menu bar apps and agents without a Dock icon'], ['background', 'Background', 'Background-only processes macOS tracks as apps'], ['system', 'System', "macOS's own"]];
+  const FILTERS = [['all', 'All', 'Your apps, menu bar apps and background agents'], ['app', 'Apps', 'Apps with a Dock icon'], ['menu', 'Menu bar', 'Menu bar apps and agents without a Dock icon'], ['background', 'Background', 'Background-only processes macOS tracks as apps'], ['system', 'System', "macOS's own menu bar items and background helpers"]];
   const KIND_LABEL = { app: 'app', menu: 'menu bar', background: 'background' };
   let state = { filter: 'all', sort: 'mem', allPids: false };
   try { state = { ...state, ...JSON.parse(localStorage.getItem('devdock:apps')) }; } catch {}
@@ -140,7 +140,7 @@
     app: ['No apps with a Dock icon', 'Open one and it shows up here with every process it runs.'],
     menu: ['No menu bar apps', 'Apps that live only in the menu bar, like clipboard managers or VPNs, show up here.'],
     background: ['Nothing in the background', 'Background-only helpers macOS tracks as apps show up here.'],
-    system: ['No system apps', "macOS's own apps and agents show up here."],
+    system: ['No system apps', "macOS's own menu bar items and background helpers show up here."],
   };
   function empty(f, q, base) {
     if (q || base.length) return emptyMatch('apps');

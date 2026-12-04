@@ -106,7 +106,9 @@ pub fn parse(out: &str) -> Vec<Listed> {
     apps
 }
 
-fn system(path: Option<&str>, bundle_id: Option<&str>) -> bool {
+fn system(path: Option<&str>, bundle_id: Option<&str>, kind: &str) -> bool {
+    // anything with a Dock icon is the user's to see and quit, Apple's apps included
+    if kind == "app" { return false }
     let Some(p) = path else { return true };
     ["/System/", "/usr/", "/Library/Apple/"].iter().any(|x| p.starts_with(x))
         || (p.starts_with("/Library/") && bundle_id.is_some_and(|b| b.starts_with("com.apple.")))
@@ -222,7 +224,7 @@ impl Apps {
                 "name": a.name, "pid": a.pid, "kind": a.kind, "bundleId": a.bundle_id, "path": a.path, "build": a.build,
                 "arch": a.arch, "front": a.front, "launchedAt": a.launched_at,
                 "version": info.version.or_else(|| a.build.clone()), "electron": info.electron, "hasIcon": info.icon.is_some(),
-                "system": system(a.path.as_deref(), a.bundle_id.as_deref()),
+                "system": system(a.path.as_deref(), a.bundle_id.as_deref(), a.kind),
                 "user": a.path.as_deref().is_some_and(|p| p.starts_with(&home)),
                 "cpu": sum(|p| p.cpu), "memMB": sum(|p| p.mem_mb),
                 "processes": processes.into_iter().map(|x| x.3).collect::<Vec<_>>(),
@@ -350,11 +352,21 @@ mod tests {
     }
     #[test]
     fn system_apps() {
-        assert!(system(None, None));
-        assert!(system(Some("/System/Applications/Notes.app"), Some("com.apple.Notes")));
-        assert!(system(Some("/Library/Foo.app"), Some("com.apple.x")));
-        assert!(!system(Some("/Library/Foo.app"), Some("com.acme.x")));
-        assert!(!system(Some("/Applications/Zed.app"), None));
+        assert!(!system(None, None, "app"));
+        assert!(system(None, None, "background"));
+        assert!(!system(Some("/System/Applications/Notes.app"), Some("com.apple.Notes"), "app"));
+        let home = Some("/System/Applications/Home.app");
+        assert!(!system(home, Some("com.apple.Home"), "app"));
+        assert!(system(home, Some("com.apple.Home"), "menu"));
+        assert!(system(home, Some("com.apple.Home"), "background"));
+        assert!(!system(Some("/System/Applications/Utilities/Terminal.app"), None, "app"));
+        assert!(!system(Some("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"), Some("com.apple.Safari"), "app"));
+        assert!(system(Some("/System/Volumes/Preboot/Cryptexes/App/usr/libexec/AuthenticationServicesAgent"), None, "background"));
+        assert!(system(Some("/System/Library/CoreServices/SystemUIServer.app"), None, "menu"));
+        assert!(!system(Some("/System/Library/CoreServices/Finder.app"), None, "app"));
+        assert!(system(Some("/Library/Foo.app"), Some("com.apple.x"), "menu"));
+        assert!(!system(Some("/Library/Foo.app"), Some("com.acme.x"), "app"));
+        assert!(!system(Some("/Applications/Zed.app"), None, "app"));
     }
     #[test]
     fn live_list_parses() {

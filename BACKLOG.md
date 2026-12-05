@@ -30,6 +30,7 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
 | 12 | Machines parity step 3 part 2: Containers + Docker cleanup UI + Ports on remote machines; then part 3 Sessions over SSH | 12 | Agent data already shipped, UI missing |
 | 12b | Machines: check if a machine is reachable over SSH before offering Open shell; when it isn't, the button says why (port 22 closed, host unreachable, auth refused, no SSH target set) or plainly "Not shellable" | 12 | A dead button that fails silently reads as broken |
+| 12c | Machines: verify agent-manifest.json.sig in the desktop before showing "Update available" (agent already verifies before install) | 6 | Badge could point at an update every agent rejects |
 
 ## Later
 

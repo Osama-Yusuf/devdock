@@ -5,6 +5,10 @@ const { runInNewContext } = require('node:vm');
 
 function renderSettings(agentVersion, latestAgentVersion) {
   const machine = { id: 'test', status: 'online', snap: { version: agentVersion, uptime: 60 } };
+  return renderMachineSettings(machine, latestAgentVersion);
+}
+
+function renderMachineSettings(machine, latestAgentVersion) {
   const elements = {
     machinesView: { contains: () => false },
     appVersion: { textContent: '9.0.0' },
@@ -20,6 +24,7 @@ function renderSettings(agentVersion, latestAgentVersion) {
     localStorage: { getItem: key => key === 'devdock:machine-tab' ? 'settings' : null },
     searchInput: { value: '' },
     esc: String,
+    timeAgo: String,
     setViewResult() {},
   });
   views.machines.open(machine.id);
@@ -45,4 +50,11 @@ test('unknown release or installed version leaves the update badge hidden', () =
     assert.match(renderSettings('1.7.0', latest), /<dd>v1\.7\.0<\/dd>/);
   }
   assert.match(renderSettings('dev', '1.7.1'), /<dd>vdev<\/dd>/);
+});
+
+test('demo settings offer the agent update action', () => {
+  const { machines, latestAgentVersion } = require('../src-tauri/src/demo.json').machines;
+  const machine = machines.find(m => m.snap?.updater && m.scope?.actions && m.status === 'online');
+  assert.ok(machine);
+  assert.match(renderMachineSettings(machine, latestAgentVersion), /data-a="agent-update"/);
 });

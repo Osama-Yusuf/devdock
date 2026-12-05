@@ -170,19 +170,29 @@ func TestCommandHint(t *testing.T) {
 	}
 
 	home := filepath.Join(t.TempDir(), "DevDock's $trial")
-	t.Setenv("DEVDOCK_AGENT_HOME", home)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(cwd, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEVDOCK_AGENT_HOME", rel)
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	p := paths()
-	script := "#!/bin/sh\nprintf '%s\\n' \"$DEVDOCK_AGENT_HOME\" \"$@\"\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$DEVDOCK_AGENT_HOME\" \"$0\" \"$@\"\n"
 	if err := os.WriteFile(p.Bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hint := p.commandHint("doctor --fix")
 	t.Setenv("DEVDOCK_AGENT_HOME", "")
-	out, err := exec.Command("sh", "-c", hint).CombinedOutput()
-	if err != nil || string(out) != home+"\ndoctor\n--fix\n" {
+	cmd := exec.Command("sh", "-c", hint)
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != home+"\n"+filepath.Join(home, "devdock-agent")+"\ndoctor\n--fix\n" {
 		t.Fatalf("trial doctor hint: %q, %v", out, err)
 	}
 }

@@ -1494,3 +1494,95 @@ test('returning to Storage reuses a completed tree load', async () => {
   await settle();
   assert.equal(trees, 1);
 });
+
+function storageWithTreeCount(context, replies) {
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'a', s: 9 }] });
+  replies.set('/api/sources/storage/clean', { items: [{ id: 'x', name: 'X', path: '/x', size: 5, pick: true, how: 'trash' }] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.DevDock.sourceData.storage = { scan: { at: 1 }, disk: { total: 100, free: 80, data: 20 } };
+  context.CSS = { escape: v => v };
+  context.Element.prototype.scrollIntoView = () => {};
+  const fetch = context.fetch, counter = { trees: 0, log: [] };
+  context.fetch = (url, ...rest) => { counter.log.push(url); if (url.endsWith('/tree')) counter.trees++; return fetch(url, ...rest); };
+  return counter;
+}
+
+test('a clean that finishes off-tab reloads Storage on return', async () => {
+  const { context, document, replies } = dashboard();
+  const counter = storageWithTreeCount(context, replies);
+  context.setTab('storage');
+  await settle(); await settle();
+  const root = document.getElementById('storageView');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-act="review"]') });
+  let finish;
+  replies.set('/api/sources/storage/run', new Promise(resolve => { finish = resolve; }));
+  const going = document.querySelector('#stRvGo').onclick();
+  context.setTab('home');
+  finish({ freed: 5 });
+  await going;
+  const before = counter.trees;
+  context.setTab('storage');
+  await settle();
+  assert.equal(counter.trees, before + 1);
+});
+
+test('a bin trash that finishes off-tab reloads Storage on return', async () => {
+  const { context, document, replies } = dashboard();
+  const counter = storageWithTreeCount(context, replies);
+  context.setTab('storage');
+  await settle(); await settle();
+  replies.set('/api/sources/storage/trashCheck', { size: 3 });
+  context.DevDockBin.add({ path: 'demo', size: 3 });
+  await settle();
+  document.querySelector('.bin-review').onclick();
+  let finish;
+  replies.set('/api/sources/storage/trash', new Promise(resolve => { finish = resolve; }));
+  const going = document.querySelector('#binGo').onclick();
+  context.setTab('home');
+  finish({ size: 3 });
+  await going;
+  const before = counter.trees;
+  context.setTab('storage');
+  await settle();
+  assert.equal(counter.trees, before + 1, JSON.stringify(counter.log));
+});
+
+test('releasing Storage frees a kept Uninstall listing', async () => {
+  const { context, document, replies } = dashboard();
+  const endpoint = '/api/sources/storage/apps';
+  replies.set(endpoint, { apps: [{ id: 'demo', name: 'Demo', size: 1, left: [] }], sandbox: true });
+  replies.set('/api/sources/storage/fdaNow', { fda: true });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  let scans = 0;
+  const fetch = context.fetch;
+  context.fetch = (...args) => { if (args[0] === endpoint) scans++; return fetch(...args); };
+  const root = document.getElementById('storageView');
+  context.setTab('storage');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-v="apps"]') });
+  await settle();
+  context.setTab('home');
+  context.DevDockViews.storage.release();
+  context.setTab('storage');
+  await settle();
+  assert.equal(scans, 2);
+});
+
+test('reopening Vitals after a suspend re-adds its listeners', async () => {
+  const { context, document, replies } = dashboard();
+  replies.set('/api/sources/home/top', { by: 'cpu', groups: [] });
+  context.DevDock.sourceData.home = { items: [] };
+  context.setTab('home');
+  context.DevDockViews.vitals.show('cpu');
+  await settle();
+  context.DevDockViews.vitals.suspend(); // the panel stays in the kept Home DOM
+  context.DevDockViews.vitals.show('mem');
+  const panel = document.querySelector('.hpanel');
+  assert.ok(panel.isConnected);
+  await settle();
+  let polls = 0;
+  const fetch = context.fetch;
+  context.fetch = (url, ...rest) => { if (url.includes('/home/top')) polls++; return fetch(url, ...rest); };
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.equal(polls, 1, 'visibilitychange listener is back');
+});

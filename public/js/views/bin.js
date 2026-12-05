@@ -149,6 +149,7 @@
       $('.un-rv-head h3').textContent = 'In the Trash';
       $('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} stayed in the bin</span>` : ''}<button class="st-go" id="binDone">Done</button>`;
       $('#binDone').onclick = close; $('#binDone').focus();
+      if (!onDone) window.dispatchEvent(new Event('devdock-bin-stale')); // Storage was left meanwhile
       await onDone?.(); // the fresh tree first, so what just moved doesn't flash back in at full size
       paint();
     };

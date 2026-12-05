@@ -293,10 +293,11 @@ function vitalsPanel(source) {
 
   function show(metric) {
     if (open === metric) return;
-    open = metric; data = null; all = false; suspended = false;
+    open = metric; data = null; all = false;
     hist.clear();
     expanded.clear();
-    panelElement().replaceChildren();
+    panelElement().replaceChildren(); // while still suspended, so it re-adds the listeners
+    suspended = false;
     if (source) { source.mount(el); lastSample = source.stamp(); } else DevDockViews.home.render();
     render();
     poll();

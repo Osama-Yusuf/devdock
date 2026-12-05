@@ -947,7 +947,7 @@
       }
       delete ov.dataset.running;
       ov.querySelector('#stRvDone').onclick = close;
-      if (!canvas) { picked.clear(); return; } // left the Storage tab meanwhile
+      if (!canvas) { picked.clear(); loadedAt = 0; return; } // left the Storage tab meanwhile: reload on return
       await load(); // a stopped prune may have removed the folder the map was showing
     };
   }
@@ -979,6 +979,7 @@
   }
 
   let lastQ = '';
+  window.addEventListener('devdock-bin-stale', () => { loadedAt = 0; });
   DevDockViews.storage = {
     leave() {
       loads++;

@@ -290,13 +290,14 @@
 
   window.DevDockUninstall = {
     show(host) {
-      if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); }
+      if (el !== host) { if (el) this.unmount(); el = host; el.addEventListener('click', onClick); }
       if (Date.now() - listedAt > CACHE_MS) list = null;
       if (loading) paint();
       else if (list) { paint(); fdaCheck(); }
       else load();
     },
     unmount(keepDOM = false) {
+      if (!keepDOM && !el) { visit++; list = null; return; } // a full unmount after a kept one still frees the listing
       if (!el) return;
       visit++;
       el?.removeEventListener('click', onClick);

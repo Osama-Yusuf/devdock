@@ -850,7 +850,7 @@
           : rows.length ? `<div ${regions.list(rows)}></div>` : (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
           <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}</em><span class="link">Open ›</span></button></div></section>
       <section class="mgroup"><h4>Connect as</h4><div class="mlist"><label class="mlistrow"><input name="ssh" class="minline" value="${esc(m.ssh || '')}" placeholder="${esc(m.host)}" spellcheck="false"
-        onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
+        onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}, this).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
         <p class="hcap mnote">Your own SSH from this Mac: user@host or a name from ~/.ssh/config. The agent can't open shells, so it can't be turned into one.</p></section>`;
   }
 
@@ -917,14 +917,14 @@
       <div class="mcols2"><div>
       <section class="mgroup"><h4>Appearance</h4><div class="mlist">
         <div class="mlistrow mlook"><button class="mdpic" title="Change icon" onclick="DevDockViews.machines.lookOpen('${m.id}')">${avatar(m, 56)}<i>${ICON.edit}</i></button>
-          <div><input name="mname" class="minline big" value="${esc(m.name)}" maxlength="40" onchange="DevDockViews.machines.customize('${m.id}', {name: this.value})">
+          <div><input name="mname" class="minline big" value="${esc(m.name)}" maxlength="40" onchange="DevDockViews.machines.customize('${m.id}', {name: this.value}, this)">
           <span class="hcap"><button class="link-btn" onclick="DevDockViews.machines.lookOpen('${m.id}')">Change icon</button>${m.picture || m.icon || m.emoji ? ` · <button class="link-btn" onclick="DevDockViews.machines.lookReset('${m.id}')">Use default</button>` : ''}</span></div></div>
         <div class="mlistrow"><span>Colour</span><span class="mswatches">${COLORS.map(c => `<button class="mswatch${c === m.color ? ' on' : ''}" style="background:${c}" aria-label="${c}" onclick="DevDockViews.machines.customize('${m.id}', {color: '${c}'})"></button>`).join('')}</span></div>
       </div></section>
       <section class="mgroup"><h4>Connection</h4><div class="mlist">
         <div class="mlistrow"><span>Address</span><span class="dim mono">${esc(m.host)}:${m.port}</span></div>
         <div class="mlistrow"><span>Paired</span><span class="dim">${m.pairedAt ? new Date(m.pairedAt).toLocaleDateString() : '–'}</span></div>
-        <label class="mlistrow"><span>SSH target</span><input class="minline right mono" value="${esc(m.ssh || '')}" placeholder="Automatic" onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()})"></label>
+        <label class="mlistrow"><span>SSH target</span><input class="minline right mono" value="${esc(m.ssh || '')}" placeholder="Automatic" onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}, this)"></label>
         <label class="mlistrow"><span>Pair again</span><input name="repair" class="minline right mono" placeholder="code from sudo /usr/local/bin/devdock-agent pair" spellcheck="false"><button class="link-btn" onclick="DevDockViews.machines.repair('${m.id}')">Pair</button></label>
       </div></section>
       <section class="mgroup"><div class="mlist"><button class="mrowbtn danger" onclick="DevDockViews.machines.remove('${m.id}')">${ICON.trash}<b>Remove from DevDock</b></button></div></section>
@@ -1139,7 +1139,12 @@
         if (DevDock.tab === 'machines' && openId === id) render();
       } else if (r) showToast(`Done: ${label}`, 'success');
     },
-    async customize(id, patch) { if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch); render(); },
+    async customize(id, patch, input) {
+      const submitted = input?.value;
+      if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch);
+      else if (input && input.value === submitted) input.value = input.getAttribute('value');
+      render();
+    },
     async pic(id, file) {
       const dataUrl = file ? await resize(file).catch(() => null) : null;
       if (file && !dataUrl) return showToast('That picture couldn\'t be read', 'warn');

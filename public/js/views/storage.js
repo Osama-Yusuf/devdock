@@ -509,10 +509,11 @@
       if (shape && hot !== shape && !document.body.classList.contains('bin-dragging')) { hot = shape; draw(); }
     });
     events.on(list, 'mousedown', e => {
-      const shape = rowShape(e);
-      if (!shape?.path || shape.node.v || e.target.closest('.actions-trigger, .actions-menu')) return;
+      if (e.target.closest('.actions-trigger, .actions-menu')) return;
+      const item = rowBinItem(e.target);
+      if (!item) return;
       e.preventDefault();
-      window.DevDockBin?.drag(e, { path: shape.path, name: shape.node.n, size: shape.node.s, color: shape.fill });
+      window.DevDockBin?.drag(e, item);
     });
     events.on(list, 'mouseleave', () => { hot = null; draw(); });
     events.on(window, 'devdock-bin-change', () => { if (raw) setTree(raw); });
@@ -563,7 +564,7 @@
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
     else if (act === 'copy') copyText(path, 'Path');
-    else if (act === 'bin') { const s = shapes.find(x => x.path === path); if (s) window.DevDockBin?.add({ path, name: s.node.n, size: s.node.s, color: s.fill }); }
+    else if (act === 'bin') { const item = rowBinItem(b); if (item) window.DevDockBin?.add(item); }
     else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : (openGroups.add(v), opening = v); renderClean(); opening = null; }
     else if (act === 'allg') {
       // only what the search shows: Pick all never picks something you can't see
@@ -651,6 +652,12 @@
   }
 
   // the list beside the map: this level's items, biggest first
+  function rowBinItem(target) {
+    const row = target.closest('.st-row');
+    const node = tree?.kids?.[row?.dataset.i];
+    if (!node || !row.dataset.path) return;
+    return { path: row.dataset.path, name: node.n, size: node.s, color: row.querySelector('.st-sw').style.background };
+  }
   function renderList() {
     if (!tree) return;
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
@@ -665,7 +672,7 @@
         ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
         <button data-act="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-act="copy" data-path="${esc(s.path)}">Copy path</button>
         <div class="actions-divider"></div><button class="danger" data-act="bin" data-path="${esc(s.path)}">Add to the bin</button></div>` : '<span></span>';
-      return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${n.d && can && !n.fold && !n.closed ? `data-act="open" data-path="${esc(s.path)}"` : ''}>
+      return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${can ? `data-path="${esc(s.path)}"` : ''} ${n.d && can && !n.fold && !n.closed ? 'data-act="open"' : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
           <div class="st-row-bar"><i style="width:${n.s / max * 100}%;background:${s.fill}"></i></div></div>

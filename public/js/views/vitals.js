@@ -223,7 +223,7 @@ function vitalsPanel(source) {
     const more = data?.count > available ? `Show top ${available} of ${data.count}` : `Show all ${available}`;
     el.className = `hpanel by-${open}`;
     const details = new Map();
-    const regions = Live.regions(true);
+    const regions = Live.regions();
     regions.render(el, `
       <header class="tp-head">
         <div class="subtabs" role="tablist">${Object.entries(METRIC).map(([k, x]) => `<button role="tab" aria-selected="${k === open}" onclick="${V}.show('${k}')">${x.label}</button>`).join('')}</div>

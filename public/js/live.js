@@ -102,6 +102,8 @@ const Live = (() => {
     while (now.length > want.length) live.lastChild.remove();
   }
   function morphElement(o, n) {
+    const slot = n.getAttribute('data-live-slot');
+    if (slot !== null && (o.getAttribute('data-live-slot') !== slot || o.id !== n.id)) o.replaceChildren();
     // tooltip.js moved this one's title to data-tip while it was hovered: keep it there
     if (o.hasAttribute('data-tip') && n.hasAttribute('title')) { n.dataset.tip = n.getAttribute('title'); n.removeAttribute('title'); }
     let changed = false;
@@ -114,7 +116,7 @@ const Live = (() => {
     if (o.nodeName === 'INPUT' && (o.type === 'checkbox' || o.type === 'radio')) o.checked = n.hasAttribute('checked');
     else if (o.nodeName === 'INPUT' && o.type !== 'file' && o !== document.activeElement && o.value !== n.value) o.value = n.value;
     if (o.nodeName === 'OPTION') o.selected = n.hasAttribute('selected');
-    if (!n.hasAttribute('data-live-list') && !n.hasAttribute('data-live-slot')) morph(o, n);
+    if (slot === null && !n.hasAttribute('data-live-list')) morph(o, n);
   }
 
   function markup(node, html) {

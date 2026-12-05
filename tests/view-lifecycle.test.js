@@ -551,3 +551,82 @@ test('Home updates the hero count in place across alert and clear states', () =>
   push(3);
   assert.equal(orb.firstElementChild.textContent, '3');
 });
+
+function openMachine(context, fields) {
+  const machine = { id: 'demo', name: 'Demo', host: 'demo.invalid', status: 'online', ...fields };
+  context.DevDock.sourceData.machines = { machines: [machine] };
+  context.setTab('machines');
+  context.DevDockViews.machines.open(machine.id);
+  return context.DevDockViews.machines;
+}
+
+test('Machine Overview clears the Ports table when its container becomes a live slot', () => {
+  const { context, document } = dashboard();
+  const view = openMachine(context, { scope: { ports: true }, snap: { ports: [{ port: 3000, proto: 'tcp' }] } });
+  view.tab('ports');
+  assert.ok(document.querySelector('#machinesView .scroll table'));
+  view.tab('overview');
+  const slot = document.getElementById('machinePanelSlot');
+  assert.equal(slot.childElementCount, 0);
+  const panel = document.createElement('section');
+  slot.append(panel);
+  context.DevDock.sourceData.machines.machines[0].name = 'Renamed';
+  view.render();
+  assert.equal(document.getElementById('machinePanelSlot').firstChild, panel);
+});
+
+test('expanding a hovered vitals group keeps the displayed order after a rank change', async () => {
+  const { context, document } = dashboard();
+  const processes = [{ name: 'first', pid: 1, cpu: 8, mem: 0 }, { name: 'second', pid: 2, cpu: 2, mem: 0 }];
+  const view = openMachine(context, { snap: { processes } });
+  view.metric('cpu');
+  await settle();
+  const panel = document.querySelector('#machinePanelSlot .hpanel');
+  const rows = () => panel.querySelectorAll('.tp-row').map(row => row.dataset.key);
+  assert.deepEqual(rows(), ['p:first', 'p:second']);
+  processes[1].cpu = 12;
+  context.DevDock.sourceData.machines.machines[0].lastSeen = 2;
+  view.render();
+  await settle();
+  const displayed = rows();
+  panel.dispatchEvent({ type: 'pointerenter' });
+  view.panel.toggle(displayed[0]);
+  assert.deepEqual(rows(), displayed);
+  assert.ok(panel.querySelector('.tp-row').nextElementSibling.classList.contains('tp-procs'));
+});
+
+test('Machine Settings restores a rejected SSH target without reparsing the shell', async () => {
+  const { context, document, run } = dashboard();
+  const view = openMachine(context, { ssh: 'saved' });
+  view.tab('settings');
+  const input = document.querySelector('input[placeholder="Automatic"]');
+  input.value = 'rejected';
+  context.fetch = async () => ({ ok: false, json: async () => ({ error: 'Invalid target' }) });
+  const create = document.createElement;
+  document.createElement = tag => {
+    assert.notEqual(tag, 'template', 'unchanged shell was reparsed');
+    return create(tag);
+  };
+  await run('(function () { return ' + input.getAttribute('onchange') + ' })').call(input);
+  assert.equal(input.value, 'saved');
+});
+
+test('a Storage row too small for a ring still drags to the bin after switching from boxes', async () => {
+  const { context, document, replies } = dashboard();
+  context.DevDock.sourceData.storage = { scan: { at: 1 } };
+  replies.set('/api/sources/storage/freed', { log: [] });
+  replies.set('/api/sources/storage/tree', { path: '/', s: 10000, kids: [{ n: 'large', s: 9999 }, { n: 'tiny', s: 1 }] });
+  context.setTab('storage');
+  const root = document.getElementById('storageView');
+  const mode = v => root.dispatchEvent({ type: 'click', target: root.querySelector(`#stModes [data-v="${v}"]`) });
+  mode('tree');
+  await settle();
+  mode('sun');
+  const list = root.querySelector('#stList');
+  const target = list.querySelector('[data-i="1"] .st-row-name');
+  assert.ok(target);
+  let dragged;
+  context.DevDockBin.drag = (_, item) => { dragged = item; };
+  list.dispatchEvent({ type: 'mousedown', target, button: 0, preventDefault() {} });
+  assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
+});

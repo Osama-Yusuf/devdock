@@ -811,9 +811,9 @@ test('A remote trash refreshes the root and hidden slice at the same scan timest
   const list = document.getElementById('stList');
   const paths = () => list.querySelectorAll('.st-row').map(row => row.dataset.path).filter(Boolean);
   assert.deepEqual(paths(), ['/kept', '/trashed']);
-  const renderList = Object.getOwnPropertyDescriptor(context.Element.prototype, 'innerHTML').set;
+  const renderList = Object.getOwnPropertyDescriptor(context.Element.prototype, 'html').set;
   const renders = [];
-  Object.defineProperty(list, 'innerHTML', { set(html) { renders.push(html); renderList.call(this, html); } });
+  Object.defineProperty(list, 'html', { set(html) { renders.push(html); renderList.call(this, html); } });
   replies.set(endpoint, { path: '/', s: 60e9, kids: [kept] });
   push(60e9);
   await settle();
@@ -1375,4 +1375,78 @@ test('leaving Storage cancels animation frames and ignores a late scan until ret
   await settle();
   assert.ok(canvas === root.querySelector('canvas'));
   assert.deepEqual(root.querySelectorAll('.st-row[data-path]').map(row => row.dataset.path), ['/new']);
+});
+
+test('Duplicates keeps its results and picks across a visit, even if the return poll fails', async () => {
+  const { context, document, replies } = dashboard();
+  const host = document.createElement('div');
+  document.body.append(host);
+  replies.set('/api/sources/storage/dupes', { at: 1, groups: [{ id: 'g', size: 2e6, files: [{ path: '/a/x', mtime: 1 }, { path: '/b/x', mtime: 2 }] }] });
+  context.DevDockDupes.show(host);
+  await settle(); await settle();
+  assert.ok(host.querySelector('.dp-g'));
+  context.DevDockDupes.unmount(true);
+  const fetch = context.fetch;
+  context.fetch = async () => ({ ok: false, json: async () => ({}) });
+  context.DevDockDupes.show(host);
+  host.dispatchEvent({ type: 'change', target: { dataset: { dpPick: '/a/x' }, checked: true } });
+  assert.ok(host.querySelector('.dp-g'));
+  await settle(); await settle();
+  assert.ok(host.querySelector('.dp-g'));
+  context.fetch = fetch;
+});
+
+test('holding ⌘ across a tab switch keeps the shortcut badges up', () => {
+  const { document } = dashboard();
+  const key = (key, extra) => document.dispatchEvent({ type: 'keydown', key, code: 'Digit' + key, metaKey: true, shiftKey: false, target: document.body, preventDefault() {}, ...extra });
+  key('Meta', { code: 'MetaLeft' });
+  assert.ok(document.querySelectorAll('.kbd-badge').length);
+  key('3');
+  assert.ok(document.querySelectorAll('.kbd-badge').length);
+});
+
+test('switching tabs from the search box keeps typing in search', () => {
+  const { document } = dashboard();
+  const go = key => document.dispatchEvent({ type: 'keydown', key, code: 'Digit' + key, metaKey: true, shiftKey: false, target: document.body, preventDefault() {} });
+  const search = document.getElementById('searchInput');
+  search.focus();
+  go('3');
+  assert.equal(document.activeElement, search);
+});
+
+test('Storage bin drops its pop and shake classes when the tab is left', () => {
+  const { context, document } = dashboard();
+  const host = document.createElement('div');
+  context.DevDockBin.mount(host);
+  const bin = host.querySelector('.bin');
+  bin.classList.add('pop', 'shake');
+  context.DevDockBin.unmount();
+  assert.ok(!bin.classList.contains('pop') && !bin.classList.contains('shake'));
+});
+
+test('revealRow clears the target tab saved search', () => {
+  const { context, document } = dashboard();
+  const search = document.getElementById('searchInput');
+  context.setTab('sessions');
+  search.value = 'nothing-matches';
+  context.setTab('home');
+  context.revealRow('sessions', 'demo', 'demo');
+  assert.equal(search.value, '');
+});
+
+test('returning to Storage reuses a completed tree load', async () => {
+  const { context, replies } = dashboard();
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'a', s: 9 }] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.DevDock.sourceData.storage = { scan: { at: 1 }, disk: { total: 100, free: 80, data: 20 } };
+  const fetch = context.fetch;
+  let trees = 0;
+  context.fetch = (url, ...rest) => { if (url.endsWith('/tree')) trees++; return fetch(url, ...rest); };
+  context.setTab('storage');
+  await settle(); await settle();
+  context.setTab('home');
+  context.setTab('storage');
+  await settle();
+  assert.equal(trees, 1);
 });

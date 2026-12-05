@@ -51,7 +51,10 @@
     if (mod && !e.repeat && shown !== mod && !blocked()) show(mod);
   });
   document.addEventListener('keyup', e => { if (MOD[e.key]) hide(); });
-  document.addEventListener('devdock:leave', hide);
+  // a tab switch with the modifier still down: badge the new tab
+  let resume = null;
+  document.addEventListener('devdock:leave', () => { resume = shown; hide(); });
+  document.addEventListener('devdock:enter', () => { if (resume) show(resume); resume = null; });
   window.addEventListener('blur', hide);
   document.addEventListener('mousedown', hide);
 })();

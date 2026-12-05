@@ -1394,6 +1394,8 @@
         if (state.focus?.isConnected && (!focused || focused === document.body || tabFocused)) {
           state.focus.focus({ preventScroll: true });
           if (state.caret) searchInput.setSelectionRange(...state.caret);
+        } else if (active === searchInput && (!focused || focused === document.body)) {
+          searchInput.focus({ preventScroll: true });
         } else if (tabFocused) {
           $('tabs').querySelector(`[data-tab="${next}"]`)?.focus({ preventScroll: true });
         }
@@ -1405,7 +1407,7 @@
     // Views re-render on every refresh, so the highlight is re-applied until it fades.
     // A key ending in ':' matches as a prefix (Servers rows are pid:port).
     window.revealRow = (tab, key, name, then) => {
-      if (DevDock.tab !== tab) setTab(tab);
+      if (DevDock.tab !== tab) { tabState[tab].search = ''; setTab(tab); }
       then?.();
       const root = tabState[tab].root;
       const find = () => [...root.querySelectorAll('tr[data-key]')].find(r => r.offsetParent && (r.dataset.key === key || (key.endsWith(':') && r.dataset.key.startsWith(key))));

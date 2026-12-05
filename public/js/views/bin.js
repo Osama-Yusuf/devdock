@@ -177,7 +177,7 @@
       document.querySelectorAll('.bin-ghost').forEach(ghost => ghost.remove());
       visit++;
       clearTimeout(el?._r);
-      el?.classList.remove('checking', 'refused');
+      el?.classList.remove('checking', 'refused', 'pop', 'shake');
       el = null; onDone = null;
     },
     drag: start,

@@ -92,14 +92,16 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, loading = false, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     loadedAt = S().scan?.at;
     loadedScanned = S().scan?.scanned;
     const n = ++loads, path = focus;
+    loading = true;
     const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path, depth: 4 }), sourceAction('storage', 'clean')]);
     if (loads !== n) return;
+    loading = false;
     if (path === focus) {
       if (!t && focus !== '/') { focus = '/'; return load(); }
       setTree(t);
@@ -997,7 +999,7 @@
       view.querySelector('#stTip').hidden = true;
       if (hot) { hot = null; highlight(); }
       canvas = ctx = dragSrc = null;
-      loadedAt = 0;
+      if (loading) loadedAt = loading = 0; // a cancelled load fetches again on return
     },
     release() {
       const surface = view.querySelector('#stCanvas');

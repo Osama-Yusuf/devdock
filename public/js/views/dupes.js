@@ -159,12 +159,13 @@
 
   window.DevDockDupes = {
     show(host) {
-      if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); el.addEventListener('change', onChange); }
+      if (el !== host) { if (el) this.unmount(); el = host; el.addEventListener('click', onClick); el.addEventListener('change', onChange); }
       if (st) paint();
       poll();
     },
     unmount(keepDOM = false) {
-      request++; clearTimeout(timer); st = null; picks.clear();
+      request++; clearTimeout(timer);
+      if (!keepDOM) { st = null; picks.clear(); }
       el?.removeEventListener('click', onClick);
       el?.removeEventListener('change', onChange);
       if (!keepDOM) el?.replaceChildren();

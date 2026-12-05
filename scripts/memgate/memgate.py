@@ -1,7 +1,7 @@
 """Measure two releases under the same WKWebView workload."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import json
 import math
 import os
@@ -107,18 +107,28 @@ def footprint(pid, web):
     return tuple(value / 2**20 for value in (int(total[1]), js, gfx))
 
 
-def measure(binary, resources):
+@contextmanager
+def demo_server(binary, resources):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         root = Path(tmp)
         port = free_port()
-        env = dict(os.environ, DEVDOCK_DEMO="1", DEVDOCK_DATA=tmp,
+        env = dict(os.environ, HOME=tmp, CFFIXED_USER_HOME=tmp, DEVDOCK_DEMO="1", DEVDOCK_DATA=tmp,
+                   DEVDOCK_SETTINGS=str(root / "settings.json"), DEVDOCK_STORAGE_ROOT=tmp,
                    DEVDOCK_PORT=str(port), DEVDOCK_RES=str(resources.resolve()))
         server = launch(stack, [binary.resolve(), "serve"], root / "serve.log", env)
         url = wait_log(server, root / "serve.log", rf"http://[^/\s]+:{port}/__auth/\S+", 20, "serve")
-        log = root / "probe.log"
+        yield stack, server, url, root / "probe.log"
+
+
+def start_probe(stack, binary, url, script, options, log, pre=""):
+    return launch(stack, [binary, url, "--pre", "window.__DEVDOCK_APP__=true;" + pre,
+                          "--js", script, *options], log)
+
+
+def measure(binary, resources):
+    with demo_server(binary, resources) as (stack, server, url, log):
         with STARTING:
-            probe = launch(stack, [PROBE, url, "--seconds", "480", "--gc", "60",
-                                   "--pre", "window.__DEVDOCK_APP__=true", "--js", TOUR], log)
+            probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "480", "--gc", "60"], log)
             ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
         wait_log(probe, log, "^tour complete$", 120, "demo tour")
         wait_log(probe, log, "^gc complete$", 120, "warm-up")
@@ -138,14 +148,19 @@ def measure(binary, resources):
         return samples
 
 
+def growth_rate(samples, column, seconds):
+    """Median pairwise growth per time unit, using actual monotonic timestamps."""
+    return median(seconds * (b[column] - a[column]) / (b[0] - a[0])
+                  for i, a in enumerate(samples) for b in samples[i+1:])
+
+
 def summarize(runs):
     totals, js, gfx, slopes = [], [], [], []
     for run in runs:
         totals.append(median(s[1] for s in run))
         js.append(median(s[2] for s in run))
         gfx.append(median(s[3] for s in run))
-        slopes.append(median(60 * (b[2] - a[2]) / (b[0] - a[0])
-                             for i, a in enumerate(run) for b in run[i+1:]))
+        slopes.append(growth_rate(run, 2, 60))
     samples = [s[1] for run in runs for s in run]
     center = median(samples)
     noise = max(max(totals) - min(totals), 1.4826 * median(abs(x - center) for x in samples))

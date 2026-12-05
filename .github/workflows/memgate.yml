@@ -48,12 +48,12 @@ jobs:
       - name: Prepare runtime resources
         run: |
           for tree in . base; do
-            (cd "$tree" && npm ci --ignore-scripts && npm run build:pickers && npm run build:info && npm run build:key)
+            sh scripts/memgate/build.sh prepare "$tree"
           done
       - name: Build base release
         if: steps.binary.outputs.cache-hit != 'true'
         run: |
-          (cd base/src-tauri && cargo build --release)
+          sh scripts/memgate/build.sh release base
           mkdir -p base-bin
           cp base/src-tauri/target/release/devdock base-bin/devdock
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -62,8 +62,7 @@ jobs:
           path: base-bin/devdock
           key: ${{ steps.binary.outputs.cache-primary-key }}
       - name: Build head release
-        working-directory: src-tauri
-        run: cargo build --release
+        run: sh scripts/memgate/build.sh release .
       - name: Measure memory
         run: |
           swiftc -O scripts/memgate/probe.swift -o scripts/memgate/probe

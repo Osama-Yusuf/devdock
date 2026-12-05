@@ -11,47 +11,47 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="sparkGradients"></defs></svg>
   <div class="titlebar" data-tauri-drag-region></div>
   <script>window.__DEVDOCK_APP__ && document.documentElement.classList.add('app')</script>
+  <div id="navSentinel" aria-hidden="true"></div>
   <div class="card">
     <div class="inner">
       <!-- Header -->
-      <div class="card-header">
-        <div class="logo-area">
-          <div class="logo">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <rect x="3" y="4" width="12" height="2.5" rx="1.2" fill="#fff" opacity="0.9"/>
-              <rect x="3" y="9" width="18" height="2.5" rx="1.2" fill="#22c55e"/>
-              <rect x="3" y="14" width="8" height="2.5" rx="1.2" fill="#fff" opacity="0.4"/>
-              <rect x="3" y="19" width="14" height="2.5" rx="1.2" fill="#fff" opacity="0.2"/>
-            </svg>
-          </div>
-          <nav class="tabs" id="tabs" role="tablist">
-            <button role="tab" data-kbd="⌘1" data-tab="home" aria-label="Home" title="Home  ⌘1"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg><span class="tab-label">Home</span></button>
-            <button role="tab" data-kbd="⌘2" data-tab="servers" aria-label="Ports" title="Ports: what's listening on this Mac  ⌘2"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span class="tab-label">Ports</span></button>
-            <button role="tab" data-kbd="⌘3" data-tab="sessions" aria-label="Sessions" title="Terminal sessions  ⌘3"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="6 9 9 12 6 15"/><line x1="12" y1="15" x2="17" y2="15"/></svg><span class="tab-label">Sessions</span></button>
-            <button role="tab" data-kbd="⌘4" data-tab="containers" aria-label="Containers" title="Containers  ⌘4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><polyline points="3 8 12 13 21 8"/><line x1="12" y1="13" x2="12" y2="21"/></svg><span class="tab-label">Containers</span></button>
-            <button role="tab" data-kbd="⌘5" data-tab="apps" aria-label="Apps" title="Apps  ⌘5"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="tab-label">Apps</span></button>
-            <button role="tab" data-kbd="⌘6" data-tab="coding" aria-label="Agents" title="Coding agents  ⌘6"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span class="tab-label">Agents</span></button>
-            <button role="tab" data-kbd="⌘7" data-tab="machines" aria-label="Machines" title="Machines  ⌘7"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg><span class="tab-label">Machines</span></button>
-            <button role="tab" data-kbd="⌘8" data-tab="storage" aria-label="Storage" title="Storage: what fills your disk  ⌘8"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg><span class="tab-label">Storage</span></button>
-          </nav>
-          <div class="stats-left" data-view="servers">
-            <div class="stat">
-              <span class="stat-value" id="count">0</span>
-              <span class="stat-label">listeners</span>
-            </div>
-            <div class="runtime-pills" id="runtimePills"></div>
-            <span class="transient-pill" id="transientBtn" style="display:none;"></span>
-            <button class="idle-btn" id="idleBtn" style="display:none;" title="Project servers with no real CPU activity past the idle threshold. Click to kill them."></button>
-            <button class="orphan-btn" id="orphanBtn" style="display:none;" title="Dev servers whose terminal or agent session is gone. Click to kill them."></button>
-          </div>
-          <div class="stats-left" id="viewStats" data-view="sessions containers apps coding machines"></div>
+      <header class="card-header" id="dashboardHeader">
+        <div class="logo">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="4" width="12" height="2.5" rx="1.2" fill="#fff" opacity="0.9"/>
+            <rect x="3" y="9" width="18" height="2.5" rx="1.2" fill="#22c55e"/>
+            <rect x="3" y="14" width="8" height="2.5" rx="1.2" fill="#fff" opacity="0.4"/>
+            <rect x="3" y="19" width="14" height="2.5" rx="1.2" fill="#fff" opacity="0.2"/>
+          </svg>
         </div>
+        <nav class="tabs" id="tabs" role="tablist" aria-label="Dashboard views">
+          <span class="tab-indicator" id="tabIndicator" aria-hidden="true"></span>
+          <button role="tab" data-kbd="⌘1" data-tab="home" aria-label="Home" title="Home  ⌘1"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg><span class="tab-label">Home</span></button>
+          <button role="tab" data-kbd="⌘2" data-tab="servers" aria-label="Ports" title="Ports: what's listening on this Mac  ⌘2"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span class="tab-label">Ports</span></button>
+          <button role="tab" data-kbd="⌘3" data-tab="sessions" aria-label="Sessions" title="Terminal sessions  ⌘3"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="6 9 9 12 6 15"/><line x1="12" y1="15" x2="17" y2="15"/></svg><span class="tab-label">Sessions</span></button>
+          <button role="tab" data-kbd="⌘4" data-tab="containers" aria-label="Containers" title="Containers  ⌘4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><polyline points="3 8 12 13 21 8"/><line x1="12" y1="13" x2="12" y2="21"/></svg><span class="tab-label">Containers</span></button>
+          <button role="tab" data-kbd="⌘5" data-tab="apps" aria-label="Apps" title="Apps  ⌘5"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="tab-label">Apps</span></button>
+          <button role="tab" data-kbd="⌘6" data-tab="coding" aria-label="Agents" title="Coding agents  ⌘6"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span class="tab-label">Agents</span></button>
+          <button role="tab" data-kbd="⌘7" data-tab="machines" aria-label="Machines" title="Machines  ⌘7"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg><span class="tab-label">Machines</span></button>
+          <button role="tab" data-kbd="⌘8" data-tab="storage" aria-label="Storage" title="Storage: what fills your disk  ⌘8"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg><span class="tab-label">Storage</span></button>
+        </nav>
+        <div class="stats-left" data-view="servers">
+          <div class="stat">
+            <span class="stat-value" id="count">0</span>
+            <span class="stat-label">listeners</span>
+          </div>
+          <div class="runtime-pills" id="runtimePills"></div>
+          <span class="transient-pill" id="transientBtn" style="display:none;"></span>
+          <button class="idle-btn" id="idleBtn" style="display:none;" title="Project servers with no real CPU activity past the idle threshold. Click to kill them."></button>
+          <button class="orphan-btn" id="orphanBtn" style="display:none;" title="Dev servers whose terminal or agent session is gone. Click to kill them."></button>
+        </div>
+        <div class="stats-left" id="viewStats" data-view="sessions containers apps coding machines"></div>
         <div class="header-actions">
           <button class="badge badge-update" id="updateBadge" style="display:none;" title="The update is downloaded and verified. DevDock restarts in a second."></button>
           <div class="badge badge-offline" id="offlineBadge" style="display:none;" title="Lost connection to the DevDock server. Retrying every 2s."><span class="badge-dot"></span> Reconnecting…</div>
 
 
-          <div class="icon-group">
+          <div class="icon-group" role="group" aria-label="Dashboard actions">
           <!-- History -->
           <button class="btn-icon" id="historyBtn" data-view="servers" title="Port history" onclick="window.location.href='/history'">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -91,8 +91,7 @@
           </button>
           </div>
         </div>
-      </div>
-
+      </header>
 
       <!-- Search & filter -->
       <div class="search-filter-row">

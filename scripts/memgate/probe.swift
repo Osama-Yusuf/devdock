@@ -53,6 +53,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
+if #available(macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
 config.userContentController.addUserScript(WKUserScript(source: pre, injectionTime: .atDocumentStart,
                                                        forMainFrameOnly: true))
 if let server = profilePID {
@@ -60,11 +61,18 @@ if let server = profilePID {
                                                        name: "perfSample")
 }
 let pool = config.processPool
-let frame = NSRect(x: -6000, y: -6000, width: 1400, height: 850)
+guard let screen = NSScreen.main else { fail("no screen for the WebKit probe") }
+let frame = NSRect(origin: screen.visibleFrame.origin, size: NSSize(width: 1400, height: 850))
 let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 let view = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
 window.contentView = view
-window.orderBack(nil)
+// Keep the page on-screen even behind a maximized app, without taking input or focus.
+window.alphaValue = 0.02
+window.ignoresMouseEvents = true
+window.hasShadow = false
+window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+window.level = .floating
+window.orderFrontRegardless()
 
 func signalEvent(_ event: String) {
     print(event)
@@ -136,7 +144,9 @@ final class Navigation: NSObject, WKNavigationDelegate {
         webView.callAsyncJavaScript(js,
                                     arguments: [:], in: nil, in: .page) { result in
             switch result {
-            case .failure(let error): fail("post-load JavaScript failed: " + error.localizedDescription)
+            case .failure(let error):
+                let message = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                fail("post-load JavaScript failed: " + (message ?? error.localizedDescription))
             case .success(let value):
                 if profilePID != nil {
                     guard let metrics = value as? [String: Any],

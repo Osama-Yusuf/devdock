@@ -34,8 +34,30 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
-def build(step, tree, *options):
-    subprocess.run(["sh", HERE / "build.sh", step, tree, *options], check=True)
+def prepare(tree):
+    subprocess.run(["sh", HERE / "build.sh", "prepare", tree], check=True)
+
+
+def release_key(toolchain, env):
+    settings = {k: v for k, v in env.items()
+                if k.startswith(("CARGO_", "RUSTC", "RUSTUP_", "CC_", "CXX_", "CFLAGS_", "CXXFLAGS_"))
+                or k in ("RUSTFLAGS", "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "SDKROOT",
+                         "MACOSX_DEPLOYMENT_TARGET", "DEVELOPER_DIR")}
+    return hashlib.sha256(toolchain + b"\0" + json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def release_binary(tree, target):
+    output = subprocess.check_output(["sh", HERE / "build.sh", "release", tree, "--target-dir", target,
+                                      "--bin", "devdock", "--message-format=json-render-diagnostics"], text=True)
+    binaries = {Path(msg["executable"]) for msg in map(json.loads, output.splitlines())
+                if msg["reason"] == "compiler-artifact" and msg["target"]["name"] == "devdock"
+                and "bin" in msg["target"]["kind"] and msg.get("executable")}
+    if len(binaries) != 1:
+        raise RuntimeError(f"expected one devdock executable from Cargo in {tree}, got {binaries}")
+    binary = binaries.pop()
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f"Cargo reported an unusable executable: {binary}")
+    return binary
 
 
 @contextmanager
@@ -53,21 +75,18 @@ def builds(ref):
             base = Path(tmp) / "base"
             git("worktree", "add", "--detach", str(base), commit)
             try:
-                build("prepare", base)
+                prepare(base)
                 toolchain = subprocess.check_output(["rustc", "-vV"], cwd=base / "src-tauri")
-                cache_bin = CACHE / commit / hashlib.sha256(toolchain).hexdigest()[:16] / "devdock"
+                cache_bin = CACHE / commit / release_key(toolchain, os.environ) / "devdock"
                 if not cache_bin.is_file():
-                    target = CACHE / "base-target"
-                    build("release", base, "--target-dir", target)
+                    base_bin = release_binary(base, CACHE / "base-target")
                     cache_bin.parent.mkdir(parents=True, exist_ok=True)
-                    staged = shutil.copy2(target / "release/devdock", Path(tmp) / "devdock")
+                    staged = shutil.copy2(base_bin, Path(tmp) / "devdock")
                     os.replace(staged, cache_bin)
                 else:
                     print("Using cached base release", flush=True)
-                build("prepare", ROOT)
-                head_target = ROOT / "src-tauri/target"
-                build("release", ROOT, "--target-dir", head_target)
-                head_bin = head_target / "release/devdock"
+                prepare(ROOT)
+                head_bin = release_binary(ROOT, ROOT / "src-tauri/target")
                 probe = CACHE / "probe"
                 subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
                 yield {"base": (cache_bin, base), "head": (head_bin, ROOT)}, probe
@@ -152,7 +171,7 @@ def measure(build, probe, tabs, warmup, seconds):
         child = start_probe(stack, probe, url, script,
                             ["--profile-pid", str(server.pid), "--seconds", str(timeout + 5)], log,
                             pre=f"localStorage.setItem('devdock:tab', {json.dumps(tabs[0])});")
-        wait_log(child, log, "^tour complete$", timeout, "scenario")
+        wait_log(child, log, "^tour complete$", timeout, "scenario " + ", ".join(tabs))
         if server.poll() is not None:
             raise RuntimeError("demo server exited during profile")
         return parse_run(log.read_text(), warmup, seconds, gc_every)
@@ -316,7 +335,45 @@ def test_long_comparison(limits):
     assert "FAIL tab-cycle slope +6.000 MB/h" in output.getvalue()
 
 
+def test_release_settings():
+    from unittest.mock import patch
+
+    defaults = release_key(b"rustc", {})
+    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_RELEASE_LTO",
+                "CARGO_BUILD_TARGET", "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"):
+        assert defaults != release_key(b"rustc", {key: "value"})
+    assert defaults != release_key(b"different rustc", {})
+
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp)
+        binary = target / "triple/release/devdock"
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+        artifact = dict(reason="compiler-artifact", executable=str(binary),
+                        target={"name": "devdock", "kind": ["bin"]})
+        messages = [dict(artifact, executable=str(target / "helper"),
+                         target={"name": "build-script-build", "kind": ["custom-build"]}),
+                    dict(artifact, executable=None), artifact, {"reason": "build-finished"}]
+        with patch("subprocess.check_output", return_value="\n".join(map(json.dumps, messages))):
+            assert release_binary(ROOT, target) == binary
+
+
+def live_self_test(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe"
+        subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
+        present = available(ROOT)
+        tabs = [tab for tab in TABS if tab in present]
+        for scenario in [[tab] for tab in tabs] + [tabs]:
+            name = scenario[0] if len(scenario) == 1 else "tab-cycle"
+            metrics = measure((binary, ROOT), probe, scenario, 0, max(1, 2 * len(scenario) - 2))
+            print(f"{name}: {metrics['nodes']} DOM nodes", flush=True)
+
+
 def self_test():
+    test_release_settings()
+    subprocess.run(["node", "--test", "--test-name-pattern=perfcheck readiness",
+                    ROOT / "tests/view-lifecycle.test.js"], check=True)
     limits = {k: default for k, (default, _) in LIMITS.items()}
     test_quick_comparison(limits)
     test_long_comparison(limits)
@@ -374,7 +431,10 @@ def main():
     p.set_defaults(mode="normal")
     p.add_argument("--base", metavar="REF", help="exact base ref (default: merge-base of HEAD and origin/main)")
     p.add_argument("--runs", type=int, help="paired repetitions per scenario")
-    p.add_argument("--self-test", action="store_true")
+    tests = p.add_mutually_exclusive_group()
+    tests.add_argument("--self-test-live", type=Path, metavar="BINARY",
+                       help="smoke-test each scenario with a local release and report live WKWebView DOM counts")
+    tests.add_argument("--self-test", action="store_true")
     for k, (default, unit) in LIMITS.items():
         env = "PERFCHECK_" + k.upper()
         p.add_argument("--" + k.replace("_", "-"), dest=k, type=float, default=os.getenv(env, str(default)),
@@ -387,6 +447,9 @@ def main():
         return 0
     if sys.platform != "darwin":
         p.error("live profiling requires macOS")
+    if a.self_test_live:
+        live_self_test(a.self_test_live)
+        return 0
     return compare(a)
 
 

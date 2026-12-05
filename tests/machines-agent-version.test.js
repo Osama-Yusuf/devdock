@@ -10,14 +10,15 @@ function renderSettings(agentVersion, latestAgentVersion) {
 
 function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const elements = {
-    machinesView: { contains: () => false },
+    machinesView: { contains: () => false, querySelectorAll: () => [], querySelector: () => null, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; } },
     appVersion: { textContent: '9.0.0' },
     viewStats: {},
     viewTools: {},
   };
   const views = {};
   const source = { machines: [machine], latestAgentVersion };
-  runInNewContext(readFileSync(require.resolve('../public/js/views/machines.js'), 'utf8'), {
+  const read = f => readFileSync(require.resolve(f), 'utf8');
+  runInNewContext(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
     DevDock: { tab: 'machines', sourceData: { machines: source } },
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
@@ -27,6 +28,7 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
     esc: String,
     timeAgo: String,
     setViewResult() {},
+    setTimeout, clearTimeout,
     ...globals,
   });
   views.machines.open(machine.id);

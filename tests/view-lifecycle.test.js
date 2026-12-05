@@ -1,0 +1,1051 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { Session } = require('node:inspector');
+
+const publicDir = path.join(__dirname, '../public');
+const read = file => fs.readFileSync(path.join(publicDir, file), 'utf8');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+// A DOM for the dashboard's mounting paths. Listener registrations count until explicitly
+// removed, including on detached nodes. Timers, animation frames and observations count
+// independently of the DOM. Network reads always return synthetic fixtures.
+function dashboard() {
+  const listeners = new Map(), observations = new Set(), timers = new Map(), collections = [];
+  let nextId = 0;
+  const schedule = type => fn => { timers.set(++nextId, { type, fn }); return nextId; };
+  class Target {
+    addEventListener(type, fn, options) {
+      if (options?.signal?.aborted) return;
+      if (!listeners.has(this)) listeners.set(this, new Map());
+      const events = listeners.get(this);
+      if (!events.has(type)) events.set(type, new Set());
+      events.get(type).add(fn);
+      options?.signal?.addEventListener('abort', () => this.removeEventListener(type, fn), { once: true });
+    }
+    removeEventListener(type, fn) {
+      const events = listeners.get(this);
+      events?.get(type)?.delete(fn);
+      if (!events?.get(type)?.size) events?.delete(type);
+      if (!events?.size) listeners.delete(this);
+    }
+    dispatchEvent(event) {
+      for (const fn of listeners.get(this)?.get(event.type) || []) fn.call(this, event);
+    }
+  }
+  class Observer {
+    observe(node) { observations.add(this); (this.targets ||= new Set()).add(node); }
+    disconnect() { observations.delete(this); this.targets?.clear(); }
+  }
+  class Node extends Target {
+    constructor(tag) {
+      super();
+      this.nodeName = tag.toUpperCase();
+      this.nodeType = 1;
+      this.children = [];
+      this.attrs = {};
+      this.style = { setProperty() {} };
+      this.dataset = {};
+      this.value = this.textContent = this.className = '';
+      this.classList = {
+        contains: name => this.className.split(/\s+/).includes(name),
+        add: (...names) => { this.className = [...new Set([...this.className.split(/\s+/), ...names])].join(' ').trim(); },
+        remove: (...names) => { this.className = this.className.split(/\s+/).filter(n => !names.includes(n)).join(' '); },
+        toggle: (name, on) => on ? this.classList.add(name) : this.classList.remove(name),
+      };
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === 'class') this.className = v;
+      if (k === 'id') this.id = v;
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    hasAttribute(k) { return k in this.attrs; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
+    get childNodes() { return this.children; }
+    get childElementCount() { return this.children.length; }
+    get firstChild() { return this.children[0]; }
+    get firstElementChild() { return this.firstChild; }
+    get lastElementChild() { return this.children.at(-1); }
+    get lastChild() { return this.lastElementChild; }
+    get nextElementSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] || null; }
+    get previousElementSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) - 1] || null; }
+    get parentElement() { return this.parentNode; }
+    get isConnected() { return document.contains(this); }
+    get tHead() { return this.querySelector('thead'); }
+    get tBodies() { return this.querySelectorAll('tbody'); }
+    get rows() { return this.children; }
+    get cells() { return this.children; }
+    insertAdjacentHTML(position, html) {
+      const fragment = new Node('fragment');
+      fragment.innerHTML = html;
+      for (const child of [...fragment.children]) this.appendChild(child);
+    }
+    appendChild(n) { return this.insertBefore(n, null); }
+    append(...nodes) { for (const n of nodes) this.appendChild(n); }
+    insertBefore(n, next) {
+      n.remove();
+      this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, n);
+      n.parentNode = this;
+      return n;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+      this.parentNode = null;
+    }
+    replaceChildren() { for (const n of [...this.children]) n.remove(); }
+    replaceChild(n, old) { this.insertBefore(n, old); old.remove(); }
+    contains(n) { return !!n && (n === this || this.contains(n.parentNode)); }
+    matches(selector) {
+      const parts = selector.match(/^[\w-]+|[.#][\w-]+|\[[\w-]+(?:="?[\w-]+"?)?\]/g) || [];
+      return parts.join('') === selector && parts.every(p => {
+        if (p[0] === '#') return this.id === p.slice(1);
+        if (p[0] === '.') return this.classList.contains(p.slice(1));
+        if (p[0] !== '[') return this.nodeName === p.toUpperCase();
+        const [key, value] = p.slice(1, -1).replaceAll('"', '').split('=');
+        return this.hasAttribute(key) && (value === undefined || this.getAttribute(key) === value);
+      });
+    }
+    closest(selector) {
+      return selector.split(',').some(s => this.matches(s.trim())) ? this : this.parentNode?.closest(selector);
+    }
+    querySelectorAll(selector) {
+      const result = [];
+      const descend = (node, parts) => {
+        for (const c of node.children) {
+          if (c.matches(parts[0])) {
+            if (parts.length === 1) result.push(c); else descend(c, parts.slice(1));
+          }
+          descend(c, parts);
+        }
+      };
+      for (const part of selector.split(',')) descend(this, part.trim().split(/\s+/));
+      return result;
+    }
+    querySelector(s) { return this.querySelectorAll(s)[0] || null; }
+    get innerHTML() {
+      return this.children.map(child => {
+        const attrs = Object.entries(child.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+        return `<${child.nodeName.toLowerCase()}${attrs}>${child.innerHTML}</${child.nodeName.toLowerCase()}>`;
+      }).join('');
+    }
+    set innerHTML(html) {
+      this.replaceChildren();
+      const stack = [this.content || this];
+      for (const [, end, tag, attrs] of html.matchAll(/<(\/?)([\w-]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/g)) {
+        if (end) { if (stack.at(-1).nodeName === tag.toUpperCase()) stack.pop(); continue; }
+        const n = new Node(tag);
+        for (const [, key, value] of attrs.matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) n.setAttribute(key, value || '');
+        stack.at(-1).appendChild(n);
+        if (!attrs.endsWith('/') && !['img','input','link','meta','br','hr','stop'].includes(tag)) stack.push(n);
+      }
+    }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
+    getContext() { return new Proxy({}, { get: () => () => ({ width: 1, addColorStop() {} }) }); }
+  }
+  const document = new Node('document');
+  document.createElement = tag => {
+    const node = new Node(tag);
+    if (tag === 'template') node.content = new Node('fragment');
+    return node;
+  };
+  document.innerHTML = read('index.html').replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
+  document.body = document.querySelector('body');
+  document.head = document.querySelector('head');
+  document.documentElement = document.querySelector('html');
+  document.getElementById = id => document.querySelector('#' + id);
+  document.hasFocus = () => true;
+  const replies = new Map();
+  const context = vm.createContext(new Target());
+  Object.assign(context, {
+    window: context, document, location: { search: '', hash: '' }, URLSearchParams,
+    performance, devicePixelRatio: 1, matchMedia: () => ({ matches: false }),
+    localStorage: { getItem: () => null, setItem() {} }, scrollTo() {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    MutationObserver: Observer, ResizeObserver: Observer, AbortController, Event, CustomEvent,
+    setTimeout: schedule('timeout'), setInterval: schedule('interval'), requestAnimationFrame: schedule('frame'),
+    clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
+    cancelAnimationFrame: id => timers.delete(id), queueMicrotask,
+    fetch: async url => ({ ok: true, json: async () => replies.get(url) ?? {} }),
+    Element: Node,
+  });
+  const run = js => vm.runInContext(js, context);
+  // Capture long-lived collections when the real modules initialize. Render-local maps are
+  // intentionally ephemeral and aren't rooted by the test.
+  let registering = true;
+  for (const [name, Type] of Object.entries({ Map, Set })) {
+    context[name] = class extends Type {
+      constructor(entries) { super(entries); if (registering) collections.push(this); }
+    };
+  }
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'dashboard', 'selection', ...[
+    'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage',
+  ].map(v => 'views/' + v), 'agents']) {
+    vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
+  }
+  registering = false;
+  const counts = () => ({
+    listeners: [...listeners.values()].flatMap(events => [...events.values()]).reduce((n, set) => n + set.size, 0),
+    observers: observations.size,
+    timeouts: [...timers.values()].filter(t => t.type === 'timeout').length,
+    intervals: [...timers.values()].filter(t => t.type === 'interval').length,
+    frames: [...timers.values()].filter(t => t.type === 'frame').length,
+    sizes: collections.map(c => c.size),
+  });
+  return { context, document, replies, counts, run };
+}
+
+test('repeated dashboard tab visits release mounted resources and cached rows', async () => {
+  const { context, document, replies, counts, run } = dashboard();
+  const tabs = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage'];
+  const source = context.DevDock.sourceData;
+  source.home = { items: [] };
+  source.sessions = { muxes: [], sessions: [{ key: 'demo', name: 'demo', mux: 'tmux', agents: [], ports: [] }] };
+  source.apps = { apps: [{ pid: '42', name: 'Demo', kind: 'app', processes: [], ports: [], cpu: 1, memMB: 10 }] };
+  source.machines = { machines: [{ id: 'demo', name: 'Demo', host: 'demo.invalid', status: 'online', scope: { ports: true }, snap: { ports: [] } }] };
+  source.containers = {
+    available: true, images: [], volumes: [], buildCache: { size: 0 },
+    containers: [{ id: 'demo', name: 'Demo', image: 'demo', state: 'running', size: 10, ports: [] }],
+    reclaimable: Object.fromEntries(['containers', 'images', 'volumes', 'build', 'dangling'].map(k => [k, { size: 0, count: 0 }])),
+  };
+  source.storage = { scan: { at: 1 } };
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'first', s: 4 }, { n: 'second', s: 5 }] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  replies.set('/api/sources/coding/worktrees', { worktrees: [] });
+  replies.set('/api/sources/home/top', {
+    by: 'cpu', total: { cpu: 1 },
+    groups: [{ key: 'demo', kind: 'process', name: 'Demo', pid: '42', cpu: 1, pids: ['42'], procs: [] }],
+  });
+  run(`allPorts = [{ pid: '42', port: 3000, runtime: 'node', runtimeName: 'Node', command: 'node' }];
+       portsLoaded = true; runtimeFilter.value = 'all'; setTab('servers')`);
+  const baseline = counts();
+  const detached = [];
+
+  for (let cycle = 0; cycle < 6; cycle++) {
+    for (const tab of tabs) {
+      context.setTab(tab);
+      await settle();
+      const view = context.DevDockViews[tab];
+      const root = document.getElementById(tab === 'servers' ? 'tableBody' : tab + 'View');
+      assert.ok(root.firstChild, tab + ' rendered');
+      if (tab === 'home') {
+        if (!context.DevDockViews.vitals.isOpen) context.DevDockViews.vitals.show('cpu');
+        await settle();
+        assert.ok(counts().timeouts > baseline.timeouts, 'vitals polling started');
+        assert.ok(counts().sizes.some((n, i) => n > baseline.sizes[i]), 'sparkline history populated');
+        detached.push(new WeakRef(document.getElementById('hpanelSlot').firstChild));
+      }
+      if (tab === 'sessions') {
+        assert.ok(counts().sizes.some((n, i) => n > baseline.sizes[i]), 'session index populated');
+        context.DevDockSelection.set(['demo']);
+      }
+      if (tab === 'containers') {
+        assert.equal(document.getElementById('viewTools').querySelector('.cleanup-btn').getAttribute('aria-expanded'), 'false');
+        view.toggleCleanup(true);
+      }
+      if (tab === 'apps') { view.noIcon('42'); assert.deepEqual([...view.matchingKeys()], ['a:42']); }
+      if (tab === 'coding') view.setFilter('worktrees');
+      if (tab === 'machines') {
+        view.open('demo'); view.tab('ports'); view.toggleProcess(42);
+        await settle();
+        assert.ok(counts().timeouts > baseline.timeouts, 'port checks started');
+      }
+      if (tab === 'storage') {
+        assert.equal(root.querySelectorAll('.st-row').length, 2);
+        assert.ok(counts().observers > baseline.observers);
+        assert.ok(counts().intervals > baseline.intervals);
+        detached.push(new WeakRef(root.querySelector('.bin')), new WeakRef(root.querySelector('#stCanvas')));
+        const beforeRefresh = counts();
+        document.getElementById('searchInput').value = 'first';
+        view.render();
+        assert.equal(root.querySelectorAll('.st-row').length, 1);
+        assert.deepEqual(counts(), beforeRefresh, 'filtering the map registered no row listeners');
+        document.getElementById('searchInput').value = '';
+        view.render();
+        const tipTarget = root.querySelector('[title]');
+        tipTarget.title = 'Map actions';
+        document.dispatchEvent({ type: 'mouseover', target: tipTarget });
+        assert.equal(counts().timeouts, beforeRefresh.timeouts + 1, 'tooltip pending');
+        const mounted = counts();
+        context.DevDockBin.drag({ button: 0, clientX: 1, clientY: 1 }, { path: '/demo' });
+        assert.equal(counts().listeners, mounted.listeners + 2);
+      }
+      if (tab === 'servers') {
+        context.setTab('sessions');
+        assert.equal(root.children.length, 0, 'server rows released');
+      }
+      context.setTab('servers');
+      await settle();
+      if (tab !== 'servers') assert.equal(root.children.length, 0, tab + ' left DOM');
+      assert.deepEqual(counts(), baseline, tab + ' teardown, cycle ' + cycle);
+    }
+  }
+  // A disconnected node can have zero listeners and still be held by a module or tooltip.
+  await settle();
+  const inspector = new Session();
+  inspector.connect();
+  try {
+    await new Promise((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', e => e ? reject(e) : resolve()));
+    assert.equal(detached.filter(ref => ref.deref()).length, 0, 'panel, bin and canvas collectible');
+  } finally { inspector.disconnect(); }
+});
+
+test('Storage Apps shares an in-flight scan across pane visits', async () => {
+  const { context, document, replies, counts } = dashboard();
+  replies.set('/api/sources/storage/freed', { log: [] });
+  const root = document.getElementById('storageView');
+  const pane = name => root.dispatchEvent({ type: 'click', target: root.querySelector(`[data-v="${name}"]`) });
+  replies.set('/api/sources/storage/fdaNow', { fda: true });
+  const app = id => ({ id, name: id, size: 100, left: [] });
+  const fetch = context.fetch;
+  let scans = 0;
+  context.fetch = (...args) => { if (args[0] === '/api/sources/storage/apps') scans++; return fetch(...args); };
+  const baseline = counts();
+  for (let visit = 0; visit < 3; visit++) {
+    context.setTab('storage');
+    pane('map');
+    const mounted = counts();
+    let finish;
+    replies.set('/api/sources/storage/apps', new Promise(resolve => { finish = resolve; }));
+    pane('apps');
+    context.DevDockUninstall.reload();
+    await settle();
+    pane('map');
+    assert.equal(counts().listeners, mounted.listeners);
+    pane('apps');
+    assert.equal(scans, visit + 1);
+    assert.ok(root.querySelector('.un-loading'));
+    finish({ apps: [app('result-' + visit)], sandbox: true });
+    await settle();
+    assert.ok(root.querySelector(`.un-row[data-id="result-${visit}"]`));
+    replies.set('/api/sources/storage/dupes', { at: 1, running: false, groups: [
+      { id: 'pair', size: 1, files: [{ path: '/demo/a' }, { path: '/demo/b' }] },
+    ] });
+    pane('dupes');
+    await settle();
+    assert.ok(counts().sizes.some((n, i) => n > mounted.sizes[i]), 'default duplicate picks populated');
+    pane('map');
+    assert.deepEqual(counts().sizes, mounted.sizes, 'default paths released');
+    replies.set('/api/sources/storage/dupes', { running: true });
+    pane('dupes');
+    await settle();
+    assert.equal(counts().timeouts, mounted.timeouts + 1, 'duplicate scan polling');
+    context.setTab('servers');
+    await settle();
+    assert.deepEqual(counts(), baseline);
+  }
+});
+
+test('Storage Apps caches a scan completed while unmounted up to the item cap', async () => {
+  for (const leftovers of [1023, 1024]) {
+    const { context, document } = dashboard();
+    const host = document.createElement('div');
+    const pane = context.DevDockUninstall;
+    let finish, scans = 0;
+    context.sourceAction = (_, action) => {
+      if (action === 'fdaNow') return { fda: true };
+      assert.equal(action, 'apps');
+      scans++;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    pane.show(host);
+    pane.unmount();
+    finish({ apps: [{ id: 'demo', name: 'Demo', size: 1, left: Array(leftovers).fill({}) }], sandbox: true });
+    await settle();
+    assert.equal(host.childElementCount, 0);
+    pane.show(host);
+    assert.equal(scans, leftovers === 1023 ? 1 : 2);
+    assert.ok(host.querySelector(leftovers === 1023 ? '.un-row[data-id="demo"]' : '.un-loading'));
+  }
+});
+
+test('a late worktree listing cannot replace the next visit’s results', async () => {
+  const { context, document, replies } = dashboard();
+  const endpoint = '/api/sources/coding/worktrees';
+  let finish;
+  replies.set(endpoint, new Promise(resolve => { finish = resolve; }));
+  context.setTab('coding');
+  context.DevDockViews.coding.setFilter('worktrees');
+  await settle();
+  context.setTab('home');
+  const tree = name => ({ path: '/demo/' + name, repo: '/demo', state: 'merged', branch: name });
+  replies.set(endpoint, { worktrees: [tree('new')] });
+  context.setTab('coding');
+  await settle();
+  finish({ worktrees: [tree('old')] });
+  await settle();
+  const paths = document.getElementById('codingView').querySelectorAll('[data-path]').map(n => n.dataset.path);
+  assert.deepEqual(paths, ['/demo/new']);
+});
+
+test('agent notifications retain current runs as old runs disappear from snapshots', () => {
+  const { context, document, counts } = dashboard();
+  const announcements = [];
+  context.notify = title => announcements.push(title);
+  context.setTab('home');
+  const start = counts().sizes;
+  const push = (id, state) => context.handleSourceData({ id: 'agents', data: {
+    agents: [], runs: id ? [{ id, state, label: 'Demo', request: 'Example' }] : [],
+  } });
+  for (let i = 1; i <= 64; i++) {
+    const id = i.toString(16).padStart(8, '0');
+    push(id, 'running');
+    push(id, 'done');
+    push(id, 'done');
+    assert.equal(document.querySelectorAll('.ad-pill.unseen').length, 1);
+  }
+  assert.equal(announcements.length, 64);
+  push('0000abcd', 'running');
+  for (let i = 0; i < 3; i++) push(null);
+  assert.deepEqual(counts().sizes, start);
+  push('0000abcd', 'done');
+  assert.equal(announcements.length, 64);
+  assert.equal(document.querySelectorAll('.ad-pill.unseen').length, 0);
+});
+
+test('moving an alert window updates its age while reusing its card markup', () => {
+  const { context, document, run } = dashboard();
+  const live = run('Live'), markup = live.markup;
+  let cards = 0;
+  live.markup = (node, html) => {
+    if (html.includes('class="hcard sev-critical"')) cards++;
+    return markup(node, html);
+  };
+  context.setTab('home');
+  const subject = { kind: 'server', pid: '42', name: 'demo' };
+  function push(minutes, name) {
+    context.handleSourceData({ id: 'home', data: { items: [{
+      id: 'mem:42', type: 'mem', severity: 'critical', subject: { ...subject, name },
+      since: Date.now() - minutes * 60000, value: 2048, rate: 16, from: 1024,
+    }] } });
+  }
+  for (let i = 1; i <= 32; i++) push(i, 'demo');
+  assert.equal(cards, 1);
+  assert.equal(document.querySelector('.hcard-kicker em').textContent, 'climbing for 32m');
+  push(33, 'renamed');
+  assert.equal(cards, 2);
+  const finish = since => context.handleSourceData({ id: 'home', data: { items: [{
+    id: 'done:42', type: 'finished', severity: 'done', subject, since,
+  }] } });
+  const start = Date.now();
+  finish(start);
+  const label = document.querySelector('.hdone time').getAttribute('title');
+  finish(start + 60000);
+  assert.notEqual(document.querySelector('.hdone time').getAttribute('title'), label);
+});
+
+test('Apps updates its stat values without reparsing markup between metric samples', () => {
+  const { context, document } = dashboard();
+  context.setTab('apps');
+  const push = memMB => context.handleSourceData({ id: 'apps', data: { apps: [
+    { pid: '1', name: 'Demo', kind: 'app', processes: [], ports: [], cpu: 1, memMB },
+  ] } });
+  push(1);
+  const create = document.createElement;
+  let templates = 0;
+  document.createElement = tag => { if (tag === 'template') templates++; return create(tag); };
+  for (let i = 2; i <= 32; i++) push(i);
+  assert.equal(templates, 0);
+  assert.deepEqual(document.getElementById('viewStats').querySelectorAll('.stat-value').map(n => n.textContent),
+    ['1', '0', '32 MB']);
+});
+
+test('Home reconciles populated and disappearing sections and reuses capped crash dots', () => {
+  const { context, document, run } = dashboard();
+  context.setTab('home');
+  const live = run('Live'), reconcile = live.reconcile;
+  let lists = 0;
+  live.reconcile = (...args) => { lists++; return reconcile(...args); };
+  const push = value => context.handleSourceData({ id: 'home', data: { items: value ? [{
+    id: 'crash:demo', severity: 'critical', type: 'crash', value,
+    subject: { kind: 'container', id: 'demo', name: 'Example', image: 'example' },
+  }] : [] } });
+  push(12);
+  const dots = document.querySelector('.hcard .hdots');
+  const setHTML = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(dots), 'html').set;
+  let dotUpdates = 0;
+  Object.defineProperty(dots, 'html', { set(html) { dotUpdates++; setHTML.call(this, html); } });
+  push(17);
+  assert.equal(dotUpdates, 0);
+  assert.equal(dots.childElementCount, 12);
+  assert.equal(document.querySelector('.hval span').textContent, '17');
+  push(2);
+  assert.equal(dotUpdates, 1);
+  assert.equal(dots.childElementCount, 2);
+  push(0);
+  push(0);
+  assert.equal(lists, 4);
+  assert.equal(document.querySelector('.hdots'), null);
+});
+
+test('spark updates match fresh geometry and remount after missing samples', () => {
+  const { context, document } = dashboard();
+  for (const limit of [0, 200]) {
+    const slot = document.createElement('span');
+    const options = { color: 'red', limit };
+    context.updateSpark(slot, [0, 40], options);
+    const svg = slot.firstElementChild;
+    context.updateSpark(slot, [50, 300], options);
+    assert.equal(slot.firstElementChild, svg);
+    const fresh = document.createElement('span');
+    context.updateSpark(fresh, [50, 300], options);
+    assert.deepEqual(svg.children.map(n => n.attrs), fresh.firstElementChild.children.map(n => n.attrs));
+    context.updateSpark(slot, [], options);
+    assert.equal(slot.children.length, 0);
+    context.updateSpark(slot, [50, 300], options);
+    assert.deepEqual(slot.firstElementChild.children.map(n => n.attrs), svg.children.map(n => n.attrs));
+  }
+});
+
+test('export refresh skips unchanged toolbar writes and updates a hovered title', () => {
+  const { context, document, run } = dashboard();
+  context.setTab('home');
+  const button = document.getElementById('exportBtn');
+  const wrapper = button.closest('.export-wrapper'), menu = document.getElementById('exportMenu');
+  button.setAttribute('data-tip', button.getAttribute('title'));
+  button.removeAttribute('title');
+  const writes = [];
+  function track(object, key) {
+    let value = object[key];
+    Object.defineProperty(object, key, { get: () => value, set(v) { writes.push(key); value = v; } });
+  }
+  track(button, 'disabled');
+  track(wrapper.style, 'display');
+  const set = button.setAttribute.bind(button), remove = menu.classList.remove;
+  button.setAttribute = (k, v) => { writes.push(k); set(k, v); };
+  menu.classList.remove = k => { writes.push(k); remove(k); };
+  context.refreshExport();
+  assert.deepEqual(writes, []);
+  context.DevDockViews.home.exportRows = () => 2;
+  context.refreshExport();
+  assert.equal(button.getAttribute('data-tip'), 'Copy 2 rows from this tab');
+  assert.equal(button.hasAttribute('title'), false);
+  menu.classList.add('open');
+  run('updateExportVisibility(false)');
+  context.refreshExport();
+  assert.deepEqual(writes, ['disabled', 'data-tip', 'display', 'disabled', 'data-tip', 'open']);
+});
+
+test('Home persists limit notifications on change, retries failed saves and removes expired entries', () => {
+  const { context, document, run } = dashboard();
+  const writes = [], notices = [];
+  context.notify = title => notices.push(title);
+  run('currentSettings.notifications = true');
+  let now = Date.now();
+  context.Date = class extends Date { static now() { return now; } };
+  context.localStorage.setItem = (key, value) => {
+    assert.equal(key, 'devdock:limit-told');
+    writes.push(JSON.parse(value));
+    if (writes.length === 1) throw Error('storage unavailable');
+  };
+  const trigger = items => {
+    context.DevDock.sourceData.home = { items };
+    document.dispatchEvent({ type: 'devdock:source', detail: 'home' });
+  };
+  const limit = { id: 'limit:demo', type: 'limit', severity: 'limit', label: 'Weekly', tool: 'Demo', used: 90, resetsAt: now + 10000 };
+  trigger([]);
+  trigger([limit]);
+  trigger([limit]);
+  trigger([limit]);
+  now += 10001;
+  trigger([]);
+  trigger([]);
+  assert.equal(notices.length, 1);
+  assert.deepEqual(writes, [{ 'limit:demo': limit.resetsAt }, { 'limit:demo': limit.resetsAt }, {}]);
+});
+
+test('Home updates the hero count in place across alert and clear states', () => {
+  const { context, document } = dashboard();
+  context.setTab('home');
+  const push = count => context.handleSourceData({ id: 'home', data: { items: Array.from({ length: count }, (_, id) => ({
+    id: 'waiting:' + id, severity: 'needs-you', type: 'needs-you', since: Date.now(),
+    subject: { kind: 'agent', pid: String(id), name: 'Example', agent: 'Demo' },
+  })) } });
+  push(0);
+  const orb = document.querySelector('.horb');
+  assert.equal(orb.firstElementChild.nodeName, 'SVG');
+  push(1);
+  const counter = orb.firstElementChild;
+  // A markup update would parse another template even if the span survived morphing.
+  const setHTML = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(orb), 'html').set;
+  let orbMarkup = 0;
+  Object.defineProperty(orb, 'html', { set(html) { orbMarkup++; setHTML.call(this, html); } });
+  push(2);
+  assert.equal(orbMarkup, 0);
+  assert.equal(orb.firstElementChild, counter);
+  assert.equal(counter.textContent, '2');
+  push(0);
+  assert.equal(orb.firstElementChild.nodeName, 'SVG');
+  push(3);
+  assert.equal(orb.firstElementChild.textContent, '3');
+});
+
+function openMachine(context, fields) {
+  const machine = { id: 'demo', name: 'Demo', host: 'demo.invalid', status: 'online', ...fields };
+  context.DevDock.sourceData.machines = { machines: [machine] };
+  context.setTab('machines');
+  context.DevDockViews.machines.open(machine.id);
+  return context.DevDockViews.machines;
+}
+
+test('Machine Overview clears the Ports table when its container becomes a live slot', () => {
+  const { context, document } = dashboard();
+  const view = openMachine(context, { scope: { ports: true }, snap: { ports: [{ port: 3000, proto: 'tcp' }] } });
+  view.tab('ports');
+  assert.ok(document.querySelector('#machinesView .scroll table'));
+  view.tab('overview');
+  const slot = document.getElementById('machinePanelSlot');
+  assert.equal(slot.childElementCount, 0);
+  const panel = document.createElement('section');
+  slot.append(panel);
+  context.DevDock.sourceData.machines.machines[0].name = 'Renamed';
+  view.render();
+  assert.equal(document.getElementById('machinePanelSlot').firstChild, panel);
+});
+
+test('expanding a hovered vitals group keeps the displayed order after a rank change', async () => {
+  const { context, document } = dashboard();
+  const processes = [{ name: 'first', pid: 1, cpu: 8, mem: 0 }, { name: 'second', pid: 2, cpu: 2, mem: 0 }];
+  const view = openMachine(context, { snap: { processes } });
+  view.metric('cpu');
+  await settle();
+  const panel = document.querySelector('#machinePanelSlot .hpanel');
+  const rows = () => panel.querySelectorAll('.tp-row').map(row => row.dataset.key);
+  assert.deepEqual(rows(), ['p:first', 'p:second']);
+  processes[1].cpu = 12;
+  context.DevDock.sourceData.machines.machines[0].lastSeen = 2;
+  view.render();
+  await settle();
+  const displayed = rows();
+  panel.dispatchEvent({ type: 'pointerenter' });
+  view.panel.toggle(displayed[0]);
+  assert.deepEqual(rows(), displayed);
+  assert.ok(panel.querySelector('.tp-row').nextElementSibling.classList.contains('tp-procs'));
+});
+
+test('Machine Settings restores a rejected SSH target without reparsing the shell', async () => {
+  const { context, document, run } = dashboard();
+  const view = openMachine(context, { ssh: 'saved' });
+  view.tab('settings');
+  const input = document.querySelector('input[placeholder="Automatic"]');
+  input.value = 'rejected';
+  context.fetch = async () => ({ ok: false, json: async () => ({ error: 'Invalid target' }) });
+  const create = document.createElement;
+  document.createElement = tag => {
+    assert.notEqual(tag, 'template', 'unchanged shell was reparsed');
+    return create(tag);
+  };
+  await run('(function () { return ' + input.getAttribute('onchange') + ' })').call(input);
+  assert.equal(input.value, 'saved');
+});
+
+test('a Storage row too small for a ring still drags to the bin after switching from boxes', async () => {
+  const { context, document, replies } = dashboard();
+  context.DevDock.sourceData.storage = { scan: { at: 1 } };
+  replies.set('/api/sources/storage/freed', { log: [] });
+  replies.set('/api/sources/storage/tree', { path: '/', s: 10000, kids: [{ n: 'large', s: 9999 }, { n: 'tiny', s: 1 }] });
+  context.setTab('storage');
+  const root = document.getElementById('storageView');
+  const mode = v => root.dispatchEvent({ type: 'click', target: root.querySelector(`#stModes [data-v="${v}"]`) });
+  mode('tree');
+  await settle();
+  mode('sun');
+  const list = root.querySelector('#stList');
+  const target = list.querySelector('[data-i="1"] .st-row-name');
+  assert.ok(target);
+  let dragged;
+  context.DevDockBin.drag = (_, item) => { dragged = item; };
+  list.dispatchEvent({ type: 'mousedown', target, button: 0, preventDefault() {} });
+  assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
+});
+
+test('Storage floating menu runs all four actions on the originating path', async () => {
+  const { context, document, replies } = dashboard();
+  context.DevDock.sourceData.storage = { scan: { at: 1 } };
+  replies.set('/api/sources/storage/freed', { log: [] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/tree', { path: '/', s: 10, kids: [{ n: 'folder', s: 10, d: true }] });
+  context.setTab('storage');
+  await settle();
+  const row = document.querySelector('.st-row');
+  const actions = [];
+  context.DevDockBin.add = item => actions.push(['bin', item.path, item.name, item.size]);
+  context.sourceAction = (_, act, { path }) => { actions.push([act, path]); };
+  context.copyText = path => actions.push(['copy', path]);
+  const source = row.querySelector('.actions-menu'), menu = document.getElementById('floatingMenu');
+  for (const act of ['bin', 'reveal', 'copy', 'open']) {
+    context.toggleActionsMenu(source.id.slice(5), row.querySelector('.actions-trigger'));
+    const target = menu.querySelector(`[data-st-action="${act}"], [data-act="${act}"]`);
+    assert.ok(target);
+    menu.dispatchEvent({ type: 'click', target });
+    context.closeAllMenus();
+  }
+  assert.deepEqual(actions, [['bin', '/folder', 'folder', 10], ['reveal', '/folder'], ['copy', '/folder'], ['tree', '/folder']]);
+});
+
+test('Vitals ranks process rows on new samples and holds them under the pointer', async () => {
+  const { context, document, replies } = dashboard();
+  const sample = (a, b) => {
+    const procs = [{ pid: '1', name: 'first', cpu: a }, { pid: '2', name: 'second', cpu: b }].sort((x, y) => y.cpu - x.cpu);
+    replies.set('/api/sources/home/top', { by: 'cpu', groups: [
+      { key: 'demo', kind: 'process', name: 'Demo', cpu: a + b, procs, count: 2, pids: ['1', '2'] },
+    ] });
+  };
+  context.DevDock.sourceData.home = { items: [] };
+  context.setTab('home');
+  sample(8, 2);
+  context.DevDockViews.vitals.show('cpu');
+  await settle();
+  context.DevDockViews.vitals.toggle('demo');
+  const panel = document.querySelector('.hpanel');
+  const rows = () => panel.querySelectorAll('.tp-proc');
+  const first = rows()[0];
+  assert.deepEqual(rows().map(n => n._liveKey), ['1', '2']);
+  sample(2, 8);
+  panel.dispatchEvent({ type: 'pointerenter' });
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.deepEqual(rows().map(n => n._liveKey), ['1', '2']);
+  panel.dispatchEvent({ type: 'pointerleave' });
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.deepEqual(rows().map(n => n._liveKey), ['2', '1']);
+  assert.ok(rows()[1] === first);
+});
+
+for (const metric of ['cpu', 'memMB']) {
+  test(`Ports follows ${metric} rank changes and holds hovered rows`, () => {
+    const { context, document, run } = dashboard();
+    const body = document.getElementById('tableBody');
+    let hover = false;
+    const matches = body.matches.bind(body);
+    body.matches = selector => selector === ':hover' ? hover : matches(selector);
+    run(`sortColumn = '${metric}'; sortDirection = 'desc'; runtimeFilter.value = 'all'`);
+    const push = (a, b) => context.handlePortsData({ ports: [a, b].map((v, i) => ({
+      pid: String(i + 1), port: 3000 + i, runtime: 'node', runtimeName: 'Node', command: 'node', [metric]: v,
+    })) });
+    push(8, 2);
+    const first = body.firstChild;
+    hover = true;
+    push(2, 8);
+    assert.equal(body.firstChild.dataset.key, '1:3000');
+    hover = false;
+    push(1, 9);
+    assert.equal(body.firstChild.dataset.key, '2:3001');
+    assert.ok(body.lastChild === first);
+  });
+}
+
+const appFixture = pid => ({ pid, name: 'App ' + pid, kind: 'app', processes: [], ports: [], cpu: 1, memMB: 1 });
+
+test('Apps keeps a manual selection hidden by search until the app exits', () => {
+  const { context, document } = dashboard();
+  const apps = [appFixture('1'), appFixture('2')];
+  const push = apps => context.handleSourceData({ id: 'apps', data: { apps } });
+  context.setTab('apps');
+  push(apps);
+  const selection = context.DevDockSelection;
+  selection.set(['a:1']);
+  const search = document.getElementById('searchInput');
+  search.value = 'App 2';
+  search.dispatchEvent({ type: 'input' });
+  assert.deepEqual([...context.DevDockViews.apps.matchingKeys()], ['a:2']);
+  push([{ ...apps[0], memMB: 42 }, apps[1]]);
+  assert.equal(selection.size, 1);
+  assert.equal(selection.items()[0].raw.memMB, 42);
+  push([apps[1]]);
+  assert.equal(selection.size, 0);
+});
+
+test('Apps pattern bulk actions target only the current page', async () => {
+  const { context, document } = dashboard();
+  context.DevDock.sourceData.apps = { apps: Array.from({ length: 15 }, (_, i) => ({ ...appFixture(String(i)), electron: i < 14 })) };
+  context.setTab('apps');
+  const calls = [];
+  context.confirmDialog = async () => true;
+  context.showToast = () => {};
+  context.sourceAction = (_, action, { pid }) => { calls.push([action, pid]); return true; };
+  const dock = document.getElementById('selDock');
+  const visible = () => document.querySelector('.apps-table').tBodies[0].rows.map(row => row.dataset.key.slice(2));
+  for (const [i, action] of ['quit', 'forceQuit'].entries()) {
+    context.DevDockPatterns.toggle('apps', 'electron');
+    const pids = visible();
+    assert.equal(pids.length, 12);
+    dock.dispatchEvent({ type: 'click', target: dock.querySelector(`[data-act="${i}"]`) });
+    await settle();
+    assert.deepEqual(calls.splice(0), pids.map(pid => [action, pid]));
+    context.DevDockPatterns.toggle('apps', 'electron');
+  }
+  context.DevDockPatterns.toggle('apps', 'electron');
+  context.DevDockViews.apps.page(1);
+  assert.equal(visible().length, 2);
+  assert.deepEqual([...context.DevDockSelection.items()], []);
+});
+
+test('Agent finishes survive a missing snapshot and notify once', () => {
+  const { context, document } = dashboard();
+  const notices = [];
+  context.notify = title => notices.push(title);
+  const push = state => context.handleSourceData({ id: 'agents', data: { agents: [], runs: state ? [
+    { id: 'abcd1234', state, label: 'Demo', request: 'Example' },
+  ] : [] } });
+  push('running');
+  push(null);
+  push('done');
+  assert.deepEqual(notices, ['Demo finished']);
+  push(null);
+  push('done');
+  assert.equal(document.querySelectorAll('.ad-pill.unseen').length, 1);
+  assert.equal(notices.length, 1);
+});
+
+test('Agent replies retain explicit read-only access until dismissal succeeds', async () => {
+  const { context, document } = dashboard();
+  const id = 'abcd1234';
+  const agent = { id, state: 'done', label: 'Demo', request: 'Example', readOnly: false, events: [{ t: 'session' }] };
+  const push = runs => context.handleSourceData({ id: 'agents', data: { agents: [], runs } });
+  const open = () => { push([agent]); context.DevDockAgents.show(id); };
+  open();
+  const win = document.querySelector('.agent-win');
+  const click = action => win.dispatchEvent({ type: 'click', target: win.querySelector(`[data-do="${action}"]`) });
+  const sent = [];
+  let dismissed = false;
+  context.sourceAction = (_, action, payload) => {
+    if (action === 'dismiss') return dismissed;
+    sent.push(payload.readOnly);
+    return false;
+  };
+  click('access');
+  click('dismiss');
+  await settle();
+  for (let i = 0; i < 4; i++) push([]);
+  open();
+  win.querySelector('textarea').value = 'Next turn';
+  click('send');
+  await settle();
+  assert.deepEqual(sent, [true]);
+  dismissed = true;
+  click('dismiss');
+  await settle();
+  open();
+  assert.ok(win.querySelector('.aw-acc.full'));
+});
+
+test('Agent pending replies and access survive repeated missing snapshots', async () => {
+  const { context, document } = dashboard();
+  const id = 'abcd1234';
+  const agent = { id, state: 'done', label: 'Demo', request: 'Example', events: [{ t: 'session' }] };
+  const push = runs => context.handleSourceData({ id: 'agents', data: { agents: [], runs } });
+  push([agent]);
+  context.DevDockAgents.show(id);
+  const win = document.querySelector('.agent-win');
+  const click = action => win.dispatchEvent({ type: 'click', target: win.querySelector(`[data-do="${action}"]`) });
+  click('access');
+  win.querySelector('textarea').value = 'Next turn';
+  click('send');
+  await settle();
+  assert.ok(win.querySelector('.bubble.sending'));
+  for (let i = 0; i < 10; i++) push([]);
+  push([agent]);
+  context.DevDockAgents.show(id);
+  assert.ok(win.querySelector('.bubble.sending'));
+  assert.ok(win.querySelector('.aw-acc.ro'));
+  agent.events.push({ t: 'user', text: 'Next turn' });
+  push([agent]);
+  assert.equal(win.querySelector('.bubble.sending'), null);
+});
+
+test('Home follows server ranking with keyed card moves', () => {
+  const { context, document } = dashboard();
+  context.setTab('home');
+  const push = ids => context.handleSourceData({ id: 'home', data: { items: ids.map(id => ({
+    id, severity: 'critical', type: 'crash', value: 2,
+    subject: { kind: 'container', id, name: id, image: 'demo' },
+  })) } });
+  push(['a', 'b']);
+  const [a, b] = document.querySelectorAll('.hcard');
+  const list = a.parentNode, insert = list.insertBefore.bind(list);
+  let moves = 0;
+  list.insertBefore = (...args) => { moves++; return insert(...args); };
+  push(['b', 'a']);
+  assert.ok(list.firstChild === b && list.lastChild === a);
+  push(['b', 'a']);
+  assert.equal(moves, 1);
+});
+
+for (const name of ['Storage Apps', 'Worktrees']) {
+  test(`${name} reuses a completed listing on return`, async () => {
+    const { context, document, replies } = dashboard();
+    const storage = name === 'Storage Apps';
+    const endpoint = storage ? '/api/sources/storage/apps' : '/api/sources/coding/worktrees';
+    replies.set(endpoint, storage ? { apps: [{ id: 'demo', name: 'Demo', size: 1, left: [] }], sandbox: true }
+      : { worktrees: [{ path: '/demo/wt', repo: '/demo', state: 'merged' }] });
+    replies.set('/api/sources/storage/fdaNow', { fda: true });
+    replies.set('/api/sources/storage/freed', { log: [] });
+    let now = Date.now(), scans = 0;
+    context.Date = class extends Date { static now() { return now; } };
+    const fetch = context.fetch;
+    context.fetch = (...args) => { if (args[0] === endpoint) scans++; return fetch(...args); };
+    const tab = storage ? 'storage' : 'coding';
+    const root = document.getElementById(tab + 'View');
+    context.setTab(tab);
+    if (storage) root.dispatchEvent({ type: 'click', target: root.querySelector('[data-v="apps"]') });
+    else context.DevDockViews.coding.setFilter('worktrees');
+    await settle();
+    const selector = storage ? '.un-row' : '[data-path]';
+    assert.ok(root.querySelector(selector));
+    context.setTab('home');
+    assert.equal(root.childElementCount, 0);
+    context.setTab(tab);
+    await settle();
+    assert.ok(root.querySelector(selector));
+    assert.equal(scans, 1);
+    context.setTab('home');
+    now += (storage ? 300_000 : 30_000) + 1;
+    context.setTab(tab);
+    await settle();
+    assert.equal(scans, 2, 'expired listing refreshed');
+
+    const large = storage
+      ? { apps: [{ id: 'large', name: 'Large', size: 1, left: Array(1024).fill({ kind: 'cache', size: 0 }) }], sandbox: true }
+      : { worktrees: [{ path: '/demo/large', repo: '/demo', state: 'merged', keep: Array(256).fill('ignored') }] };
+    replies.set(endpoint, large);
+    if (storage) context.DevDockUninstall.reload(); else context.DevDockViews.coding.wtRefresh();
+    await settle();
+    assert.equal(scans, 3, 'manual refresh');
+    context.setTab('home');
+    context.setTab(tab);
+    await settle();
+    assert.equal(scans, 4, 'oversized listing evicted');
+  });
+}
+
+test('Apps restores expanded rows on return and forgets departed apps', () => {
+  const { context, document } = dashboard();
+  const app = appFixture('42');
+  const push = apps => context.handleSourceData({ id: 'apps', data: { apps } });
+  push([app]);
+  context.setTab('apps');
+  context.DevDockViews.apps.toggle('42');
+  const detail = () => document.querySelector('#appsView .app-detail');
+  assert.ok(detail());
+  context.setTab('home');
+  assert.ok(!detail());
+  context.setTab('apps');
+  assert.ok(detail());
+  context.setTab('home');
+  push([]);
+  push([app]);
+  context.setTab('apps');
+  assert.ok(!detail());
+});
+
+test('Ports keeps a loading skeleton on return before the first payload', () => {
+  const { context, document } = dashboard();
+  const body = document.getElementById('tableBody');
+  assert.ok(body.querySelector('.skeleton-row'));
+  context.DevDockViews.servers.render();
+  context.setTab('home');
+  context.setTab('servers');
+  assert.ok(body.querySelector('.skeleton-row'));
+  context.handlePortsData({ ports: [] });
+  assert.equal(body.childElementCount, 0);
+  assert.ok(document.getElementById('emptyState').firstChild);
+});
+
+for (const [tab, sample] of Object.entries({
+  machines: flip => ({ machines: (flip ? ['b', 'a'] : ['a', 'b']).map(id => ({
+    id, name: id, host: id, status: 'online',
+  })) }),
+  coding: flip => ({ agents: ['a', 'b'].map((pid, i) => ({
+    pid, name: pid, agent: 'Codex', ports: [], memMB: (i === Number(flip)) ? 8 : 2,
+  })) }),
+  sessions: flip => ({ muxes: [], sessions: ['a', 'b'].map((key, i) => ({
+    key, name: key, mux: 'tmux', agents: [], ports: [], lastActive: (i === Number(flip)) ? 8 : 2,
+  })) }),
+})) {
+  test(`${tab} reorders existing rows on a data refresh`, () => {
+    const { context, document } = dashboard();
+    context.setTab(tab);
+    if (tab === 'coding') context.DevDockViews.coding.sort('mem', true);
+    const push = flip => context.handleSourceData({ id: tab, data: sample(flip) });
+    push(false);
+    const list = document.querySelector(`#${tab}View [data-live-list]`);
+    assert.deepEqual(list.children.map(n => n._liveKey), ['a', 'b']);
+    const [a, b] = list.children;
+    const insert = list.insertBefore.bind(list);
+    let moves = 0;
+    list.insertBefore = (...args) => { moves++; return insert(...args); };
+    push(true);
+    assert.deepEqual(list.children.map(n => n._liveKey), ['b', 'a']);
+    assert.ok(list.firstChild === b && list.lastChild === a);
+    push(true);
+    assert.equal(moves, 1);
+  });
+}
+
+test('a new live list clears placeholder text and preserves mounted rows on refresh', () => {
+  const { document } = dashboard();
+  const root = document.createElement('section');
+  root.html = '<div class="tp-empty">Measuring…</div>';
+  const host = root.firstChild;
+  // The fixture parser only builds elements. Supply the browser's text node.
+  const placeholder = Object.assign(document.createElement('text'), { nodeType: 3, nodeName: '#text', nodeValue: 'Measuring…' });
+  host.append(placeholder);
+  root.html = '<div class="tp-list" data-live-list="0"></div>';
+  assert.ok(root.firstChild === host);
+  assert.equal(host.childNodes.length, 0);
+  const row = document.createElement('div');
+  host.append(row);
+  root.html = '<div class="tp-list updated" data-live-list="0"></div>';
+  assert.ok(host.firstChild === row);
+});
+
+test('crash cards distinguish restarts that share a snooze ID', () => {
+  const { context, document, run } = dashboard();
+  context.setTab('home');
+  const push = ids => context.handleSourceData({ id: 'home', data: { items: ids.map(id => ({
+    id: 'crash:demo', type: 'crash', severity: 'critical', value: 2,
+    subject: { kind: 'container', pod: 'demo', namespace: 'default', name: 'worker', id },
+  })) } });
+  push(['first', 'second']);
+  const cards = () => document.querySelectorAll('.hcard');
+  const [first, second] = cards();
+  push(['second', 'first']);
+  assert.ok(cards()[0] === second && cards()[1] === first);
+  push(['first']);
+  assert.equal(cards().length, 1);
+  run(first.querySelector('.ghost').getAttribute('onclick'));
+  assert.equal(cards().length, 0);
+  push(['second']);
+  assert.equal(cards().length, 0);
+});
+
+test('worktree removal off-tab invalidates the cached listing', async () => {
+  const { context, document, replies } = dashboard();
+  const endpoint = '/api/sources/coding/worktrees';
+  const tree = { path: '/demo/wt', repo: '/demo', state: 'merged' };
+  replies.set(endpoint, { worktrees: [tree] });
+  context.setTab('coding');
+  const view = context.DevDockViews.coding;
+  view.setFilter('worktrees');
+  await settle();
+  context.Element.prototype.focus = function () { document.activeElement = this; };
+  context.CSS = { escape: value => value };
+  let finish;
+  replies.set('/api/sources/coding/worktreeRemove', new Promise(resolve => { finish = resolve; }));
+  view.wtRemove(tree.path);
+  const removing = document.getElementById('wtGo').onclick();
+  context.setTab('home');
+  finish({});
+  await removing;
+  replies.set(endpoint, { worktrees: [] });
+  context.setTab('coding');
+  await settle();
+  assert.equal(document.querySelectorAll('#codingView .wt-name').length, 0);
+});

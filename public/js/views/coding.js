@@ -60,7 +60,7 @@
     a => !canJump(a) && !a.where?.background && { id: 'loose', label: 'no terminal', title: 'Not in any terminal: often leftovers' },
   ];
 
-  function rowHTML(a, i) {
+  function rowHTML(a) {
     const menu = [
       canJump(a) && `<button onclick="DevDockViews.coding.jump('${a.pid}')">${ICON.jump}Jump to it</button>`,
       canOpenHere(a) && `<button onclick="DevDockViews.coding.openHere('${a.pid}')">${ICON.term}Open here</button>`,
@@ -80,7 +80,7 @@
       <td>${a.ports.map(p => `<a href="http://localhost:${p}" target="_blank" class="code port-link">${p}</a>`).join(' ') || '<span class="code">—</span>'}</td>
       <td class="code col-user" title="${a.processes} process${a.processes > 1 ? 'es' : ''} incl. what it started">${formatMem(a.memMB)}</td>
       <td class="col-user">${a.startedAt ? `<span title="${new Date(a.startedAt).toLocaleString()}">${timeAgo(a.startedAt)}</span>` : '—'}</td>
-      <td class="actions-cell" style="text-align:right;"><button class="actions-trigger" onclick="event.stopPropagation();toggleActionsMenu('cod-${i}',this)">⋯</button><div class="actions-menu" id="menu-cod-${i}">${menu}</div></td>
+      <td class="actions-cell" style="text-align:right;"><button class="actions-trigger" onclick="event.stopPropagation();toggleActionsMenu('cod-${a.pid}',this)">⋯</button><div class="actions-menu" id="menu-cod-${a.pid}">${menu}</div></td>
     </tr>`;
   }
 
@@ -106,11 +106,14 @@
   }
 
   // ── Worktrees: what agents (and you) left in git worktrees, and what removing each would lose ──
-  let wt = null, wtAt = 0, wtBusy = false;
+  const MAX_CACHED_ITEMS = 256; // worktrees plus their listed ignored paths
+  let wt = null, wtAt = 0, wtBusy = false, wtGeneration = 0;
   async function loadWt(fresh) {
-    if (wtBusy) return;
+    if (wtBusy || DevDock.tab !== 'coding') return;
+    const current = wtGeneration;
     wtBusy = true;
     const r = await sourceAction('coding', 'worktrees', { fresh: !!fresh });
+    if (wtGeneration !== current) return;
     wtBusy = false;
     if (r) { wt = r.worktrees; wtAt = Date.now(); }
     if (filter === 'worktrees') render();
@@ -131,7 +134,7 @@
     return w.state === 'running' ? 'Something is working in it' : w.state === 'changes' ? (w.keep?.length ? `Move these out first, git would delete them: ${w.keep.join(', ')}` : 'Commit or discard its changes first') : w.locked ? "It's locked"
       : w.loose ? "Its commits aren't on any branch: make one in it first, or they'd be lost" : '';
   }
-  function worktreesHTML(q) {
+  function worktreesHTML(q, regions) {
     if (!wt) return '<div class="empty-view">Looking for worktrees…</div>';
     const list = wt.filter(w => !q || `${w.path} ${w.branch || ''}`.toLowerCase().includes(q));
     if (!wt.length) return emptyHero({ title: 'No worktrees', text: 'When an agent works in a git worktree, it shows up here with what removing it would lose.', hints: [['Claude Code', 'claude --worktree'], ['git', 'git worktree add']] });
@@ -141,14 +144,15 @@
     return `<div class="wt-bar"><span>${plural(list.length, 'worktree')} in ${plural(repos.length, 'repo')}</span>
         <button class="hbtn" onclick="DevDockViews.coding.wtRefresh()">Refresh</button>
         ${done.length ? `<button class="hbtn wt-all" onclick="DevDockViews.coding.wtRemoveMerged()">Remove ${done.length} already in main</button>` : ''}</div>
-      <div class="scroll"><table class="coding-table wt-table"><tbody>${repos.map(r => `
-        <tr class="wt-repo"><td colspan="4">${esc(tildify(r))}</td></tr>
-        ${list.filter(w => w.repo === r).map(w => `<tr>
+      <div class="scroll"><table class="coding-table wt-table"><tbody ${regions.list(repos.flatMap(r => [
+        ['repo:' + r, `<tr class="wt-repo"><td colspan="4">${esc(tildify(r))}</td></tr>`],
+        ...list.filter(w => w.repo === r).map(w => [w.path, `<tr>
           <td class="wt-name"><b title="${esc(w.path)}">${esc(wtName(w))}</b><span>${esc(w.branch || `detached at ${w.head}`)}</span></td>
           <td><span class="wt-st wt-${w.state}">${WT_STATE[w.state]}</span></td>
           <td class="wt-what">${esc(wtWhat(w))}<span>${w.last ? esc(timeAgo(w.last)) : ''}</span></td>
           <td class="wt-acts">${canRemove(w) ? `<button class="hbtn" data-path="${esc(w.path)}" onclick="DevDockViews.coding.wtRemove(this.dataset.path)">Remove</button>` : `<button class="hbtn" disabled title="${esc(wtWhy(w))}">Remove</button>`}</td>
-        </tr>`).join('')}`).join('')}</tbody></table></div>`;
+        </tr>`]),
+      ]))}></tbody></table></div>`;
   }
   // every removal reviewed first, as in Storage: what goes, what stays, the command
   function reviewWt(plan) {
@@ -182,12 +186,16 @@
       $('.un-rv-head h3').textContent = failed ? `${plan.length - failed} removed` : 'Removed';
       $('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} stayed</span>` : ''}<button class="st-go" id="wtDone">Done</button>`;
       $('#wtDone').onclick = close; $('#wtDone').focus();
+      wtGeneration++;
+      wt = null;
+      wtBusy = false;
       loadWt(true);
     };
     $('#wtGo').focus();
   }
 
   function render() {
+    if (DevDock.tab !== 'coding') return;
     const d = data();
     const q = searchInput.value.trim().toLowerCase();
     const count = k => d.agents.filter(a => a.state?.status === k).length;
@@ -195,24 +203,24 @@
       <div class="stat"><span class="stat-value">${d.agents.length}</span><span class="stat-label">agents</span></div>
       ${count('working') ? `<div class="stat stat-working"><span class="stat-value">${count('working')}</span><span class="stat-label">working</span></div>` : ''}
       ${count('needs-you') ? `<div class="stat stat-needs-you"><span class="stat-value">${count('needs-you')}</span><span class="stat-label">need you</span></div>` : ''}`;
-    document.getElementById('viewTools').innerHTML = '';
     const f = FILTERS.some(([k]) => k === filter) ? filter : 'all';
     if (f === 'worktrees' && !wtBusy && (!wt || Date.now() - wtAt > 30_000)) loadWt();
     const base = d.agents.filter(a => f === 'all' || a.state?.status === f);
     const patterns = DevDockPatterns.find('coding', base, a => `g:${a.pid}`, PATTERNS);
     const list = DevDockPatterns.filter('coding', base.filter(a => hit(q, a)), a => `g:${a.pid}`).sort(sorter());
     setViewResult(list.length, base.length);
-    view.html = `
+    const regions = Live.regions();
+    regions.render(view, `
       <div class="subbar">
         <div class="subtabs" role="tablist">${FILTERS.map(([k, label], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label}${k === 'all' ? ` \u00B7 ${d.agents.length}` : k === 'worktrees' ? (wt ? ` \u00B7 ${wt.length}` : '') : ` \u00B7 ${count(k)}`}  \u2325${i + 1}" onclick="DevDockViews.coding.setFilter('${k}')">${k === 'all' ? STATE_ALL : k === 'worktrees' ? WT_ICON : STATE_ICON[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html('coding', patterns)}</div>` : ''}
         ${limitsHTML()}
       </div>
-      ${f === 'worktrees' ? worktreesHTML(q) : list.length ? `<div class="scroll"><table class="coding-table">
+      ${f === 'worktrees' ? worktreesHTML(q, regions) : list.length ? `<div class="scroll"><table class="coding-table">
         <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
-        <tbody>${list.map(rowHTML).join('')}</tbody>
+        <tbody ${regions.list(list.map(a => [a.pid, rowHTML(a)]))}></tbody>
       </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q ? emptyMatch('agents') : f !== 'all' ? emptyMatch('agents', 'Show all', "DevDockViews.coding.setFilter('all')")
-        : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`;
+        : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`);
   }
 
   const byPid = pid => data().agents.find(a => a.pid === pid);
@@ -242,6 +250,11 @@
 
   DevDockViews.coding = {
     render, jump, openHere,
+    leave() {
+      wtGeneration++;
+      if (wtBusy || (wt && wt.reduce((n, w) => n + 1 + (w.keep?.length || 0), 0) > MAX_CACHED_ITEMS)) wt = null;
+      wtBusy = false;
+    },
     canOpenHere: pid => canOpenHere(byPid(String(pid))),
     canJump: pid => { const a = byPid(String(pid)) || byPid(+pid); return !!a && canJump(a); },
     sort(k, num) {

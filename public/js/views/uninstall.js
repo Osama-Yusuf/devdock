@@ -3,6 +3,8 @@
 // leftovers you keep picked go to the Trash, so Put Back undoes it.
 (function () {
   let list = null, loading = false, err = '', sandbox = true, el = null;
+  let visit = 0, listedAt = 0;
+  const CACHE_MS = 5 * 60_000, MAX_CACHED_ITEMS = 1024; // apps plus their leftovers
   let sort = 'size';
   try { sort = localStorage.getItem('devdock:uninstall-sort') || 'size'; } catch {}
   const DAY = 864e5;
@@ -39,13 +41,17 @@
   }
   const icon = a => a.icon ? `<img class="un-ico" src="/api/bundle-icon/${encodeURIComponent(a.id)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'un-ico un-ico-none',innerHTML:this.dataset.f}))" data-f="${esc(I.app)}">` : `<span class="un-ico un-ico-none">${I.app}</span>`;
 
+  function trimCache() {
+    if (list && list.reduce((n, a) => n + 1 + a.left.length, 0) > MAX_CACHED_ITEMS) list = null;
+  }
+
   async function load(force) {
-    if (loading || (list && !force)) return;
+    if (!el || loading || (list && !force)) return;
     loading = true; err = ''; paint();
     const r = await sourceAction('storage', 'apps');
     loading = false;
-    if (r) { list = r.apps; sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
-    paint();
+    if (r) { list = r.apps; listedAt = Date.now(); sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
+    if (el) paint(); else trimCache();
   }
 
   function paint() {
@@ -92,7 +98,9 @@
   }
   async function fdaCheck() {
     if (!list) return;
+    const current = visit;
     const r = await sourceAction('storage', 'fdaNow');
+    if (current !== visit) return;
     // changed: list again; same: repaint anyway, so the note catches up with a trip to Settings
     if (r && r.fda !== sandbox) load(true); else paint();
   }
@@ -179,7 +187,7 @@
       $('#unTotal').textContent = fmt(freed);
       $('.st-review-btns').innerHTML = `${r.failed.length ? `<span class="st-fail">${r.failed.length} couldn't be moved</span>` : ''}<button class="st-go" id="unDone">Done</button>`;
       $('#unDone').onclick = close; $('#unDone').focus();
-      if (keep) a.left = a.left.filter(l => !moved.has(l.path)); else list = list.filter(x => x.id !== a.id);
+      if (keep) a.left = a.left.filter(l => !moved.has(l.path)); else if (list) list = list.filter(x => x.id !== a.id);
       paint();
     };
     $('#unGo').onclick = () => run(only);
@@ -282,8 +290,19 @@
 
   window.DevDockUninstall = {
     show(host) {
-      if (el !== host) { el = host; el.addEventListener('click', onClick); }
-      list ? (paint(), fdaCheck()) : load();
+      if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); }
+      if (Date.now() - listedAt > CACHE_MS) list = null;
+      if (loading) paint();
+      else if (list) { paint(); fdaCheck(); }
+      else load();
+    },
+    unmount() {
+      if (!el) return;
+      visit++;
+      el?.removeEventListener('click', onClick);
+      el?.replaceChildren();
+      el = null;
+      if (loading) list = null; else trimCache();
     },
     search() { if (list) paint(); },
     reload() { load(true); },

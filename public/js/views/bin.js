@@ -2,7 +2,7 @@
 // Nothing moves until the bin's review: each drop is checked against the same rules a trash
 // runs by (storage `trashCheck`), so the bin refuses what macOS or your apps rely on right away.
 (function () {
-  let el = null, items = [], onDone = null, drag = null;
+  let el = null, items = [], onDone = null, cancelDrag = null, visit = 0;
   const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const dir = p => tilde(p.slice(0, p.lastIndexOf('/')) || '/');
@@ -28,6 +28,7 @@
 
   function start(e, item) {
     if (e.button !== 0 || !el) return;
+    cancelDrag?.();
     const x0 = e.clientX, y0 = e.clientY;
     let ghost = null;
     const move = ev => {
@@ -40,12 +41,12 @@
         document.body.appendChild(ghost);
         document.body.classList.add('bin-dragging');
         el.classList.add('dragging');
-        drag = { item, ghost };
       }
       ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 14}px)`;
       el.classList.toggle('over', over(ev.clientX, ev.clientY));
     };
     const up = (ev, lost) => {
+      cancelDrag = null;
       window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
       if (!ghost) return;
       // the click that ends a drag isn't a click on whatever is under it; gone right after, so it
@@ -57,8 +58,14 @@
       el.classList.remove('dragging', 'over');
       document.body.classList.remove('bin-dragging');
       window.dispatchEvent(new Event('devdock-bin-end')); // the map lets go of what it kept lit
-      drag = null;
       hit ? drop(item, ghost) : (ghost.classList.add('gone'), setTimeout(() => ghost.remove(), 220));
+    };
+    cancelDrag = () => {
+      window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
+      ghost?.remove();
+      el.classList.remove('dragging', 'over');
+      document.body.classList.remove('bin-dragging');
+      cancelDrag = null;
     };
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
   }
@@ -68,8 +75,10 @@
     const no = msg => { ghost?.classList.add('gone'); setTimeout(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake', 'refused'); clearTimeout(el._r); el._r = setTimeout(() => el.classList.remove('refused'), 1100); if (msg) showToast(msg, 'warn'); };
     const parent = items.find(i => inside(item.path, i.path) || i.path === item.path);
     if (parent) return no(parent.path === item.path ? 'Already in the bin' : `Already in the bin, inside ${parent.name}`);
+    const current = visit;
     el.classList.add('checking');
     const r = await sourceAction('storage', 'trashCheck', { path: item.path }); // says why it can't, itself
+    if (current !== visit) { ghost?.remove(); return; }
     el.classList.remove('checking');
     if (!r) return no();
     items = items.filter(i => !inside(i.path, item.path)); // a folder takes the place of what's inside it
@@ -149,7 +158,7 @@
     // once, into the Map pane: it hides with the pane
     mount(host, opts) {
       onDone = opts?.onDone;
-      if (el) return;
+      if (el) { host.appendChild(el); return; }
       el = document.createElement('div');
       el.className = 'bin';
       el.innerHTML = `<button class="bin-can" title="Drag folders and files here from the map or the list">${CAN}<em class="bin-n"></em></button>
@@ -159,6 +168,12 @@
       el.querySelector('.bin-can').onclick = review;
       el.querySelector('.bin-clear').onclick = () => { items = []; paint(); };
       paint();
+    },
+    unmount() {
+      cancelDrag?.();
+      visit++;
+      clearTimeout(el?._r);
+      el?.remove(); el = null; onDone = null;
     },
     drag: start,
     // from a menu: into the bin like a drop, so every trash goes through the same review

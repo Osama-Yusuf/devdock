@@ -33,8 +33,10 @@
   let pending = null;            // a run just started, before the first scan lists it
   const expanded = new Set();    // step ids opened to show their command
   const allSteps = new Set();    // run ids with the earlier steps unfolded
-  const states = {};             // run id -> last seen state, to announce finishes
+  const states = new Map();      // run id -> last seen state, to announce finishes
   const unseen = new Set();      // finished while minimized
+  const misses = new Map();      // consecutive snapshots missing a previously seen run
+  const MAX_MISSES = 3;
   let tick = null;
 
   const runs = () => DevDock.sourceData.agents?.runs || [];
@@ -237,8 +239,6 @@
     if (!run) { if (!win.hidden) hideWin(); return; }
     if (mounted !== run.id) { mount(run); force = true; }
     const turns = turnsOf(run);
-    const pend = outbox[run.id];
-    if (pend && turns.length > pend.turns) delete outbox[run.id]; // the runner took it
     const sending = !!outbox[run.id];
     const done = doneOf(run);
     const sig = JSON.stringify([run.id, run.state, run.alive, run.resumed, (run.events || []).length, [...expanded], [...allSteps], sending, replyRO[run.id]]);
@@ -256,7 +256,7 @@
     const ro = replyRO[run.id] ?? turns.at(-1).readOnly ?? run.readOnly;
 
     win.className = `agent-win st-${run.state}${['in', 'has-text', 'big'].filter(c => win.classList.contains(c)).map(c => ' ' + c).join('')}`;
-    win.querySelector('.aw-head').innerHTML = `
+    win.querySelector('.aw-head').html = `
       ${DevDockGlyph(run.agent)}
       <div class="aw-title">
         <div class="aw-req" title="${esc(run.request)}">${esc(run.request)}</div>
@@ -270,8 +270,9 @@
     const body = win.querySelector('.aw-body');
     const stick = force || body.scrollHeight - body.scrollTop - body.clientHeight < 60;
     const top = body.scrollTop;
-    body.innerHTML = turns.map((t, i) => turnHTML(run, t, i, i === turns.length - 1 && !sending)).join('')
-      + (sending ? `<div class="aw-turn"><div class="bubble me sending">${esc(outbox[run.id].text)}</div><ol class="aw-steps"><li class="aw-thinking"><span class="aw-spin"></span>Sending\u2026</li></ol></div>` : '');
+    const entries = turns.map((t, i) => [i, turnHTML(run, t, i, i === turns.length - 1 && !sending)]);
+    if (sending) entries.push(['sending', `<div class="aw-turn"><div class="bubble me sending">${esc(outbox[run.id].text)}</div><ol class="aw-steps"><li class="aw-thinking"><span class="aw-spin"></span>Sending\u2026</li></ol></div>`]);
+    Live.reconcile(body, entries, Live.markup);
     body.scrollTop = stick ? body.scrollHeight : top;
 
     // reply bar: suggestions from the last answer, access for this reply, send or stop
@@ -285,10 +286,10 @@
     ta.placeholder = running ? `${run.label} is working\u2026` : `Reply to ${run.label}`;
     const acc = reply.querySelector('.aw-acc');
     acc.className = `aw-acc ${ro ? 'ro' : 'full'}`;
-    acc.innerHTML = ro ? READ_ONLY_ICON : FULL_ICON;
+    acc.html = ro ? READ_ONLY_ICON : FULL_ICON;
     acc.title = `${ro ? 'Read-only' : 'Full access'} for this reply. Click to switch.`;
     const send = reply.querySelector('.aw-send');
-    send.innerHTML = running ? STOP_ICON : SEND_ICON;
+    send.html = running ? STOP_ICON : SEND_ICON;
     send.dataset.do = running ? 'stop' : 'send';
     send.title = running ? 'Stop' : 'Send  \u21B5';
     send.classList.toggle('is-stop', running);
@@ -300,7 +301,7 @@
       sugBox.innerHTML = sugs.map((r, i) => `<button class="aw-sug" data-reply="${esc(r)}" style="--i:${i}">${esc(r)}</button>`).join('');
     }
 
-    win.querySelector('.aw-foot').innerHTML = `
+    win.querySelector('.aw-foot').html = `
       <span class="aw-meta">${done && !running ? [done.ok ? `Done in ${dur(done.ms)}` : 'Failed', cost ? `$${cost.toFixed(2)}` : '', done.tokens ? `${Math.round(done.tokens / 1000)}k tokens` : '', changes ? `${changes} change${changes > 1 ? 's' : ''}` : ''].filter(Boolean).join(' \u00B7 ')
         : running ? `${steps.length} step${steps.length === 1 ? '' : 's'}` : ''}</span>
       <span class="aw-access ${run.readOnly ? 'ro' : ''}">${run.readOnly ? 'read-only' : 'full access'}</span>
@@ -345,7 +346,7 @@
       pending = { id, ...optimistic, state: 'starting', alive: true, events: [], createdAt: Date.now(), session: 'devdock-agent-' + id };
     }
     openId = id;
-    states[id] ||= 'running';
+    if (!states.has(id)) states.set(id, 'running');
     renderWin(true);
     showWin();
     renderDock();
@@ -386,6 +387,7 @@
     if (act === 'stop') await sourceAction('agents', 'stop', { id: run.id });
     if (act === 'dismiss') {
       if (await sourceAction('agents', 'dismiss', { id: run.id })) {
+        delete replyRO[run.id];
         DevDock.sourceData.agents.runs = runs().filter(r => r.id !== run.id);
         minimize();
       }
@@ -407,9 +409,9 @@
     if (sig === dockSig) return;
     dockSig = sig;
     document.body.classList.toggle('has-agent-dock', list.length > 0);
-    dock.innerHTML = list.map(r => `<button class="ad-pill st-${r.state} ${r.id === openId ? 'is-open' : ''} ${unseen.has(r.id) ? 'unseen' : ''}" data-run="${r.id}"
+    Live.reconcile(dock, list.map(r => [r.id, `<button class="ad-pill st-${r.state} ${r.id === openId ? 'is-open' : ''} ${unseen.has(r.id) ? 'unseen' : ''}" data-run="${r.id}"
         title="${esc(`${r.request}\n${r.label} · ${{ running: 'working', done: 'done', failed: 'failed', stopped: 'stopped' }[r.state] || r.state}`)}">
-        ${DevDockGlyph(r.agent)}<span class="ad-ring"></span></button>`).join('');
+        ${DevDockGlyph(r.agent)}<span class="ad-ring"></span></button>`]), Live.markup);
   }
   dock.addEventListener('click', e => {
     const b = e.target.closest('[data-run]');
@@ -422,9 +424,21 @@
   document.addEventListener('devdock:source', e => {
     if (e.detail !== 'agents') return;
     if (pending && runs().some(r => r.id === pending.id)) pending = null;
+    const live = new Set(runs().map(r => r.id));
+    for (const id of states.keys()) {
+      if (live.has(id) || id === pending?.id || outbox[id]) continue;
+      const missed = (misses.get(id) || 0) + 1;
+      if (missed < MAX_MISSES) { misses.set(id, missed); continue; }
+      misses.delete(id);
+      states.delete(id);
+      unseen.delete(id);
+    }
     for (const r of runs()) {
-      const was = states[r.id];
-      states[r.id] = r.state;
+      misses.delete(r.id);
+      const reply = outbox[r.id];
+      if (reply && turnsOf(r).length > reply.turns) delete outbox[r.id];
+      const was = states.get(r.id);
+      states.set(r.id, r.state);
       if (was === 'running' && r.state !== 'running' && (r.id !== openId || document.hidden)) {
         if (r.id !== openId) unseen.add(r.id);
         notify(`${r.label} ${r.state === 'done' ? 'finished' : r.state}`, r.request.slice(0, 80));

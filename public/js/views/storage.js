@@ -439,7 +439,7 @@
 
   // ── page ──
   function build() {
-    view.innerHTML = `
+    if (!view.firstElementChild) view.innerHTML = `
       <div class="st-hero">
         <div class="st-gauge"><svg viewBox="0 0 120 120"><defs><linearGradient id="stGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><g id="stGauge"></g></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
         <div class="st-hero-main">
@@ -724,7 +724,7 @@
     const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
     let acc = '';
     const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
-    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
+    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -740,7 +740,7 @@
     const top = shapes.filter(s => s.depth === 1 && (!q || s.node.n.toLowerCase().includes(q)));
     const index = new Map(tree.kids?.map((n, i) => [n, i]));
     const max = Math.max(1, ...top.map(s => s.node.s));
-    view.querySelector('#stList').innerHTML = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
+    view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       if (n.v === 'hidden' && S().hidden) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
@@ -775,7 +775,7 @@
     }
     box.dataset.mode = '';
     const shown = visible();
-    if (!shown.length) { box.innerHTML = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
+    if (!shown.length) { box.html = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
     const regions = Live.regions();
     regions.render(box, `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
       const list = shown.filter(i => i.group === g);
@@ -966,7 +966,7 @@
     el.dataset.v = to;
     cancelAnimationFrame(+el.dataset.raf);
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
-    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); };
+    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); else delete el.dataset.raf; };
     el.dataset.raf = requestAnimationFrame(step);
   }
   function burst(at) {
@@ -986,16 +986,26 @@
       visit++;
       cancelAnimationFrame(layoutFrame);
       cancelAnimationFrame(anim);
-      for (const el of view.querySelectorAll('[data-raf]')) cancelAnimationFrame(+el.dataset.raf);
-      window.DevDockDupes?.unmount();
-      window.DevDockUninstall?.unmount();
+      for (const el of view.querySelectorAll('[data-raf]')) {
+        cancelAnimationFrame(+el.dataset.raf);
+        delete el.dataset.raf;
+        delete el.dataset.v; // finish an interrupted count on return
+      }
+      window.DevDockDupes?.unmount(true);
+      window.DevDockUninstall?.unmount(true);
       window.DevDockBin?.unmount();
-      if (canvas) canvas.width = canvas.height = 0;
-      canvas = ctx = raw = tree = items = freed = dragSrc = hot = null;
+      view.querySelector('#stTip').hidden = true;
+      if (hot) { hot = null; highlight(); }
+      canvas = ctx = dragSrc = null;
+      loadedAt = 0;
+    },
+    release() {
+      const surface = view.querySelector('#stCanvas');
+      if (surface) surface.width = surface.height = 0;
+      raw = tree = items = freed = null;
       shapes = [];
       hiddenOpen = false;
       if (!reviewing) picked.clear();
-      loadedAt = 0;
     },
     render() {
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;

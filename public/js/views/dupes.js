@@ -48,7 +48,7 @@
   function paint() {
     if (!el) return;
     if (!st || (!st.at && !st.running)) {
-      el.innerHTML = emptyHero({ title: 'Find files you have twice', icon: I.copy,
+      el.html = emptyHero({ title: 'Find files you have twice', icon: I.copy,
         text: "Compares files of 1 MB or more in your home folder, byte for byte. Library, hidden folders, app bundles and code projects are left out. Uses the map's last scan.",
         act: ['Find duplicates', 'DevDockDupes.find()'] });
       return;
@@ -61,7 +61,7 @@
     const q = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
     const shown = st.groups.filter(g => !q || g.files.some(f => f.path.toLowerCase().includes(q)));
     const waste = st.groups.reduce((s, g) => s + g.size * (g.files.length - 1), 0), n = pickedSize(), np = [...picks].filter(p => st.groups.some(g => g.files.some(f => f.path === p))).length;
-    el.innerHTML = `
+    el.html = `
       <div class="un-head">
         <div class="un-sum">${st.groups.length ? `<b>${st.groups.length} file${st.groups.length === 1 ? '' : 's'}</b> you have more than once<span> · ${fmt(waste)} in extra copies</span>` : '<b>No duplicates</b><span> · nothing of 1 MB or more you have twice</span>'}</div>
         <button class="hbtn un-refresh" data-dp="find" style="margin-left:auto" title="Compare again, from the map's last scan">Find again</button>
@@ -96,7 +96,7 @@
   }
 
   function review() {
-    if (document.querySelector('.st-review-ov')) return;
+    if (!st?.groups || document.querySelector('.st-review-ov')) return;
     const rows = st.groups.flatMap(g => g.files.filter(f => picks.has(f.path)).map(f => ({ g, f, keep: g.files.find(x => !picks.has(x.path)) }))).filter(r => r.keep);
     if (!rows.length) return;
     const total = rows.reduce((s, r) => s + r.g.size, 0), r0 = reviewer();
@@ -163,11 +163,11 @@
       if (st) paint();
       poll();
     },
-    unmount() {
+    unmount(keepDOM = false) {
       request++; clearTimeout(timer); st = null; picks.clear();
       el?.removeEventListener('click', onClick);
       el?.removeEventListener('change', onChange);
-      el?.replaceChildren();
+      if (!keepDOM) el?.replaceChildren();
       el = null;
     },
     find() { poll(true); },

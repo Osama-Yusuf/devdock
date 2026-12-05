@@ -3,6 +3,7 @@
 // runs by (storage `trashCheck`), so the bin refuses what macOS or your apps rely on right away.
 (function () {
   let el = null, items = [], onDone = null, cancelDrag = null, visit = 0;
+  const cleanup = Live.delayedCleanup();
   const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const dir = p => tilde(p.slice(0, p.lastIndexOf('/')) || '/');
@@ -13,13 +14,13 @@
     <path d="M5 6l1 14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-14"/><path d="M10 11v6M14 11v6"/></svg>`;
   const reviewer = () => { const d = DevDock.sourceData.agents, l = d?.enabled ? d.agents.filter(x => x.installed) : []; return l.find(x => x.id === 'claude') || l[0]; };
 
-  function paint() {
+  function paint(changed = true) {
     if (!el) return;
     const n = items.length;
     el.classList.toggle('has', n > 0);
-    el.querySelector('.bin-info').innerHTML = n ? `<b>${n} item${n === 1 ? '' : 's'}</b><span>${fmt(total())}</span>` : '<b>Drop to collect</b><span>Nothing moves until you review</span>';
+    el.querySelector('.bin-info').html = n ? `<b>${n} item${n === 1 ? '' : 's'}</b><span>${fmt(total())}</span>` : '<b>Drop to collect</b><span>Nothing moves until you review</span>';
     el.querySelector('.bin-n').textContent = n || '';
-    window.dispatchEvent(new Event('devdock-bin-change')); // the map leaves out what's in here
+    if (changed) window.dispatchEvent(new Event('devdock-bin-change')); // the map leaves out what's in here
   }
 
   // the pointer is over the bin, the whole of it with room to spare: it grows as a drag starts,
@@ -53,12 +54,12 @@
       // never eats a later one when no click came
       const eat = c => { c.stopPropagation(); c.preventDefault(); };
       window.addEventListener('click', eat, { capture: true, once: true });
-      setTimeout(() => window.removeEventListener('click', eat, { capture: true }), 0);
+      cleanup.after(() => window.removeEventListener('click', eat, { capture: true }), 0);
       const hit = !lost && over(ev.clientX, ev.clientY);
       el.classList.remove('dragging', 'over');
       document.body.classList.remove('bin-dragging');
       window.dispatchEvent(new Event('devdock-bin-end')); // the map lets go of what it kept lit
-      hit ? drop(item, ghost) : (ghost.classList.add('gone'), setTimeout(() => ghost.remove(), 220));
+      hit ? drop(item, ghost) : (ghost.classList.add('gone'), cleanup.after(() => ghost.remove(), 220));
     };
     cancelDrag = () => {
       window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
@@ -71,8 +72,8 @@
   }
 
   async function drop(item, ghost) {
-    const fly = () => { if (!ghost) return; const can = el.querySelector('.bin-can').getBoundingClientRect(); ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; setTimeout(() => ghost.remove(), 400); };
-    const no = msg => { ghost?.classList.add('gone'); setTimeout(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake', 'refused'); clearTimeout(el._r); el._r = setTimeout(() => el.classList.remove('refused'), 1100); if (msg) showToast(msg, 'warn'); };
+    const fly = () => { if (!ghost) return; const can = el.querySelector('.bin-can').getBoundingClientRect(); ghost.style.transition = 'transform .38s cubic-bezier(.5,0,.75,0), opacity .38s'; ghost.style.transform = `translate(${can.left + can.width / 2 - 20}px, ${can.top + can.height / 2 - 10}px) scale(.2)`; ghost.style.opacity = '0'; cleanup.after(() => ghost.remove(), 400); };
+    const no = msg => { ghost?.classList.add('gone'); cleanup.after(() => ghost?.remove(), 220); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake', 'refused'); clearTimeout(el._r); el._r = setTimeout(() => el.classList.remove('refused'), 1100); if (msg) showToast(msg, 'warn'); };
     const parent = items.find(i => inside(item.path, i.path) || i.path === item.path);
     if (parent) return no(parent.path === item.path ? 'Already in the bin' : `Already in the bin, inside ${parent.name}`);
     const current = visit;
@@ -158,7 +159,8 @@
     // once, into the Map pane: it hides with the pane
     mount(host, opts) {
       onDone = opts?.onDone;
-      if (el) { host.appendChild(el); return; }
+      el = host.querySelector('.bin');
+      if (el) { paint(false); return; }
       el = document.createElement('div');
       el.className = 'bin';
       el.innerHTML = `<button class="bin-can" title="Drag folders and files here from the map or the list">${CAN}<em class="bin-n"></em></button>
@@ -171,9 +173,12 @@
     },
     unmount() {
       cancelDrag?.();
+      cleanup.flush();
+      document.querySelectorAll('.bin-ghost').forEach(ghost => ghost.remove());
       visit++;
       clearTimeout(el?._r);
-      el?.remove(); el = null; onDone = null;
+      el?.classList.remove('checking', 'refused');
+      el = null; onDone = null;
     },
     drag: start,
     // from a menu: into the bin like a drop, so every trash goes through the same review

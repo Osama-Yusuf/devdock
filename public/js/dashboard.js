@@ -383,12 +383,13 @@
     });
 
     // ── Actions menu ─────────────────────────────────────────────────
-    let activeMenuId = null;
+    let activeMenuId = null, menuCloseTimer;
 
     const menuBackdrop = $('menuBackdrop');
     const floatingMenu = $('floatingMenu');
 
     function closeAllMenus() {
+      clearTimeout(menuCloseTimer);
       floatingMenu.classList.remove('open');
       floatingMenu.innerHTML = '';
       document.querySelectorAll('.export-menu').forEach(m => m.classList.remove('open'));
@@ -432,7 +433,8 @@
     menuBackdrop.addEventListener('click', closeAllMenus);
     floatingMenu.addEventListener('click', (e) => {
       if (e.target.closest('button')) {
-        setTimeout(closeAllMenus, 50);
+        clearTimeout(menuCloseTimer);
+        menuCloseTimer = setTimeout(closeAllMenus, 50);
       }
     });
 
@@ -1031,7 +1033,7 @@
 
     // ── Load ports ───────────────────────────────────────────────────
     function handlePortsData(data, fromWS) {
-      if (isAnyMenuOpen()) return;
+      if (DevDock.tab === 'servers' && isAnyMenuOpen()) return;
 
       allPorts = data.ports || [];
       portsLoaded = true;
@@ -1289,7 +1291,7 @@
     function setGroupBy(mode, render = true) {
       groupBy = mode;
       $('groupTabs').querySelectorAll('[data-g]').forEach(b => b.setAttribute('aria-selected', b.dataset.g === mode));
-      document.querySelector('.scroll').classList.toggle('grouped', mode !== 'none');
+      tableBody.closest('.scroll').classList.toggle('grouped', mode !== 'none');
       saveView();
       portLayout = '';
       if (render) renderTable();
@@ -1327,22 +1329,55 @@
     // a search or filter hides everything: say so, and offer the way back
     window.emptyMatch = (what, label = 'Clear search', clear = "document.getElementById('clearBtn')?.click()") =>
       `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="${esc(clear)}">${esc(label)}</button></div>`;
+    // Keep at most one populated section per tab. Sweep on navigation so idle tabs
+    // need neither a timer nor a mutation observer to enforce the cache limits.
+    const MAX_TAB_ELEMENTS = 4000, MAX_HIDDEN_MS = 10 * 60_000;
+    const tabState = Object.fromEntries(TABS.map(tab => [tab, {
+      root: tab === 'servers' ? tableBody.closest('section') : $(tab + 'View'),
+      hiddenAt: null, header: null, search: '', x: 0, y: 0, focus: null, caret: null,
+    }]));
+    const sharedHeader = [$('viewStats'), $('viewTools')];
+    const viewElements = document.querySelectorAll('[data-view]');
+    function releaseTab(tab, state) {
+      DevDockViews[tab]?.release?.();
+      if (tab !== 'servers') state.root.replaceChildren();
+      state.header = null;
+      state.focus = null;
+      state.hiddenAt = null;
+    }
     let revealTimer;
-    function setTab(next) {
+    function setTab(next, active = document.activeElement) {
       if (!TABS.includes(next)) return;
       const previous = DevDock.tab;
-      DevDock.tab = next;
       if (previous !== next) {
+        const now = Date.now(), state = tabState[previous];
+        state.search = searchInput.value;
+        state.x = window.scrollX;
+        state.y = window.scrollY;
+        state.focus = active === searchInput || active?.closest('[data-view]') ? active : null;
+        state.caret = active === searchInput ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+        if (state.focus) state.focus.blur();
+        DevDock.tab = next;
+        clearTimeout(catchUpTimer);
+        held = false;
         clearInterval(revealTimer);
+        state.root.querySelectorAll('tr.row-hit').forEach(row => row.classList.remove('row-hit'));
         document.dispatchEvent(new CustomEvent('devdock:leave', { detail: previous }));
         DevDockViews[previous]?.leave?.();
-        $(previous + 'View')?.replaceChildren();
-        $('viewStats').replaceChildren();
-        $('viewTools').replaceChildren();
+        state.header = sharedHeader.map(host => Array.from(host.childNodes));
+        state.hiddenAt = now;
+        if (state.root.getElementsByTagName('*').length > MAX_TAB_ELEMENTS) releaseTab(previous, state);
+        for (const [tab, cached] of Object.entries(tabState)) {
+          if (cached.hiddenAt !== null && now - cached.hiddenAt >= MAX_HIDDEN_MS) releaseTab(tab, cached);
+        }
+        tabState[next].hiddenAt = null;
+        searchInput.value = tabState[next].search;
+        sharedHeader.forEach((host, i) => host.replaceChildren(...(tabState[next].header?.[i] || [])));
+        tabState[next].header = null;
       }
       document.body.dataset.tab = next;
       $('tabs').querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === next));
-      document.querySelectorAll('[data-view]').forEach(el => { el.hidden = !el.dataset.view.split(' ').includes(next); });
+      viewElements.forEach(el => { el.hidden = !el.dataset.view.split(' ').includes(next); });
       searchInput.placeholder = `${SEARCH_HINTS[next]}  \u2318F`;
       closeAllMenus();
       try { localStorage.setItem('devdock:tab', next); } catch {}
@@ -1351,6 +1386,20 @@
       else if (portsLoaded) renderTable();
       else refreshExport();
       updateClearBtn();
+      if (previous !== next) {
+        document.dispatchEvent(new CustomEvent('devdock:enter', { detail: next }));
+        const state = tabState[next];
+        const focused = document.activeElement;
+        const tabFocused = $('tabs').contains(focused);
+        if (state.focus?.isConnected && (!focused || focused === document.body || tabFocused)) {
+          state.focus.focus({ preventScroll: true });
+          if (state.caret) searchInput.setSelectionRange(...state.caret);
+        } else if (tabFocused) {
+          $('tabs').querySelector(`[data-tab="${next}"]`)?.focus({ preventScroll: true });
+        }
+        state.focus = null;
+        window.scrollTo(state.x, state.y);
+      }
     }
     // Home's "Show in …": open the tab, find the row, scroll to it and light it up for a moment.
     // Views re-render on every refresh, so the highlight is re-applied until it fades.
@@ -1358,24 +1407,31 @@
     window.revealRow = (tab, key, name, then) => {
       if (DevDock.tab !== tab) setTab(tab);
       then?.();
-      const find = () => [...document.querySelectorAll('tr[data-key]')].find(r => r.offsetParent && (r.dataset.key === key || (key.endsWith(':') && r.dataset.key.startsWith(key))));
+      const root = tabState[tab].root;
+      const find = () => [...root.querySelectorAll('tr[data-key]')].find(r => r.offsetParent && (r.dataset.key === key || (key.endsWith(':') && r.dataset.key.startsWith(key))));
       let n = 0, searched = false, scrolled = false;
       clearInterval(revealTimer);
-      document.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit'));
+      root.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit'));
       revealTimer = setInterval(() => {
         const row = find();
         if (!row && !searched && ++n > 6 && name) { searched = true; searchInput.value = name; searchInput.dispatchEvent(new Event('input')); }
         if (row) { row.classList.add('row-hit'); if (!scrolled) { scrolled = true; row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
-        if (++n > 22) { clearInterval(revealTimer); document.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit')); }
+        if (++n > 22) { clearInterval(revealTimer); root.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit')); }
       }, 150);
     };
     // Views redraw on every data refresh. A redraw between mouse-down and mouse-up swaps the
     // element under the pointer and the click is lost, so refreshes wait for the button to come up.
     // A hidden window doesn't redraw at all (each redraw leaves memory behind); it catches up on show.
-    let pressing = false, held = false;
+    let pressing = false, held = false, catchUpTimer;
     document.addEventListener('pointerdown', () => { pressing = true; }, true);
     const catchUp = () => { held = false; if (DevDock.tab === 'servers') renderTable(); else renderActiveView(true); };
-    const release = () => { pressing = false; if (held) setTimeout(catchUp); };
+    const release = () => {
+      pressing = false;
+      if (held) {
+        clearTimeout(catchUpTimer);
+        catchUpTimer = setTimeout(catchUp);
+      }
+    };
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
     // A context menu takes the button's up event on a Mac, so it ends the press too
@@ -1392,7 +1448,14 @@
     function setViewResult(shown, total) {
       Live.text(resultInfo, searchInput.value && shown !== total ? `Showing ${shown} of ${total}` : '');
     }
-    $('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
+    // Pointer navigation moves focus to the tab button before its click fires.
+    let beforeTabClick;
+    $('tabs').addEventListener('pointerdown', () => { beforeTabClick = document.activeElement && new WeakRef(document.activeElement); });
+    $('tabs').addEventListener('click', e => {
+      const button = e.target.closest('[data-tab]');
+      if (button) setTab(button.dataset.tab, e.detail ? beforeTabClick?.deref() : undefined);
+      beforeTabClick = null;
+    });
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
     async function sourceAction(source, action, params, onError) {
       const res = await fetch(`/api/sources/${source}/${action}`, {
@@ -1408,7 +1471,7 @@
     // Selection (js/selection.js) asks each tab what a row is and what it can do to many
     DevDockViews.servers = {
       render: renderTable,
-      leave() {
+      release() {
         if (portsLoaded) tableBody.replaceChildren();
         runtimePills.replaceChildren();
         $('serverPatterns').querySelector('.patterns').replaceChildren();
@@ -1575,18 +1638,18 @@ $('settingsBtn').addEventListener('click', openSettings);
     });
 
     // Sortable columns
-    document.querySelectorAll('th.sortable').forEach(th => {
+    tableBody.closest('table').querySelectorAll('th.sortable').forEach(th => {
       th.addEventListener('click', () => {
         const col = th.dataset.column;
         if (sortColumn === col) sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
         else { sortColumn = col; sortDirection = 'asc'; }
-        document.querySelectorAll('th.sortable').forEach(h => h.classList.remove('sorted', 'asc', 'desc'));
+        tableBody.closest('table').querySelectorAll('th.sortable').forEach(h => h.classList.remove('sorted', 'asc', 'desc'));
         th.classList.add('sorted', sortDirection);
         saveView();
         renderTable();
       });
     });
-    document.querySelector(`th.sortable[data-column="${sortColumn}"]`)?.classList.add('sorted', sortDirection);
+    tableBody.closest('table').querySelector(`th.sortable[data-column="${sortColumn}"]`)?.classList.add('sorted', sortDirection);
 
     // ── Keyboard shortcuts ───────────────────────────────────────────
     document.addEventListener('keydown', (e) => {
@@ -1633,10 +1696,14 @@ $('settingsBtn').addEventListener('click', openSettings);
 
       const params = new URLSearchParams(location.search);
       const q = params.get('q'); // ?q= deep-links a search, ?tab= a tab
-      if (q) searchInput.value = q;
       let savedTab = null;
       try { savedTab = localStorage.getItem('devdock:tab'); } catch {}
-      setTab(TABS.includes(params.get('tab')) ? params.get('tab') : TABS.includes(savedTab) ? savedTab : 'servers');
+      const initialTab = TABS.includes(params.get('tab')) ? params.get('tab') : TABS.includes(savedTab) ? savedTab : 'servers';
+      if (q) {
+        tabState[initialTab].search = q;
+        if (initialTab === DevDock.tab) searchInput.value = q;
+      }
+      setTab(initialTab);
       loadPorts();
       connectWebSocket();
     });

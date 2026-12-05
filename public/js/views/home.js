@@ -402,6 +402,7 @@
       if (it) snooze(id, Math.max(3600000, (it.resetsAt || 0) - Date.now()));
     },
     leave() { DevDockViews.vitals?.suspend(); },
+    release() { DevDockViews.vitals?.release(); },
     unsnooze() { snoozed = {}; try { localStorage.removeItem('devdock:home-snooze'); } catch {} render(); badge(); },
     async stopContainer(id, name) {
       if (!await confirmDialog(`Stop container ${name}?`, 'It stays on disk; start it again from Containers.', 'Stop')) return;

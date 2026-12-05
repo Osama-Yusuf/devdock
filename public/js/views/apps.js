@@ -272,7 +272,8 @@
 
   DevDockViews.apps = {
     render, act, killPid,
-    leave() { order = []; noIcon.clear(); },
+    leave() { order = []; },
+    release() { noIcon.clear(); },
     matchingKeys: () => pagePids().map(pid => 'a:' + pid),
     page(delta) { pageIndex += delta; render(); },
     exportRows(countOnly) {
@@ -288,7 +289,11 @@
     allPids() { state.allPids = !state.allPids; open.clear(); save(); render(); },
     setFilter(f) { state.filter = f; save(); render(); },
     sort(k) { order = []; pageIndex = 0; state.sort = k; save(); render(); },
-    noIcon(pid) { if (DevDock.tab === 'apps' && !noIcon.has(pid)) { noIcon.add(pid); render(); } },
+    noIcon(pid) {
+      if (noIcon.has(pid) || !byPid(pid)) return;
+      noIcon.add(pid);
+      if (DevDock.tab === 'apps') render();
+    },
     // selection (js/selection.js)
     pick(key, pageScoped) {
       if (pageScoped && !this.matchingKeys().includes(key)) return;

@@ -47,7 +47,11 @@ function dashboard() {
       this.children = [];
       this.attrs = {};
       this.style = { setProperty() {} };
-      this.dataset = {};
+      const attrName = key => 'data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+      this.dataset = new Proxy({}, {
+        set: (values, key, value) => { this.attrs[attrName(key)] = values[key] = String(value); return true; },
+        deleteProperty: (values, key) => { delete this.attrs[attrName(key)]; return delete values[key]; },
+      });
       this.value = this.textContent = this.className = '';
       this.classList = {
         contains: name => this.className.split(/\s+/).includes(name),
@@ -64,8 +68,17 @@ function dashboard() {
     }
     getAttribute(k) { return this.attrs[k] ?? null; }
     hasAttribute(k) { return k in this.attrs; }
-    removeAttribute(k) { delete this.attrs[k]; }
+    removeAttribute(k) {
+      delete this.attrs[k];
+      if (k.startsWith('data-')) delete this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
+    }
     get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
+    focus() { document.activeElement = this; }
+    blur() { if (document.activeElement === this) document.activeElement = document.body; }
+    setSelectionRange(start, end, direction) { Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction }); }
+    get hidden() { return this.hasAttribute('hidden'); }
+    set hidden(value) { if (value) this.setAttribute('hidden', ''); else this.removeAttribute('hidden'); }
+    getElementsByTagName(tag) { return this.querySelectorAll(tag); }
     get childNodes() { return this.children; }
     get childElementCount() { return this.children.length; }
     get firstChild() { return this.children[0]; }
@@ -97,10 +110,11 @@ function dashboard() {
       if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
       this.parentNode = null;
     }
-    replaceChildren() { for (const n of [...this.children]) n.remove(); }
+    replaceChildren(...nodes) { for (const n of [...this.children]) n.remove(); this.append(...nodes); }
     replaceChild(n, old) { this.insertBefore(n, old); old.remove(); }
     contains(n) { return !!n && (n === this || this.contains(n.parentNode)); }
     matches(selector) {
+      if (selector === '*') return true;
       const parts = selector.match(/^[\w-]+|[.#][\w-]+|\[[\w-]+(?:="?[\w-]+"?)?\]/g) || [];
       return parts.join('') === selector && parts.every(p => {
         if (p[0] === '#') return this.id === p.slice(1);
@@ -164,7 +178,7 @@ function dashboard() {
   Object.assign(context, {
     window: context, document, location: { search: '', hash: '' }, URLSearchParams,
     performance, devicePixelRatio: 1, matchMedia: () => ({ matches: false }),
-    localStorage: { getItem: () => null, setItem() {} }, scrollTo() {},
+    localStorage: { getItem: () => null, setItem() {} }, scrollX: 0, scrollY: 0, scrollTo(x, y) { context.scrollX = x; context.scrollY = y; },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     MutationObserver: Observer, ResizeObserver: Observer, AbortController, Event, CustomEvent,
     setTimeout: schedule('timeout'), setInterval: schedule('interval'), requestAnimationFrame: schedule('frame'),
@@ -184,7 +198,7 @@ function dashboard() {
   }
   for (const file of ['runtime-icons', 'live', 'tooltip', 'dashboard', 'selection', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage',
-  ].map(v => 'views/' + v), 'agents']) {
+  ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
   }
   registering = false;
@@ -199,7 +213,7 @@ function dashboard() {
   return { context, document, replies, counts, run };
 }
 
-test('repeated dashboard tab visits release mounted resources and cached rows', async () => {
+test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
   const { context, document, replies, counts, run } = dashboard();
   const tabs = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage'];
   const source = context.DevDock.sourceData;
@@ -224,7 +238,13 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
   run(`allPorts = [{ pid: '42', port: 3000, runtime: 'node', runtimeName: 'Node', command: 'node' }];
        portsLoaded = true; runtimeFilter.value = 'all'; setTab('servers')`);
   const baseline = counts();
-  const detached = [];
+  const detached = [], shells = {};
+  function checkRetained(index, node) {
+    if (detached[index]) assert.ok(node === detached[index].deref(), node.nodeName + ' retained');
+    else detached[index] = new WeakRef(node);
+  }
+  let now = Date.now();
+  context.Date = class extends Date { static now() { return now; } };
 
   for (let cycle = 0; cycle < 6; cycle++) {
     for (const tab of tabs) {
@@ -233,12 +253,15 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
       const view = context.DevDockViews[tab];
       const root = document.getElementById(tab === 'servers' ? 'tableBody' : tab + 'View');
       assert.ok(root.firstChild, tab + ' rendered');
+      if (shells[tab]) assert.ok(root.firstChild === shells[tab].deref(), tab + ' reused its mounted content');
+      const ids = document.querySelectorAll('*').map(el => el.id).filter(Boolean);
+      assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'unique document IDs on ' + tab);
       if (tab === 'home') {
         if (!context.DevDockViews.vitals.isOpen) context.DevDockViews.vitals.show('cpu');
         await settle();
         assert.ok(counts().timeouts > baseline.timeouts, 'vitals polling started');
         assert.ok(counts().sizes.some((n, i) => n > baseline.sizes[i]), 'sparkline history populated');
-        detached.push(new WeakRef(document.getElementById('hpanelSlot').firstChild));
+        checkRetained(0, document.getElementById('hpanelSlot').firstChild);
       }
       if (tab === 'sessions') {
         assert.ok(counts().sizes.some((n, i) => n > baseline.sizes[i]), 'session index populated');
@@ -257,9 +280,10 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
       }
       if (tab === 'storage') {
         assert.equal(root.querySelectorAll('.st-row').length, 2);
-        assert.ok(counts().observers > baseline.observers);
+        assert.equal(counts().observers, 1, 'only the canvas is observed');
         assert.ok(counts().intervals > baseline.intervals);
-        detached.push(new WeakRef(root.querySelector('.bin')), new WeakRef(root.querySelector('#stCanvas')));
+        checkRetained(1, root.querySelector('.bin'));
+        checkRetained(2, root.querySelector('#stCanvas'));
         const beforeRefresh = counts();
         document.getElementById('searchInput').value = 'first';
         view.render();
@@ -267,7 +291,8 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
         assert.deepEqual(counts(), beforeRefresh, 'filtering the map registered no row listeners');
         document.getElementById('searchInput').value = '';
         view.render();
-        const tipTarget = root.querySelector('[title]');
+        const tipTarget = root.querySelector('#stModes button');
+        tipTarget.setAttribute('title', 'Map actions');
         tipTarget.title = 'Map actions';
         document.dispatchEvent({ type: 'mouseover', target: tipTarget });
         assert.equal(counts().timeouts, beforeRefresh.timeouts + 1, 'tooltip pending');
@@ -275,16 +300,23 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
         context.DevDockBin.drag({ button: 0, clientX: 1, clientY: 1 }, { path: '/demo' });
         assert.equal(counts().listeners, mounted.listeners + 2);
       }
+      shells[tab] = new WeakRef(root.firstChild);
       if (tab === 'servers') {
         context.setTab('sessions');
-        assert.equal(root.children.length, 0, 'server rows released');
+        assert.ok(root.closest('section').hidden && root.firstChild === shells[tab].deref());
       }
       context.setTab('servers');
       await settle();
-      if (tab !== 'servers') assert.equal(root.children.length, 0, tab + ' left DOM');
-      assert.deepEqual(counts(), baseline, tab + ' teardown, cycle ' + cycle);
+      if (tab !== 'servers') assert.ok(root.hidden && root.firstChild === shells[tab].deref());
+      for (const metric of ['listeners', 'observers', 'timeouts', 'intervals', 'frames']) {
+        assert.equal(counts()[metric], baseline[metric], tab + ' suspended ' + metric + ', cycle ' + cycle);
+      }
     }
   }
+  now += 10 * 60_000;
+  context.setTab('sessions');
+  assert.equal(document.getElementById('storageView').childElementCount, 0);
+  assert.equal(document.getElementById('homeView').childElementCount, 0);
   // A disconnected node can have zero listeners and still be held by a module or tooltip.
   await settle();
   const inspector = new Session();
@@ -1047,10 +1079,11 @@ for (const name of ['Storage Apps', 'Worktrees']) {
     const selector = storage ? '.un-row' : '[data-path]';
     assert.ok(root.querySelector(selector));
     context.setTab('home');
-    assert.equal(root.childElementCount, 0);
+    const row = root.querySelector(selector);
+    assert.ok(root.hidden && row);
     context.setTab(tab);
     await settle();
-    assert.ok(root.querySelector(selector));
+    assert.ok(root.querySelector(selector) === row);
     assert.equal(scans, 1);
     context.setTab('home');
     now += (storage ? 300_000 : 30_000) + 1;
@@ -1082,7 +1115,7 @@ test('Apps restores expanded rows on return and forgets departed apps', () => {
   const detail = () => document.querySelector('#appsView .app-detail');
   assert.ok(detail());
   context.setTab('home');
-  assert.ok(!detail());
+  assert.ok(detail().closest('[hidden]'));
   context.setTab('apps');
   assert.ok(detail());
   context.setTab('home');
@@ -1242,4 +1275,104 @@ test('perfcheck readiness waits for visible demo content before sampling each sc
     assert.equal(samples, 2 * scenario.length - 1);
     console.log((scenario.length === 1 ? first : 'tab-cycle') + ': ' + nodes + ' fixture DOM nodes');
   }
+});
+
+test('tab shortcuts restore search, caret, scroll and selection and reconcile the latest snapshot once', () => {
+  const { context, document, run } = dashboard();
+  const go = key => document.dispatchEvent({ type: 'keydown', key, code: 'Digit' + key, metaKey: true, shiftKey: false,
+    target: document.body, preventDefault() {} });
+  const app = appFixture('42');
+  const push = cpu => context.handleSourceData({ id: 'apps', data: { apps: [{ ...app, cpu }] } });
+  push(1);
+  go('5');
+  const search = document.getElementById('searchInput');
+  search.value = 'App 42';
+  search.dispatchEvent({ type: 'input' });
+  context.DevDockSelection.set(['a:42']);
+  search.focus();
+  search.setSelectionRange(1, 4, 'backward');
+  context.scrollTo(0, 300);
+  const root = document.getElementById('appsView'), row = root.querySelector('tbody tr');
+  const live = run('Live'), reconcile = live.reconcile;
+  let patches = 0;
+  live.reconcile = (parent, ...args) => {
+    if (root.contains(parent)) patches++;
+    return reconcile(parent, ...args);
+  };
+  go('3');
+  assert.ok(root.hidden);
+  assert.equal(search.value, '');
+  assert.equal(context.scrollY, 0);
+  assert.equal(context.DevDockSelection.size, 0);
+  search.value = 'tmux';
+  push(5);
+  push(9);
+  assert.equal(patches, 0);
+  assert.equal(row.cells[4].textContent, '1.0%');
+  go('5');
+  assert.equal(patches, 1);
+  assert.equal(document.activeElement, search);
+  assert.deepEqual([search.value, search.selectionStart, search.selectionEnd, search.selectionDirection], ['App 42', 1, 4, 'backward']);
+  assert.equal(context.scrollY, 300);
+  assert.ok(root.querySelector('tbody tr') === row);
+  assert.equal(row.cells[4].textContent, '9.0%');
+  assert.equal(context.DevDockSelection.items()[0].raw.cpu, 9);
+  const pager = document.querySelector('#viewTools .apps-pager');
+  const control = root.querySelector('.subtabs button');
+  control.focus();
+  const tabs = document.getElementById('tabs'), sessions = tabs.querySelector('[data-tab="sessions"]');
+  tabs.dispatchEvent({ type: 'pointerdown', target: sessions });
+  sessions.focus();
+  tabs.dispatchEvent({ type: 'click', target: sessions, detail: 1 });
+  assert.equal(search.value, 'tmux');
+  assert.ok(!pager.isConnected);
+  go('5');
+  assert.ok(pager === document.querySelector('#viewTools .apps-pager'));
+  assert.equal(document.activeElement, control);
+});
+
+test('leaving an oversized tab drops its DOM and the next visit rebuilds from current data', () => {
+  const { context, document, run } = dashboard();
+  context.setTab('sessions');
+  const root = document.getElementById('sessionsView');
+  const old = root.firstChild;
+  const cap = run('MAX_TAB_ELEMENTS');
+  for (let i = 0; i < cap; i++) root.append(document.createElement('i'));
+  context.setTab('servers');
+  assert.equal(root.childElementCount, 0);
+  context.handleSourceData({ id: 'sessions', data: { muxes: [], sessions: [
+    { key: 'fresh', name: 'fresh', mux: 'tmux', agents: [], ports: [] },
+  ] } });
+  assert.equal(root.childElementCount, 0);
+  context.setTab('sessions');
+  assert.ok(!old.isConnected && root.querySelector('tr[data-key="fresh"]'));
+});
+
+test('leaving Storage cancels animation frames and ignores a late scan until return', async () => {
+  const { context, document, counts, replies } = dashboard();
+  const baseline = counts();
+  context.matchMedia = q => ({ matches: q.includes('no-preference') });
+  const tree = '/api/sources/storage/tree';
+  let finish;
+  replies.set(tree, new Promise(resolve => { finish = resolve; }));
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.DevDock.sourceData.storage = { scan: { at: 1 }, disk: { total: 100, free: 80, data: 20 } };
+  context.setTab('storage');
+  const root = document.getElementById('storageView'), canvas = root.querySelector('canvas');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-v="map"]') });
+  assert.ok(counts().frames > baseline.frames + 1);
+  context.setTab('home');
+  const idle = counts();
+  assert.equal(idle.frames, baseline.frames);
+  assert.equal(idle.intervals, baseline.intervals);
+  finish({ path: '/', s: 7, kids: [{ s: 7, n: 'old' }] });
+  await settle();
+  assert.equal(root.querySelector('.st-row'), null);
+  assert.deepEqual(counts(), idle);
+  replies.set(tree, { path: '/', s: 9, kids: [{ s: 9, n: 'new' }] });
+  context.setTab('storage');
+  await settle();
+  assert.ok(canvas === root.querySelector('canvas'));
+  assert.deepEqual(root.querySelectorAll('.st-row[data-path]').map(row => row.dataset.path), ['/new']);
 });

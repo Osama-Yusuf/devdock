@@ -92,16 +92,18 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
-    const at = S().scan?.at;
-    loadedAt = at;
-    const n = ++loads;
-    const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path: focus, depth: 4 }), sourceAction('storage', 'clean')]);
+    loadedAt = S().scan?.at;
+    loadedScanned = S().scan?.scanned;
+    const n = ++loads, path = focus;
+    const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path, depth: 4 }), sourceAction('storage', 'clean')]);
     if (loads !== n) return;
-    if (!t && focus !== '/') { focus = '/'; return load(); }
-    setTree(t);
+    if (path === focus) {
+      if (!t && focus !== '/') { focus = '/'; return load(); }
+      setTree(t);
+    }
     items = c?.items || [];
     // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
     picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
@@ -154,7 +156,7 @@
   function withVirtual(t) {
     if (!t || t.path !== '/') return t;
     const d = S().disk || {}, scanned = t.s;
-    mapHidden = S().hidden?.total ?? Math.max(0, (d.data || 0) - scanned);
+    mapHidden = scanned === S().scan?.scanned && S().hidden ? S().hidden.total : Math.max(0, (d.data || 0) - scanned);
     const extra = [
       { n: 'Hidden by macOS', s: mapHidden, v: 'hidden' },
       { n: 'macOS', s: d.system || 0, v: 'system' },
@@ -563,7 +565,7 @@
     }
     else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
-    else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
+    else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
@@ -685,7 +687,9 @@
     details.html = details.hidden ? '' : hiddenRows(s);
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
-    if (sc.running) {
+    if (s.demo) {
+      line.html = `<span>Static preview</span><button class="hbtn" data-act="scan" disabled>${I.scan} Scan</button>`;
+    } else if (sc.running) {
       const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
       line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmt(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
         <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
@@ -705,7 +709,7 @@
     const mode = sc.running ? 'scan' : 'idle';
     if (empty.dataset.mode !== mode) { // rewriting it on every tick restarts the spin
       empty.dataset.mode = mode;
-      empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>Scan to see the map</p>`;
+      empty.innerHTML = sc.running ? `<div class="st-radar"></div><p>Reading every folder…</p>` : `<p>${s.demo ? 'No scan data' : 'Scan to see the map'}</p>`;
     }
   }
   function paintNotes() {
@@ -1001,9 +1005,9 @@
       }
       paint();
       paintHero();
-      const at = S().scan?.at;
-      if (raw?.path === '/' && S().hidden && S().hidden.total !== mapHidden) setTree(raw);
-      if (at && at !== loadedAt) load();
+      const { at, scanned } = S().scan || {};
+      if (raw?.path === '/' && raw.s === scanned && S().hidden && S().hidden.total !== mapHidden) setTree(raw);
+      if (at && (at !== loadedAt || scanned !== loadedScanned)) load();
       else if (!items || S().scan?.running || view.querySelector('#stClean')?.dataset.mode === 'scan') renderClean();
       const q = document.getElementById('searchInput')?.value || '';
       if (q !== lastQ) { lastQ = q; renderList(); renderClean(); window.DevDockUninstall?.search(); window.DevDockDupes?.search(); }

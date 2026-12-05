@@ -231,6 +231,30 @@ async fn clean_finishing_during_thinning_keeps_the_only_credit() {
 }
 
 #[tokio::test]
+async fn thinning_inside_clean_window_excludes_disk_delta() {
+    let Some(c) = in_fixture("thinning_inside_clean_window_excludes_disk_delta") else { return };
+    let storage = &c.sources.storage;
+    for overlap in [true, false] {
+        tool(c, "fixture-cache", r#"while [ ! -f "$HOME/resume" ]; do /bin/sleep 0.01; done"#);
+        let mut samples = [100, 10_100].into_iter();
+        let mut clean = std::pin::pin!(storage.clean_item(c, "fixture-cache", "cache", || samples.next()));
+        if overlap {
+            assert!(futures_util::poll!(&mut clean).is_pending());
+            let mock_tmutil = async { crate::util::Out::default() };
+            let thin = run_thinning(c, mock_tmutil, || Some(100)).await.unwrap();
+            assert_eq!(thin["freed"], 0);
+            fs::write(home().join("resume"), "").unwrap();
+        }
+        let expected = if overlap { 0 } else { 10_000 };
+        assert_eq!(clean.await.unwrap()["freed"], expected);
+        let entry = entries(c).pop().unwrap();
+        assert_eq!(entry["unattributed"], overlap);
+        assert_eq!(entry["freed"], expected);
+        assert_eq!(freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1], expected);
+    }
+}
+
+#[tokio::test]
 async fn stop_reaps_hanging_tool_and_its_child() {
     let Some(c) = in_fixture("stop_reaps_hanging_tool_and_its_child") else {
         return;

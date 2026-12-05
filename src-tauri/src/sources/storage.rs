@@ -51,14 +51,33 @@ fn save_rescan_mark(data: &Path, id: &str, at: i64) -> std::io::Result<()> {
 const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers",
     "Pictures/Photos Library.photoslibrary", "Library/Calendars", "Library/Application Support/AddressBook", "Music/Music"];
 
+// A measurement overlaps an operation if more have started by its end than
+// had finished before its first sample. Dropping the guard also covers errors.
+#[derive(Default)]
+struct Operations {
+    starts: AtomicU64,
+    finishes: AtomicU64,
+}
+
+impl Operations {
+    fn start(&self) -> FinishOperation<'_> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        FinishOperation(&self.finishes)
+    }
+}
+
+struct FinishOperation<'a>(&'a AtomicU64);
+impl Drop for FinishOperation<'_> {
+    fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+}
+
 #[derive(Default)]
 pub struct Storage {
     prog: Arc<Progress>,
     scan_stopped: tokio::sync::Notify,
     snapshot_lock: tokio::sync::Mutex<()>,
-    // Compare finishes before thinning with starts afterwards to detect any overlapping clean.
-    clean_starts: AtomicU64,
-    clean_finishes: AtomicU64,
+    cleans: Operations,
+    thinnings: Operations,
     tools: tool::Tools,
     st: Mutex<St>,
     /// the map changed since it was saved (a clean took something off it)
@@ -632,7 +651,7 @@ impl Storage {
     }
 
     async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
-        let result = self.clean_item(c, id, step).await;
+        let result = self.clean_item(c, id, step, free_bytes).await;
         match &result {
             Err(e) => log(c, json!({ "do": id, "status": "failed", "error": e.msg })),
             Ok(r) if r["stopped"] == true => log(c, json!({ "do": id, "status": "stopped" })),
@@ -641,18 +660,16 @@ impl Storage {
         result
     }
 
-    async fn clean_item(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {
+    async fn clean_item(&self, c: &Ctx, id: &str, step: &str, mut available: impl FnMut() -> Option<u64>) -> ApiResult<Value> {
         let _map = self.hold(c).await; // a clean takes its folder off the map, which must be here to save it
         let item = self.st.lock().unwrap().items.iter().find(|i| i.id == id).cloned().ok_or_else(|| ApiErr::gone("That isn't in the list any more"))?;
         if let Some(b) = &item.blocked { return Err(ApiErr::bad(b.clone())); }
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
         // the app may have opened since the scan
         if item.group == "apps" { if let Some(b) = open_app(item.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or(""), &running(c).await) { return Err(ApiErr::bad(b)); } }
-        self.clean_starts.fetch_add(1, Ordering::SeqCst);
-        struct FinishClean<'a>(&'a AtomicU64);
-        impl Drop for FinishClean<'_> { fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); } }
-        let _clean = FinishClean(&self.clean_finishes);
-        let before = free_bytes();
+        let _clean = self.cleans.start();
+        let finished = self.thinnings.finishes.load(Ordering::SeqCst);
+        let before = available();
         let reported = match &item.how {
             How::Command(argv) => {
                 let bin = find_bin(&argv[0]).ok_or_else(|| ApiErr::gone(format!("DevDock couldn't find {} on its PATH", argv[0])))?;
@@ -679,9 +696,13 @@ impl Storage {
                 None
             }
         };
-        let freed = if id.starts_with("docker:") { reported.unwrap_or(item.size) } else { recovered_bytes(before, free_bytes()) };
+        let after = available();
+        let docker = id.starts_with("docker:");
+        let unattributed = !docker && self.thinnings.starts.load(Ordering::SeqCst) != finished;
+        let freed = if docker { reported.unwrap_or(item.size) }
+            else if unattributed { 0 } else { recovered_bytes(before, after) };
         let how = match item.how { How::Delete => "delete", How::Trash => "trash", How::Command(_) => "command" };
-        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "how": how, "status": "done" }));
+        log(c, json!({ "do": id, "title": item.title, "size": item.size, "freed": freed, "unattributed": unattributed, "how": how, "status": "done" }));
         match &item.path { Some(p) => self.forget(p, item.size), None => { self.st.lock().unwrap().items.retain(|i| i.id != id); } }
         Ok(json!({ "freed": freed, "size": item.size }))
     }
@@ -1133,11 +1154,13 @@ fn recovered_bytes(before: Option<u64>, after: Option<u64>) -> u64 {
 }
 
 async fn run_thinning(c: &Ctx, command: impl Future<Output = crate::util::Out>, mut available: impl FnMut() -> Option<u64>) -> ApiResult<Value> {
-    let finished = c.sources.storage.clean_finishes.load(Ordering::SeqCst);
+    let storage = &c.sources.storage;
+    let _thinning = storage.thinnings.start();
+    let finished = storage.cleans.finishes.load(Ordering::SeqCst);
     let before = available();
     let out = command.await;
     let after = available();
-    let uncontested = c.sources.storage.clean_starts.load(Ordering::SeqCst) == finished;
+    let uncontested = storage.cleans.starts.load(Ordering::SeqCst) == finished;
     let freed = if uncontested { recovered_bytes(before, after) } else { 0 };
     if out.code != 0 {
         let message = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };

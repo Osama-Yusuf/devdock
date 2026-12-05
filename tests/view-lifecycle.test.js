@@ -665,7 +665,7 @@ test('a Storage row too small for a ring still drags to the bin after switching 
   assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
 });
 
-test('Demo Storage mounts with an empty map and no storage actions or toasts', async () => {
+test('Demo Storage shows a static preview and clicking Scan sends no request or toast', async () => {
   const { context, document } = dashboard();
   const { storage } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
   const calls = [];
@@ -678,6 +678,12 @@ test('Demo Storage mounts with an empty map and no storage actions or toasts', a
   const empty = document.getElementById('stEmpty');
   assert.equal(empty.dataset.mode, 'idle');
   assert.equal(empty.hidden, false);
+  const line = document.getElementById('stScan');
+  const scan = line.querySelector('[data-act="scan"]');
+  assert.ok(scan.hasAttribute('disabled'));
+  assert.match(line.firstChild._parentHTML, /Static preview/);
+  document.getElementById('storageView').dispatchEvent({ type: 'click', target: scan });
+  await settle();
   assert.deepEqual(calls, []);
 });
 
@@ -755,6 +761,34 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /Scan again to list skipped folders/);
   assert.match(html, /snapshot list was unavailable/);
   assert.equal(details.querySelector('[data-act="thinSnapshots"]'), null);
+});
+
+test('A remote trash refreshes the root and hidden slice at the same scan timestamp', async () => {
+  const { context, document, replies } = dashboard();
+  const disk = { data: 100e9, total: 120e9, free: 20e9, system: 0, swap: 0 };
+  const push = scanned => context.handleSourceData({ id: 'storage', data: {
+    disk, scan: { at: 1, scanned }, hidden: { total: disk.data - scanned },
+  } });
+  const endpoint = '/api/sources/storage/tree';
+  const kept = { n: 'kept', s: 60e9 };
+  replies.set(endpoint, { path: '/', s: 80e9, kids: [kept, { n: 'trashed', s: 20e9 }] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.setTab('storage');
+  push(80e9);
+  await settle();
+  const list = document.getElementById('stList');
+  const paths = () => list.querySelectorAll('.st-row').map(row => row.dataset.path).filter(Boolean);
+  assert.deepEqual(paths(), ['/kept', '/trashed']);
+  const renderList = Object.getOwnPropertyDescriptor(context.Element.prototype, 'innerHTML').set;
+  const renders = [];
+  Object.defineProperty(list, 'innerHTML', { set(html) { renders.push(html); renderList.call(this, html); } });
+  replies.set(endpoint, { path: '/', s: 60e9, kids: [kept] });
+  push(60e9);
+  await settle();
+  assert.deepEqual(paths(), ['/kept']);
+  for (const html of renders) assert.match(html, /Macintosh HD<\/span><b>100 GB/);
+  assert.match(renders.at(-1), /class="st-row-size">40.0 GB/);
+  assert.match(document.getElementById('stLegend').firstChild._parentHTML, /Hidden by macOS<b>40.0 GB/);
 });
 
 test('Local snapshots with zero hidden bytes have a disclosure without a slice', () => {

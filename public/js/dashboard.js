@@ -1319,6 +1319,8 @@
     const tabResize = new ResizeObserver(positionTabIndicator);
     tabButtons.forEach(button => tabResize.observe(button));
     const header = $('dashboardHeader');
+    // Sticky offsets (thead, scroll-padding) sit below the nav.
+    new ResizeObserver(() => document.documentElement.style.setProperty('--nav-height', header.offsetHeight + 'px')).observe(header);
     new IntersectionObserver(([entry]) => {
       header.classList.toggle('is-scrolled', !entry.isIntersecting);
     }).observe($('navSentinel'));
@@ -1384,7 +1386,6 @@
           tab.setAttribute('aria-selected', tab === button);
           tab.tabIndex = tab === button ? 0 : -1;
         }
-        if (tabList.contains(document.activeElement)) button.focus();
       }
       const previous = DevDock.tab;
       if (previous !== next) {
@@ -1425,14 +1426,14 @@
         document.dispatchEvent(new CustomEvent('devdock:enter', { detail: next }));
         const state = tabState[next];
         const focused = document.activeElement;
-        const tabFocused = $('tabs').contains(focused);
-        if (state.focus?.isConnected && (!focused || focused === document.body || tabFocused)) {
+        const tabFocused = tabList.contains(focused);
+        if (state.focus?.isConnected && !tabList.contains(active) && (!focused || focused === document.body || tabFocused)) {
           state.focus.focus({ preventScroll: true });
           if (state.caret) searchInput.setSelectionRange(...state.caret);
         } else if (active === searchInput && (!focused || focused === document.body)) {
           searchInput.focus({ preventScroll: true });
         } else if (tabFocused) {
-          $('tabs').querySelector(`[data-tab="${next}"]`)?.focus({ preventScroll: true });
+          button.focus({ preventScroll: true });
         }
         state.focus = null;
         window.scrollTo(state.x, state.y);

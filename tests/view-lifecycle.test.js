@@ -281,7 +281,7 @@ test('repeated dashboard tab visits retain DOM, suspend work and release expired
       }
       if (tab === 'storage') {
         assert.equal(root.querySelectorAll('.st-row').length, 2);
-        assert.equal(counts().observers, 3, 'only the canvas is observed, besides the two nav observers');
+        assert.equal(counts().observers, 4, 'only the canvas is observed, besides the three nav observers');
         assert.ok(counts().intervals > baseline.intervals);
         checkRetained(1, root.querySelector('.bin'));
         checkRetained(2, root.querySelector('#stCanvas'));
@@ -1606,4 +1606,16 @@ test('the tab pill follows setTab and the header compacts once the sentinel scro
   assert.ok(header.classList.contains('is-scrolled'));
   sentinel.callback([{ isIntersecting: true }]);
   assert.ok(!header.classList.contains('is-scrolled'));
+});
+
+test('arrow keys between tabs keep focus in the tablist over a saved view focus', () => {
+  const { document, run } = dashboard();
+  const search = document.getElementById('searchInput');
+  run("setTab('servers')");
+  search.focus();
+  run("setTab('home')");
+  const tabs = document.querySelectorAll('#tabs [role="tab"]');
+  tabs[0].focus();
+  document.getElementById('tabs').dispatchEvent({ type: 'keydown', key: 'ArrowRight', target: tabs[0], preventDefault() {} });
+  assert.equal(document.activeElement, tabs[1]);
 });

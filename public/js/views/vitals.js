@@ -120,7 +120,7 @@ function vitalsPanel(source) {
   }
 
   const item = (label, onclick, cls = '') => `<button class="${cls}" onclick="${onclick}">${label}</button>`;
-  function menu(g, index) {
+  function menu(g) {
     if (source || !live()) return '<span></span>'; // a period's groups are who, not which processes now
     const name = js(g.name), key = js(g.key);
     const list = {
@@ -139,7 +139,7 @@ function vitalsPanel(source) {
       system: [item('Copy name', `copyText(${name},'Name')`), item('Copy PID', `copyText('${g.pid}','PID')`)],
     }[g.kind];
     const items = (list || []).filter(Boolean).join('');
-    const id = 'tp-' + index;
+    const id = 'tp-' + g.key.replace(/[^\w-]/g, '_');
     return items ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">${items}</div>` : '<span></span>';
   }
 
@@ -237,7 +237,7 @@ function vitalsPanel(source) {
       </header>
       ${!source && open === 'disk' ? space() : ''}
       ${!data || data.by !== open || !list.length ? `<div class="tp-empty">${empty(m)}</div>` : `
-      <div class="tp-list" ${regions.list(list.flatMap((g, index) => {
+      <div class="tp-list" ${regions.list(list.flatMap(g => {
         const v = value(g), w = (v / max * 100).toFixed(1), isOpen = expanded.has(g.key);
         const row = `<div class="tp-row kind-${g.kind}${isOpen ? ' is-open' : ''}" data-key="${esc(g.key)}">
           <button class="tp-main" ${live() && (!source || g.kind === 'process') ? `onclick="${V}.toggle(${js(g.key)})" title="${isOpen ? 'Hide' : 'Show'} its processes"` : 'tabindex="-1"'}>
@@ -247,7 +247,7 @@ function vitalsPanel(source) {
           <span class="tp-bar"><i style="width:${w}%"></i></span>
           <span class="tp-spark">${sparkline(live() ? hist.get(g.key) : g.spark, { color: m.color, w: 72, h: 22 })}</span>
           <span class="tp-val">${m.io ? `<span title="${m.io[2]}">↓ ${rate(g[m.io[0]])}</span> <span title="${m.io[3]}">↑ ${rate(g[m.io[1]])}</span>` : m.show(v)}</span>
-          ${menu(g, index)}
+          ${menu(g)}
         </div>`;
         const rows = [['group:' + g.key, row]];
         if (live() && isOpen && g.kind !== 'rest') {

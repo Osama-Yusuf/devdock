@@ -210,7 +210,7 @@ function dashboard() {
     frames: [...timers.values()].filter(t => t.type === 'frame').length,
     sizes: collections.map(c => c.size),
   });
-  return { context, document, replies, counts, run };
+  return { context, document, replies, counts, run, timers };
 }
 
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
@@ -325,6 +325,50 @@ test('repeated dashboard tab visits retain DOM, suspend work and release expired
     await new Promise((resolve, reject) => inspector.post('HeapProfiler.collectGarbage', e => e ? reject(e) : resolve()));
     assert.equal(detached.filter(ref => ref.deref()).length, 0, 'panel, bin and canvas collectible');
   } finally { inspector.disconnect(); }
+  context.setTab('storage');
+  await settle(); await settle();
+  assert.ok(document.querySelector('#storageView .st-row[data-path]'), 'a released Storage reloads its tree');
+});
+
+test('Storage releases Duplicates and Uninstall fully', () => {
+  const { context } = dashboard();
+  const calls = [];
+  for (const name of ['DevDockDupes', 'DevDockUninstall']) {
+    const unmount = context[name].unmount;
+    context[name].unmount = keep => { calls.push([name, !!keep]); return unmount(keep); };
+  }
+  context.DevDockViews.storage.release();
+  assert.deepEqual(calls, [['DevDockDupes', false], ['DevDockUninstall', false]]);
+});
+
+test('Vitals menu ids follow the group, not its row position', async () => {
+  const { context, document, replies } = dashboard();
+  const sample = (a, b) => replies.set('/api/sources/home/top', { by: 'cpu', groups: [
+    { key: 'a', kind: 'process', name: 'A', cpu: a, procs: [], count: 1, pids: ['1'] },
+    { key: 'b', kind: 'process', name: 'B', cpu: b, procs: [], count: 1, pids: ['2'] },
+  ].sort((x, y) => y.cpu - x.cpu) });
+  context.DevDock.sourceData.home = { items: [] };
+  context.setTab('home');
+  sample(8, 2);
+  context.DevDockViews.vitals.show('cpu');
+  await settle();
+  const menuOf = key => document.querySelector(`.tp-row[data-key="${key}"]`).querySelector('.actions-menu').id;
+  const before = menuOf('a');
+  sample(2, 8);
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.equal(menuOf('a'), before);
+});
+
+test('an idle dashboard still releases tabs hidden past the limit', () => {
+  const { context, document, timers } = dashboard();
+  let now = Date.now();
+  context.Date = class extends Date { static now() { return now; } };
+  context.setTab('sessions');
+  context.setTab('home');
+  now += 11 * 60_000;
+  for (const t of [...timers.values()].filter(t => t.type === 'interval')) t.fn();
+  assert.equal(document.getElementById('sessionsView').childElementCount, 0);
 });
 
 test('Storage Apps shares an in-flight scan across pane visits', async () => {

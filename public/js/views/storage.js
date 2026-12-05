@@ -1005,6 +1005,9 @@
       const surface = view.querySelector('#stCanvas');
       if (surface) surface.width = surface.height = 0;
       raw = tree = items = freed = null;
+      loadedAt = 0;
+      window.DevDockDupes?.unmount();
+      window.DevDockUninstall?.unmount();
       shapes = [];
       hiddenOpen = false;
       if (!reviewing) picked.clear();

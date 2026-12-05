@@ -1345,6 +1345,12 @@
       state.focus = null;
       state.hiddenAt = null;
     }
+    function sweep(now) {
+      for (const [tab, cached] of Object.entries(tabState)) {
+        if (cached.hiddenAt !== null && now - cached.hiddenAt >= MAX_HIDDEN_MS) releaseTab(tab, cached);
+      }
+    }
+    setInterval(() => sweep(Date.now()), 60_000); // an idle dashboard still lets go
     let revealTimer;
     function setTab(next, active = document.activeElement) {
       if (!TABS.includes(next)) return;
@@ -1367,9 +1373,7 @@
         state.header = sharedHeader.map(host => Array.from(host.childNodes));
         state.hiddenAt = now;
         if (state.root.getElementsByTagName('*').length > MAX_TAB_ELEMENTS) releaseTab(previous, state);
-        for (const [tab, cached] of Object.entries(tabState)) {
-          if (cached.hiddenAt !== null && now - cached.hiddenAt >= MAX_HIDDEN_MS) releaseTab(tab, cached);
-        }
+        sweep(now);
         tabState[next].hiddenAt = null;
         searchInput.value = tabState[next].search;
         sharedHeader.forEach((host, i) => host.replaceChildren(...(tabState[next].header?.[i] || [])));

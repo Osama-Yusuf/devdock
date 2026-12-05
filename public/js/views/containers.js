@@ -205,7 +205,7 @@
     </div>`;
   }
 
-  function render(fromData) {
+  function render() {
     if (DevDock.tab !== 'containers') return;
     const d = DevDock.sourceData.containers;
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
@@ -243,7 +243,7 @@
     // Searching: act on the matches you could remove anyway, like Servers' "Kill N matching"
     const matching = q && list ? list.filter(REMOVABLE[tab]) : null;
 
-    const regions = Live.regions(fromData);
+    const regions = Live.regions();
     regions.render(view, `
       <div class="subbar">
         <div class="subtabs" role="tablist">${Object.entries(TABS).map(([k, t], i) => `

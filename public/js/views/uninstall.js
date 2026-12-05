@@ -43,11 +43,10 @@
 
   async function load(force) {
     if (!el || loading || (list && !force)) return;
-    const current = visit;
     loading = true; err = ''; paint();
     const r = await sourceAction('storage', 'apps');
-    if (current !== visit) return;
     loading = false;
+    if (!el) return;
     if (r) { list = r.apps; listedAt = Date.now(); sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
     paint();
   }
@@ -290,7 +289,9 @@
     show(host) {
       if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); }
       if (Date.now() - listedAt > CACHE_MS) list = null;
-      list ? (paint(), fdaCheck()) : load();
+      if (loading) paint();
+      else if (list) { paint(); fdaCheck(); }
+      else load();
     },
     unmount() {
       if (!el) return;
@@ -299,7 +300,6 @@
       el?.replaceChildren();
       el = null;
       if (loading || (list && list.reduce((n, a) => n + 1 + a.left.length, 0) > MAX_CACHED_ITEMS)) list = null;
-      loading = false;
     },
     search() { if (list) paint(); },
     reload() { load(true); },

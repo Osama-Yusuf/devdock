@@ -343,7 +343,8 @@
     updateHero(all);
     for (const [severity] of SECTIONS) {
       const section = view.querySelector('.hsec.sev-' + severity);
-      const entries = items.filter(it => it.severity === severity && ICON[it.type]).map(it => [it.id, it]);
+      const entries = items.filter(it => it.severity === severity && ICON[it.type])
+        .map(it => [it.type === 'crash' ? JSON.stringify([it.id, it.subject.id]) : it.id, it]);
       Live.hidden(section, !entries.length);
       const list = section.lastElementChild;
       if (entries.length || list.firstElementChild) Live.reconcile(list, entries, updateCard);

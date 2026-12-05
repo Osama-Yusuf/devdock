@@ -295,13 +295,16 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
   } finally { inspector.disconnect(); }
 });
 
-test('Storage pane changes release scan results and ignore late replies after remount', async () => {
+test('Storage Apps shares an in-flight scan across pane visits', async () => {
   const { context, document, replies, counts } = dashboard();
   replies.set('/api/sources/storage/freed', { log: [] });
   const root = document.getElementById('storageView');
   const pane = name => root.dispatchEvent({ type: 'click', target: root.querySelector(`[data-v="${name}"]`) });
   replies.set('/api/sources/storage/fdaNow', { fda: true });
   const app = id => ({ id, name: id, size: 100, left: [] });
+  const fetch = context.fetch;
+  let scans = 0;
+  context.fetch = (...args) => { if (args[0] === '/api/sources/storage/apps') scans++; return fetch(...args); };
   const baseline = counts();
   for (let visit = 0; visit < 3; visit++) {
     context.setTab('storage');
@@ -314,13 +317,12 @@ test('Storage pane changes release scan results and ignore late replies after re
     await settle();
     pane('map');
     assert.equal(counts().listeners, mounted.listeners);
-    replies.set('/api/sources/storage/apps', { apps: [app('new')], sandbox: true });
     pane('apps');
+    assert.equal(scans, visit + 1);
+    assert.ok(root.querySelector('.un-loading'));
+    finish({ apps: [app('result-' + visit)], sandbox: true });
     await settle();
-    finish({ apps: [app('old')], sandbox: true });
-    await settle();
-    assert.ok(root.querySelector('.un-row[data-id="new"]'));
-    assert.equal(root.querySelector('.un-row[data-id="old"]'), null);
+    assert.ok(root.querySelector(`.un-row[data-id="result-${visit}"]`));
     replies.set('/api/sources/storage/dupes', { at: 1, running: false, groups: [
       { id: 'pair', size: 1, files: [{ path: '/demo/a' }, { path: '/demo/b' }] },
     ] });
@@ -880,4 +882,96 @@ test('Ports keeps a loading skeleton on return before the first payload', () => 
   context.handlePortsData({ ports: [] });
   assert.equal(body.childElementCount, 0);
   assert.ok(document.getElementById('emptyState').firstChild);
+});
+
+for (const [tab, sample] of Object.entries({
+  machines: flip => ({ machines: (flip ? ['b', 'a'] : ['a', 'b']).map(id => ({
+    id, name: id, host: id, status: 'online',
+  })) }),
+  coding: flip => ({ agents: ['a', 'b'].map((pid, i) => ({
+    pid, name: pid, agent: 'Codex', ports: [], memMB: (i === Number(flip)) ? 8 : 2,
+  })) }),
+  sessions: flip => ({ muxes: [], sessions: ['a', 'b'].map((key, i) => ({
+    key, name: key, mux: 'tmux', agents: [], ports: [], lastActive: (i === Number(flip)) ? 8 : 2,
+  })) }),
+})) {
+  test(`${tab} reorders existing rows on a data refresh`, () => {
+    const { context, document } = dashboard();
+    context.setTab(tab);
+    if (tab === 'coding') context.DevDockViews.coding.sort('mem', true);
+    const push = flip => context.handleSourceData({ id: tab, data: sample(flip) });
+    push(false);
+    const list = document.querySelector(`#${tab}View [data-live-list]`);
+    assert.deepEqual(list.children.map(n => n._liveKey), ['a', 'b']);
+    const [a, b] = list.children;
+    const insert = list.insertBefore.bind(list);
+    let moves = 0;
+    list.insertBefore = (...args) => { moves++; return insert(...args); };
+    push(true);
+    assert.deepEqual(list.children.map(n => n._liveKey), ['b', 'a']);
+    assert.ok(list.firstChild === b && list.lastChild === a);
+    push(true);
+    assert.equal(moves, 1);
+  });
+}
+
+test('a new live list clears placeholder text and preserves mounted rows on refresh', () => {
+  const { document } = dashboard();
+  const root = document.createElement('section');
+  root.html = '<div class="tp-empty">Measuring…</div>';
+  const host = root.firstChild;
+  // The fixture parser only builds elements. Supply the browser's text node.
+  const placeholder = Object.assign(document.createElement('text'), { nodeType: 3, nodeName: '#text', nodeValue: 'Measuring…' });
+  host.append(placeholder);
+  root.html = '<div class="tp-list" data-live-list="0"></div>';
+  assert.ok(root.firstChild === host);
+  assert.equal(host.childNodes.length, 0);
+  const row = document.createElement('div');
+  host.append(row);
+  root.html = '<div class="tp-list updated" data-live-list="0"></div>';
+  assert.ok(host.firstChild === row);
+});
+
+test('crash cards distinguish restarts that share a snooze ID', () => {
+  const { context, document, run } = dashboard();
+  context.setTab('home');
+  const push = ids => context.handleSourceData({ id: 'home', data: { items: ids.map(id => ({
+    id: 'crash:demo', type: 'crash', severity: 'critical', value: 2,
+    subject: { kind: 'container', pod: 'demo', namespace: 'default', name: 'worker', id },
+  })) } });
+  push(['first', 'second']);
+  const cards = () => document.querySelectorAll('.hcard');
+  const [first, second] = cards();
+  push(['second', 'first']);
+  assert.ok(cards()[0] === second && cards()[1] === first);
+  push(['first']);
+  assert.equal(cards().length, 1);
+  run(first.querySelector('.ghost').getAttribute('onclick'));
+  assert.equal(cards().length, 0);
+  push(['second']);
+  assert.equal(cards().length, 0);
+});
+
+test('worktree removal off-tab invalidates the cached listing', async () => {
+  const { context, document, replies } = dashboard();
+  const endpoint = '/api/sources/coding/worktrees';
+  const tree = { path: '/demo/wt', repo: '/demo', state: 'merged' };
+  replies.set(endpoint, { worktrees: [tree] });
+  context.setTab('coding');
+  const view = context.DevDockViews.coding;
+  view.setFilter('worktrees');
+  await settle();
+  context.Element.prototype.focus = function () { document.activeElement = this; };
+  context.CSS = { escape: value => value };
+  let finish;
+  replies.set('/api/sources/coding/worktreeRemove', new Promise(resolve => { finish = resolve; }));
+  view.wtRemove(tree.path);
+  const removing = document.getElementById('wtGo').onclick();
+  context.setTab('home');
+  finish({});
+  await removing;
+  replies.set(endpoint, { worktrees: [] });
+  context.setTab('coding');
+  await settle();
+  assert.equal(document.querySelectorAll('#codingView .wt-name').length, 0);
 });

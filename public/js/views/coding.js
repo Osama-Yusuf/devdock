@@ -107,13 +107,13 @@
 
   // ── Worktrees: what agents (and you) left in git worktrees, and what removing each would lose ──
   const MAX_CACHED_ITEMS = 256; // worktrees plus their listed ignored paths
-  let wt = null, wtAt = 0, wtBusy = false, visit = 0;
+  let wt = null, wtAt = 0, wtBusy = false, wtGeneration = 0;
   async function loadWt(fresh) {
     if (wtBusy || DevDock.tab !== 'coding') return;
-    const current = visit;
+    const current = wtGeneration;
     wtBusy = true;
     const r = await sourceAction('coding', 'worktrees', { fresh: !!fresh });
-    if (visit !== current) return;
+    if (wtGeneration !== current) return;
     wtBusy = false;
     if (r) { wt = r.worktrees; wtAt = Date.now(); }
     if (filter === 'worktrees') render();
@@ -186,12 +186,15 @@
       $('.un-rv-head h3').textContent = failed ? `${plan.length - failed} removed` : 'Removed';
       $('.st-review-btns').innerHTML = `${failed ? `<span class="st-fail">${failed} stayed</span>` : ''}<button class="st-go" id="wtDone">Done</button>`;
       $('#wtDone').onclick = close; $('#wtDone').focus();
+      wtGeneration++;
+      wt = null;
+      wtBusy = false;
       loadWt(true);
     };
     $('#wtGo').focus();
   }
 
-  function render(fromData) {
+  function render() {
     if (DevDock.tab !== 'coding') return;
     const d = data();
     const q = searchInput.value.trim().toLowerCase();
@@ -206,7 +209,7 @@
     const patterns = DevDockPatterns.find('coding', base, a => `g:${a.pid}`, PATTERNS);
     const list = DevDockPatterns.filter('coding', base.filter(a => hit(q, a)), a => `g:${a.pid}`).sort(sorter());
     setViewResult(list.length, base.length);
-    const regions = Live.regions(fromData);
+    const regions = Live.regions();
     regions.render(view, `
       <div class="subbar">
         <div class="subtabs" role="tablist">${FILTERS.map(([k, label], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label}${k === 'all' ? ` \u00B7 ${d.agents.length}` : k === 'worktrees' ? (wt ? ` \u00B7 ${wt.length}` : '') : ` \u00B7 ${count(k)}`}  \u2325${i + 1}" onclick="DevDockViews.coding.setFilter('${k}')">${k === 'all' ? STATE_ALL : k === 'worktrees' ? WT_ICON : STATE_ICON[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
@@ -215,7 +218,7 @@
       </div>
       ${f === 'worktrees' ? worktreesHTML(q, regions) : list.length ? `<div class="scroll"><table class="coding-table">
         <thead><tr>${th('Agent', 'name')}${th('State', 'state')}${th('Folder', 'folder')}${th('Ports', 'ports', '', true)}${th('Memory', 'mem', 'col-user', true)}${th('Started', 'started', 'col-user', true)}<th></th></tr></thead>
-        <tbody ${regions.list(list.map(a => [a.pid, rowHTML(a), a.state?.status]))}></tbody>
+        <tbody ${regions.list(list.map(a => [a.pid, rowHTML(a)]))}></tbody>
       </table></div>` : !DevDock.sourceData.coding ? '<div class="empty-view">Looking for agents…</div>' : q ? emptyMatch('agents') : f !== 'all' ? emptyMatch('agents', 'Show all', "DevDockViews.coding.setFilter('all')")
         : emptyHero({ title: 'No coding agents running', text: 'Start one in any terminal and it shows up here with its folder, branch, ports and whether it needs you.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] })}`);
   }
@@ -248,7 +251,7 @@
   DevDockViews.coding = {
     render, jump, openHere,
     leave() {
-      visit++;
+      wtGeneration++;
       if (wtBusy || (wt && wt.reduce((n, w) => n + 1 + (w.keep?.length || 0), 0) > MAX_CACHED_ITEMS)) wt = null;
       wtBusy = false;
     },

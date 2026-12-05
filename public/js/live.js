@@ -51,16 +51,15 @@ const Live = (() => {
     if (el.getAttribute(name) !== String(value)) el.setAttribute(name, value);
   }
 
-  function reconcile(parent, entries, patch, keepOrder = false) {
+  function reconcile(parent, entries, patch, holdOrder = false) {
     const wanted = new Set(entries.map(([key]) => key));
     const nodes = new Map();
     for (const node of [...parent.children]) {
       if (wanted.has(node._liveKey)) nodes.set(node._liveKey, node);
       else node.remove();
     }
-    // State groups (e.g. attached sessions or children of a process) can change
-    // independently of metrics. Follow the new grouping when that happens.
-    if (keepOrder && nodes.size === entries.length && entries.every(([key, , group]) => nodes.get(key)._orderGroup === group)) {
+    // An interaction can hold rows in place while their keys and groups stay the same.
+    if (holdOrder && nodes.size === entries.length && entries.every(([key, , group]) => nodes.get(key)._orderGroup === group)) {
       entries = stableOrder(entries, nodes.keys(), entry => entry[0]);
     }
     let next = parent.firstElementChild;
@@ -103,7 +102,9 @@ const Live = (() => {
   }
   function morphElement(o, n) {
     const slot = n.getAttribute('data-live-slot');
-    if (slot !== null && (o.getAttribute('data-live-slot') !== slot || o.id !== n.id)) o.replaceChildren();
+    const list = n.hasAttribute('data-live-list');
+    if ((list && !o.hasAttribute('data-live-list')) ||
+        (slot !== null && (o.getAttribute('data-live-slot') !== slot || o.id !== n.id))) o.replaceChildren();
     // tooltip.js moved this one's title to data-tip while it was hovered: keep it there
     if (o.hasAttribute('data-tip') && n.hasAttribute('title')) { n.dataset.tip = n.getAttribute('title'); n.removeAttribute('title'); }
     let changed = false;
@@ -116,7 +117,7 @@ const Live = (() => {
     if (o.nodeName === 'INPUT' && (o.type === 'checkbox' || o.type === 'radio')) o.checked = n.hasAttribute('checked');
     else if (o.nodeName === 'INPUT' && o.type !== 'file' && o !== document.activeElement && o.value !== n.value) o.value = n.value;
     if (o.nodeName === 'OPTION') o.selected = n.hasAttribute('selected');
-    if (slot === null && !n.hasAttribute('data-live-list')) morph(o, n);
+    if (slot === null && !list) morph(o, n);
   }
 
   function markup(node, html) {
@@ -130,7 +131,7 @@ const Live = (() => {
     return node;
   }
 
-  function regions(keepOrder = false) {
+  function regions() {
     const lists = [];
     return {
       list(entries) {
@@ -142,7 +143,7 @@ const Live = (() => {
         for (const parent of root.querySelectorAll('[data-live-list]')) {
           if (root.contains(parent.closest('[data-live-slot]'))) continue;
           const entries = lists[parent.dataset.liveList];
-          if (entries) reconcile(parent, entries, markup, keepOrder);
+          if (entries) reconcile(parent, entries, markup);
         }
       },
     };

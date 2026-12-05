@@ -974,7 +974,7 @@
       }
       // Follow live rankings except while the pointer is over a row.
       const layout = JSON.stringify([sortColumn, sortDirection, groupBy]);
-      const keepOrder = layout === portLayout && (!metricSort || tableBody.matches(':hover'));
+      const holdOrder = layout === portLayout && tableBody.matches(':hover');
       portLayout = layout;
 
       Live.reconcile(tableBody, entries, (tr, item, key) => {
@@ -998,7 +998,7 @@
         if (tr.style.display !== display) tr.style.display = display;
         renderPortRow(tr, item);
         return tr;
-      }, keepOrder);
+      }, holdOrder);
     }
 
     function toggleGroup(headerEl) {

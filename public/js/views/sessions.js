@@ -71,7 +71,7 @@
     s => s.agentState?.status === 'working' && { id: 'working', label: 'working', title: 'Claude Code is working', min: 1 },
   ];
 
-  function render(fromData) {
+  function render() {
     if (DevDock.tab !== 'sessions') return;
     const d = data();
     byKey.clear();
@@ -101,11 +101,11 @@
     const errors = d.muxes.filter(m => m.error).map(m => `${m.label}: ${m.error}`);
     const seg = kinds.length > 1 ? `<div class="subtabs" role="tablist"><button role="tab" class="txt" aria-selected="${mux === 'all'}" title="All sessions  \u23251" onclick="DevDockViews.sessions.setMux('all')">All</button>${kinds.map((k, i) => `<button role="tab" class="txt" aria-selected="${mux === k}" title="${esc(label(k))} sessions  \u2325${i + 2}" onclick="DevDockViews.sessions.setMux('${esc(k)}')">${esc(label(k))}<span class="seg-n">${d.sessions.filter(s => s.mux === k).length}</span></button>`).join('')}</div>` : '';
     const chips = seg || patterns.length ? `<div class="subbar">${seg}${patterns.length ? `<div class="patterns">${DevDockPatterns.html('sessions', patterns)}</div>` : ''}</div>` : '';
-    const regions = Live.regions(fromData);
+    const regions = Live.regions();
     regions.render(view, chips + (list.length ? `
       <div class="scroll"><table class="sessions-table">
         <thead><tr><th>Kind</th><th>Session</th><th>Folder</th><th>Ports</th><th class="col-user">Windows</th><th class="col-user">Active</th><th class="col-user">Created</th><th></th></tr></thead>
-        <tbody ${regions.list(list.map((s, i) => [s.key, rowHTML(s, i), s.attached]))}></tbody>
+        <tbody ${regions.list(list.map((s, i) => [s.key, rowHTML(s, i)]))}></tbody>
       </table></div>
       <div class="view-foot">${errors.map(esc).join('<br>')}${missing.length ? `Not installed: ${esc(missing.join(', '))}` : ''}</div>`
       : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHint(d) : '<div class="empty-view">Looking for sessions…</div>'));

@@ -290,9 +290,9 @@
     sort(k) { order = []; pageIndex = 0; state.sort = k; save(); render(); },
     noIcon(pid) { if (DevDock.tab === 'apps' && !noIcon.has(pid)) { noIcon.add(pid); render(); } },
     // selection (js/selection.js)
-    pick(key) {
-      const pid = key.slice(2);
-      const a = pagePids().includes(pid) && byPid(pid);
+    pick(key, pageScoped) {
+      if (pageScoped && !this.matchingKeys().includes(key)) return;
+      const a = byPid(key.slice(2));
       return a && { kind: 'app', name: a.name, ref: a.pid, raw: a, facts: {
         'bundle id': a.bundleId, path: a.path, version: a.version, kind: KIND_LABEL[a.kind], pid: a.pid,
         cpu: `${a.cpu.toFixed(1)}%`, memory: formatMem(a.memMB), processes: a.processes.length,

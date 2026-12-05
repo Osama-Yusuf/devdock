@@ -387,6 +387,7 @@
     if (act === 'stop') await sourceAction('agents', 'stop', { id: run.id });
     if (act === 'dismiss') {
       if (await sourceAction('agents', 'dismiss', { id: run.id })) {
+        delete replyRO[run.id];
         DevDock.sourceData.agents.runs = runs().filter(r => r.id !== run.id);
         minimize();
       }
@@ -431,7 +432,6 @@
       misses.delete(id);
       states.delete(id);
       unseen.delete(id);
-      delete replyRO[id];
     }
     for (const r of runs()) {
       misses.delete(r.id);

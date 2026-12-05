@@ -7,21 +7,22 @@
 //   ⌥-drag                   selects text, as usual
 //
 // Each tab answers two questions (dashboard.js, views/*.js):
-//   DevDockViews[tab].pick(key)   -> { kind, name, facts, ref?, cwd?, raw } or null when it's gone
+//   DevDockViews[tab].pick(key, pageScoped) -> { kind, name, facts, ref?, cwd?, raw } or null when it's gone
 //   DevDockViews[tab].bulk(items) -> [{ label, icon?, danger?, run() }]
 // Selections survive searching: pick what one search finds, search again, add more.
 (function () {
   const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView' };
   // where a drag must not start: anything you can click, type in or that floats above the table
   const INTERACTIVE = 'a, button, input, select, textarea, label, [onclick], [contenteditable], .path-link, .pid-copy, .chip-tmux, .actions-menu, .group-header, .modal-overlay, .confirm-overlay, #selDock, .agent-win, .agent-dock, .xterm, .help-panel, header, .toolbar, .tabs, .icon-group';
-  const sel = new Set();
+  const sel = new Map(); // key -> whether a pattern chip selected it from the current page
   let anchor = null;
 
   const $ = id => document.getElementById(id);
   const view = () => DevDockViews[DevDock.tab];
   const container = () => ROWS[DevDock.tab] && document.querySelector(ROWS[DevDock.tab]);
   const rows = () => [...(container()?.querySelectorAll('tr[data-key]') || [])].filter(r => !r.classList.contains('group-row') && r.offsetParent);
-  const items = () => [...sel].map(k => view()?.pick?.(k)).filter(Boolean);
+  const pick = key => view()?.pick?.(key, sel.get(key));
+  const items = () => [...sel.keys()].map(pick).filter(Boolean);
   const agentsData = () => DevDock.sourceData.agents;
   const agentsOn = () => !!agentsData()?.enabled && agentsData().agents.some(a => a.installed);
 
@@ -30,7 +31,7 @@
     container()?.querySelectorAll('tr[data-key]').forEach(r => r.classList.toggle('is-selected', sel.has(r.dataset.key)));
   }
   function paint() {
-    for (const k of [...sel]) if (!view()?.pick?.(k)) sel.delete(k); // killed, removed, closed
+    for (const k of sel.keys()) if (!pick(k)) sel.delete(k); // killed, removed, closed, or off the chip's page
     document.body.classList.toggle('selecting', sel.size > 0);
     paintRows();
     renderBar();
@@ -51,8 +52,8 @@
   });
   document.addEventListener('devdock:source', () => { if (sel.size) paint(); else renderBar(); });
 
-  function set(keys) { sel.clear(); keys.forEach(k => sel.add(k)); paint(); }
-  function toggle(key) { sel.has(key) ? sel.delete(key) : sel.add(key); anchor = key; paint(); }
+  function set(keys, pageScoped = false) { sel.clear(); keys.forEach(k => sel.set(k, pageScoped)); paint(); }
+  function toggle(key) { sel.has(key) ? sel.delete(key) : sel.set(key, false); anchor = key; paint(); }
   function clear() { if (!sel.size && !composerOpen) return; sel.clear(); anchor = null; closeComposer(); paint(); }
 
   // ── drag to select ───────────────────────────────────────────────
@@ -62,7 +63,7 @@
     // the table, or the empty margins around it; not the header and search bar
     if (!e.target.closest('section[data-view]') && !e.target.matches('html, body, .card, .inner')) return;
     e.preventDefault(); // no text selection while drawing the box
-    drag = { x: e.pageX, y: e.pageY, cx: e.clientX, cy: e.clientY, base: e.shiftKey || e.metaKey ? new Set(sel) : new Set(), active: false };
+    drag = { x: e.pageX, y: e.pageY, cx: e.clientX, cy: e.clientY, base: e.shiftKey || e.metaKey ? new Map(sel) : new Map(), active: false };
   });
   document.addEventListener('mousemove', e => {
     if (!drag) return;
@@ -88,8 +89,8 @@
     }).map(row => row.dataset.key);
     // ⇧/⌘-drag flips what it touches: unselected rows join, selected ones leave
     sel.clear();
-    drag.base.forEach(k => sel.add(k));
-    hits.forEach(k => (drag.base.has(k) ? sel.delete(k) : sel.add(k)));
+    drag.base.forEach((pageScoped, k) => sel.set(k, pageScoped));
+    hits.forEach(k => (drag.base.has(k) ? sel.delete(k) : sel.set(k, false)));
     document.body.classList.toggle('selecting', sel.size > 0);
     paintRows();
   }
@@ -113,7 +114,7 @@
     const swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
     addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => removeEventListener('click', swallow, true), 0);
-    if (sel.size && !anchor) anchor = [...sel].at(-1);
+    if (sel.size && !anchor) anchor = [...sel.keys()].at(-1);
     paint();
   });
 
@@ -126,7 +127,7 @@
     if (e.shiftKey && anchor) {
       const keys = rows().map(r => r.dataset.key);
       const [a, b] = [keys.indexOf(anchor), keys.indexOf(row.dataset.key)].sort((x, y) => x - y);
-      if (a >= 0) { keys.slice(a, b + 1).forEach(k => sel.add(k)); return paint(); }
+      if (a >= 0) { keys.slice(a, b + 1).forEach(k => sel.set(k, false)); return paint(); }
     }
     toggle(row.dataset.key);
   });
@@ -153,7 +154,7 @@
       icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
       run: () => copyText([...new Set(its.map(i => i.name))].join('\n'), its.length > 1 ? 'Names' : 'Name') }];
     const shown = new Set(rows().map(r => r.dataset.key));
-    const hidden = [...sel].filter(k => !shown.has(k)).length;
+    const hidden = [...sel.keys()].filter(k => !shown.has(k)).length;
     const agent = currentAgent();
     const sig = JSON.stringify([its.length, hidden, actions.map(a => a.label), agentsOn() && agent?.id, composerOpen]);
     if (sig === barSig) return;
@@ -349,7 +350,7 @@
       const was = active[scope];
       active[scope] = was?.id === id ? null : { id, keys: [] };
       DevDockViews[scope.split(':')[0]].render(); // find() fills in the keys
-      if (active[scope]) set(view()?.matchingKeys?.() || rows().map(r => r.dataset.key));
+      if (active[scope]) set(view()?.matchingKeys?.() || rows().map(r => r.dataset.key), true);
       else if (was) clear();
     },
   };

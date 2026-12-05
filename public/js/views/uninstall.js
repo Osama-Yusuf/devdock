@@ -41,14 +41,17 @@
   }
   const icon = a => a.icon ? `<img class="un-ico" src="/api/bundle-icon/${encodeURIComponent(a.id)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'un-ico un-ico-none',innerHTML:this.dataset.f}))" data-f="${esc(I.app)}">` : `<span class="un-ico un-ico-none">${I.app}</span>`;
 
+  function trimCache() {
+    if (list && list.reduce((n, a) => n + 1 + a.left.length, 0) > MAX_CACHED_ITEMS) list = null;
+  }
+
   async function load(force) {
     if (!el || loading || (list && !force)) return;
     loading = true; err = ''; paint();
     const r = await sourceAction('storage', 'apps');
     loading = false;
-    if (!el) return;
     if (r) { list = r.apps; listedAt = Date.now(); sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
-    paint();
+    if (el) paint(); else trimCache();
   }
 
   function paint() {
@@ -299,7 +302,7 @@
       el?.removeEventListener('click', onClick);
       el?.replaceChildren();
       el = null;
-      if (loading || (list && list.reduce((n, a) => n + 1 + a.left.length, 0) > MAX_CACHED_ITEMS)) list = null;
+      if (loading) list = null; else trimCache();
     },
     search() { if (list) paint(); },
     reload() { load(true); },

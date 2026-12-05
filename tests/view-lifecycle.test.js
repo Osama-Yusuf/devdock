@@ -341,6 +341,29 @@ test('Storage Apps shares an in-flight scan across pane visits', async () => {
   }
 });
 
+test('Storage Apps caches a scan completed while unmounted up to the item cap', async () => {
+  for (const leftovers of [1023, 1024]) {
+    const { context, document } = dashboard();
+    const host = document.createElement('div');
+    const pane = context.DevDockUninstall;
+    let finish, scans = 0;
+    context.sourceAction = (_, action) => {
+      if (action === 'fdaNow') return { fda: true };
+      assert.equal(action, 'apps');
+      scans++;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    pane.show(host);
+    pane.unmount();
+    finish({ apps: [{ id: 'demo', name: 'Demo', size: 1, left: Array(leftovers).fill({}) }], sandbox: true });
+    await settle();
+    assert.equal(host.childElementCount, 0);
+    pane.show(host);
+    assert.equal(scans, leftovers === 1023 ? 1 : 2);
+    assert.ok(host.querySelector(leftovers === 1023 ? '.un-row[data-id="demo"]' : '.un-loading'));
+  }
+});
+
 test('a late worktree listing cannot replace the next visit’s results', async () => {
   const { context, document, replies } = dashboard();
   const endpoint = '/api/sources/coding/worktrees';
@@ -720,6 +743,25 @@ for (const metric of ['cpu', 'memMB']) {
 
 const appFixture = pid => ({ pid, name: 'App ' + pid, kind: 'app', processes: [], ports: [], cpu: 1, memMB: 1 });
 
+test('Apps keeps a manual selection hidden by search until the app exits', () => {
+  const { context, document } = dashboard();
+  const apps = [appFixture('1'), appFixture('2')];
+  const push = apps => context.handleSourceData({ id: 'apps', data: { apps } });
+  context.setTab('apps');
+  push(apps);
+  const selection = context.DevDockSelection;
+  selection.set(['a:1']);
+  const search = document.getElementById('searchInput');
+  search.value = 'App 2';
+  search.dispatchEvent({ type: 'input' });
+  assert.deepEqual([...context.DevDockViews.apps.matchingKeys()], ['a:2']);
+  push([{ ...apps[0], memMB: 42 }, apps[1]]);
+  assert.equal(selection.size, 1);
+  assert.equal(selection.items()[0].raw.memMB, 42);
+  push([apps[1]]);
+  assert.equal(selection.size, 0);
+});
+
 test('Apps pattern bulk actions target only the current page', async () => {
   const { context, document } = dashboard();
   context.DevDock.sourceData.apps = { apps: Array.from({ length: 15 }, (_, i) => ({ ...appFixture(String(i)), electron: i < 14 })) };
@@ -760,6 +802,38 @@ test('Agent finishes survive a missing snapshot and notify once', () => {
   push('done');
   assert.equal(document.querySelectorAll('.ad-pill.unseen').length, 1);
   assert.equal(notices.length, 1);
+});
+
+test('Agent replies retain explicit read-only access until dismissal succeeds', async () => {
+  const { context, document } = dashboard();
+  const id = 'abcd1234';
+  const agent = { id, state: 'done', label: 'Demo', request: 'Example', readOnly: false, events: [{ t: 'session' }] };
+  const push = runs => context.handleSourceData({ id: 'agents', data: { agents: [], runs } });
+  const open = () => { push([agent]); context.DevDockAgents.show(id); };
+  open();
+  const win = document.querySelector('.agent-win');
+  const click = action => win.dispatchEvent({ type: 'click', target: win.querySelector(`[data-do="${action}"]`) });
+  const sent = [];
+  let dismissed = false;
+  context.sourceAction = (_, action, payload) => {
+    if (action === 'dismiss') return dismissed;
+    sent.push(payload.readOnly);
+    return false;
+  };
+  click('access');
+  click('dismiss');
+  await settle();
+  for (let i = 0; i < 4; i++) push([]);
+  open();
+  win.querySelector('textarea').value = 'Next turn';
+  click('send');
+  await settle();
+  assert.deepEqual(sent, [true]);
+  dismissed = true;
+  click('dismiss');
+  await settle();
+  open();
+  assert.ok(win.querySelector('.aw-acc.full'));
 });
 
 test('Agent pending replies and access survive repeated missing snapshots', async () => {

@@ -38,7 +38,17 @@
   // Views redraw on every update, rows and their classes both; put the selection back each time
   const mo = new MutationObserver(() => { if (sel.size) paint(); });
   Object.values(ROWS).forEach(q => { const el = document.querySelector(q); if (el) mo.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); });
-  new MutationObserver(() => clear()).observe(document.body, { attributes: true, attributeFilter: ['data-tab'] });
+  document.addEventListener('devdock:leave', e => {
+    cancelAnimationFrame(drag?.frame);
+    drag?.box?.remove();
+    drag = null;
+    document.body.classList.remove('marquee-on', 'selecting');
+    sel.clear(); anchor = null; composerOpen = false; barSig = ''; actions = [];
+    dock.className = ''; dock.replaceChildren();
+    for (const [scope, group] of Object.entries(active)) {
+      if (group && scope.split(':')[0] === e.detail) active[scope] = { id: group.id, keys: [] };
+    }
+  });
   document.addEventListener('devdock:source', () => { if (sel.size) paint(); else renderBar(); });
 
   function set(keys) { sel.clear(); keys.forEach(k => sel.add(k)); paint(); }
@@ -89,11 +99,12 @@
     const edge = 48, y = drag.cy;
     const v = y < edge ? -(edge - y) / 3 : y > innerHeight - edge ? (y - innerHeight + edge) / 3 : 0;
     if (v) { scrollBy(0, v); updateDrag(); }
-    requestAnimationFrame(autoScroll);
+    drag.frame = requestAnimationFrame(autoScroll);
   }
   document.addEventListener('mouseup', () => {
     if (!drag) return;
     const was = drag.active;
+    cancelAnimationFrame(drag.frame);
     drag.box?.remove();
     document.body.classList.remove('marquee-on');
     drag = null;
@@ -136,7 +147,7 @@
 
   function renderBar() {
     const its = items();
-    if (!its.length) { if (barSig) { dock.className = ''; barSig = ''; setTimeout(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
+    if (!its.length) { actions = []; if (barSig) { dock.className = ''; barSig = ''; setTimeout(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
     // every tab can copy what's selected, whatever else it offers
     actions = [...(view()?.bulk?.(its) || []), { label: 'Copy', title: 'Copy their names, one per line',
       icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -326,6 +337,7 @@
       return found;
     },
     filter(scope, list, keyOf) { const a = active[scope]; return a ? list.filter(it => a.keys.includes(keyOf(it))) : list; },
+    id: scope => active[scope]?.id,
     on: scope => !!active[scope],
     html(scope, groups) {
       return groups.map(p => {
@@ -337,7 +349,7 @@
       const was = active[scope];
       active[scope] = was?.id === id ? null : { id, keys: [] };
       DevDockViews[scope.split(':')[0]].render(); // find() fills in the keys
-      if (active[scope]) set(rows().map(r => r.dataset.key));
+      if (active[scope]) set(view()?.matchingKeys?.() || rows().map(r => r.dataset.key));
       else if (was) clear();
     },
   };

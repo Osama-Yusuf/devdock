@@ -49,7 +49,7 @@
   const data = () => DevDock.sourceData.machines || { machines: [] };
   const byId = id => data().machines.find(m => m.id === id);
   let openId = null;     // the machine page
-  const muxes = {};      // id -> { loading, sessions, error } over SSH
+  let muxes = {};      // id -> { loading, sessions, error } over SSH
   let adding = null;     // add sheet state: { step, id, command }
 
   const pct = (a, b) => b ? Math.min(100, a / b * 100) : 0;
@@ -115,33 +115,36 @@
       </article>`;
   }
 
-  function render() {
+  function render(fromData) {
+    if (DevDock.tab !== 'machines') return;
+    clearTimeout(updateTimer);
     const d = data();
     const list = d.machines;
+    for (const id of updateRequests.keys()) if (!byId(id)) updateRequests.delete(id);
     const on = list.filter(m => m.status === 'online').length;
-    document.getElementById('viewStats').innerHTML = list.length
-      ? `<div class="stat"><span class="stat-value">${on}/${list.length}</span><span class="stat-label">online</span></div>` : '';
-    document.getElementById('viewTools').innerHTML = `<button class="btn-primary madd-icon" title="Add machine" aria-label="Add machine" onclick="DevDockViews.machines.openAdd()">${ICON.plus}</button>`;
-    if (adding) renderAdd();
     const m = openId && byId(openId);
     if (openId && !m) { DevDockViews.machines.panel?.close(); openId = null; }
+    const regions = Live.regions(fromData);
+    document.getElementById('viewStats').html = !openId && list.length
+      ? `<div class="stat"><span class="stat-value">${on}/${list.length}</span><span class="stat-label">online</span></div>` : '';
+    document.getElementById('viewTools').html = openId ? '' : `<button class="btn-primary madd-icon" title="Add machine" aria-label="Add machine" onclick="DevDockViews.machines.openAdd()">${ICON.plus}</button>`;
+    if (adding) renderAdd();
     if (m) {
       // typing in a field: don't redraw under the cursor; the next scan catches up
       if (view.contains(document.activeElement) && document.activeElement.matches('input')) return;
-      document.getElementById('viewStats').innerHTML = '';
-      document.getElementById('viewTools').innerHTML = '';
       setViewResult(0, 0);
-      view.html = page(m);
+      regions.render(view, page(m, regions));
       syncPortChecks();
       DevDockViews.machines.panel?.refresh();
+      if (mtab === 'sessions' && !muxes[m.id]) DevDockViews.machines.sessions(m.id);
       return;
     }
     stopPortChecks();
     const q = searchInput.value.trim().toLowerCase();
     const shown = list.filter(m => !q || [m.name, m.host, m.snap?.host?.distro, m.snap?.host?.hostname].join(' ').toLowerCase().includes(q));
     setViewResult(shown.length, list.length);
-    view.html = !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
-      : list.length ? `<div class="mgrid">${shown.map(card).join('')}</div>` : emptyHTML();
+    regions.render(view, !DevDock.sourceData.machines ? '<div class="empty-view">Loading…</div>'
+      : list.length ? `<div class="mgrid" ${regions.list(shown.map(m => [m.id, card(m)]))}></div>` : emptyHTML());
   }
 
   function emptyHTML() {
@@ -189,7 +192,7 @@
     return el;
   }
   function close() {
-    adding = null; look = null;
+    adding = null; look = null; found = null;
     document.querySelectorAll('.msheet-overlay').forEach(e => e.remove());
   }
   document.addEventListener('keydown', e => {
@@ -200,6 +203,7 @@
   });
 
   function renderAdd() {
+    if (!adding) return;
     const m = adding.id && byId(adding.id);
     if (adding.id && !m) return close();
     if (m?.status === 'confirm') return sheet('maddSheet', `
@@ -372,8 +376,17 @@
       <div class="modal-footer lk-foot"><span class="dim small">${look.tab === 'icons' ? 'Brand icons from Simple Icons' : ''}</span><button class="hbtn ghost" onclick="DevDockViews.machines.lookReset('${m.id}')">Use Default</button></div>`, true).classList.add('lk-overlay');
   }
   async function lookLoad() {
-    if (look?.tab === 'icons' && !ICONS) ICONS = await loadJSON('/vendor/icons.json').catch(() => []);
-    if (look?.tab === 'emoji' && !EMOJI) EMOJI = await loadJSON('/vendor/emoji.json').catch(() => []);
+    const picker = look;
+    if (picker?.tab === 'icons' && !ICONS) {
+      const icons = await loadJSON('/vendor/icons.json').catch(() => []);
+      if (look !== picker) return;
+      ICONS = icons;
+    }
+    if (picker?.tab === 'emoji' && !EMOJI) {
+      const emoji = await loadJSON('/vendor/emoji.json').catch(() => []);
+      if (look !== picker) return;
+      EMOJI = emoji;
+    }
     if (look) lookHTML();
   }
 
@@ -481,7 +494,7 @@
     return { by, groups, count, total, diskAvailable: !!s.diskIO, days: currentSettings.usageDays };
   }
 
-  function overview(m, q) {
+  function overview(m, q, regions) {
     const s = m.snap, h = s?.host || {}, all = live(m), items = all.filter(i => i.severity !== 'done');
     const crit = items.filter(i => i.severity === 'critical').length;
     const sev = crit || m.status !== 'online' ? 'critical' : items.length ? 'tidy' : 'clear';
@@ -516,11 +529,11 @@
     </div>` : '';
     return `<section class="hhero sev-${sev}">
         <div class="horb">${sev === 'clear' ? ICON.check.replace('width="13" height="13"', 'width="30" height="30"') : `<span>${crit || items.length || '!'}</span>`}</div>
-        <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section><div id="machinePanelSlot"></div>
+        <div class="hhead"><h2>${headline}</h2><p>${sub}</p></div>${vitals}</section><div id="machinePanelSlot" data-live-slot></div>
       ${s?.version ? `<dl class="mfacts">${agentRow(m)}</dl>` : ''}
       ${SECTIONS.map(([sv, title, hint]) => {
         const list = shown.filter(it => SEV[it.severity] === sv);
-        return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}">${list.map(it => issue(m, it, dockerMount)).join('')}</div></section>` : '';
+        return list.length ? `<section class="hsec sev-${sv}"><header><h3>${title}</h3><span>${hint}</span></header><div class="${sv === 'done' ? 'hrows' : 'hgrid'}" ${regions.list(list.map(it => [it.id, issue(m, it, dockerMount)]).filter(([, html]) => html))}></div></section>` : '';
       }).join('')}
       ${(m.items || []).length > all.length ? `<div class="hfoot">${m.items.length - all.length} snoozed · <button class="link-btn" onclick="DevDockViews.machines.snooze()">show them</button></div>` : ''}
       <div class="mcols2">
@@ -591,7 +604,7 @@
     const st = msort[mtab], on = st?.k === h[2];
     return `<th class="${h[1] || ''} sortable ${on ? `sorted ${st.dir > 0 ? 'asc' : 'desc'}` : ''}" onclick="DevDockViews.machines.sort('${h[2]}', ${h[1] === 'num'})">${h[0]}</th>`;
   };
-  const table = (head, rows, empty, cls = 'mtable') => rows.length ? `<div class="scroll"><table class="${cls}"><thead><tr>${head.map(th).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+  const table = (regions, head, rows, empty, cls = 'mtable') => rows.length ? `<div class="scroll"><table class="${cls}"><thead><tr>${head.map(th).join('')}</tr></thead><tbody ${regions.list(rows)}></tbody></table></div>`
     : emptyHero({ title: empty });
 
   // Pattern chips, the same ones the desktop tabs use: groups worth looking at together
@@ -633,36 +646,36 @@
       return { name, list, on: run.length, dir: list.find(c => c.dir)?.dir, cpu: run.reduce((n, c) => n + c.cpu, 0), mem: run.reduce((n, c) => n + c.mem, 0) };
     });
   }
-  function stacksBody(m, stacks, q) {
+  function stacksBody(m, stacks, q, regions) {
     const rows = stacks.filter(x => matches(q, x.name, x.dir, x.list.map(c => `${c.name} ${c.image}`).join(' '))).map(({ name, list, on, dir, cpu, mem }) =>
-      `<tr data-key="s:${esc(name)}"><td class="col-name"><div class="stk-name"><b class="trunc">${esc(name)}</b>${dir ? `<span class="code trunc dim" title="${esc(dir)}">${esc(dir)}</span>` : ''}</div></td>
+      ['s:' + name, `<tr data-key="s:${esc(name)}"><td class="col-name"><div class="stk-name"><b class="trunc">${esc(name)}</b>${dir ? `<span class="code trunc dim" title="${esc(dir)}">${esc(dir)}</span>` : ''}</div></td>
         <td><div class="stk-svcs">${list.map(c => `<span class="stk-svc ${c.state === 'running' ? 'on' : c.state === 'restarting' ? 'bad' : ''}" title="${esc(c.name)} · ${esc(c.image)}\n${esc(c.status)}"><i></i>${esc(c.service || c.name)}</span>`).join('')}</div>
           <span class="stk-count">${on}/${list.length} running</span></td>
         <td class="code">${on ? pctText(cpu) : '—'}</td><td class="code">${on ? bytes(mem) : '—'}</td><td>${on ? runChip : '<span class="code">stopped</span>'}</td>
         ${rowMenu(`ms-${name}`, [on < list.length && signed(m, 'stack-start', name, name, ICON.play, 'Start'), on && signed(m, 'stack-restart', name, name, ICON.redo, 'Restart'),
           dir && termItem(m, 'stack-update', name, ICON.update, 'Update (pull and up)'), dir && copyItem(dir, 'folder'),
           `<button data-v="${esc(name)}" onclick="closeAllMenus();DevDockViews.machines.onlyStack(this.dataset.v)">${ICON.eye}Show its containers</button>`,
-          on && signed(m, 'stack-stop', name, name, ICON.stop, 'Stop', 'danger')])}</tr>`);
-    return table([['Stack', '', 'name'], ['Services'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Last ran', '', 'on'], ['']], rows, 'No Docker Compose stacks match.', 'ctr-table stk-table mstk');
+          on && signed(m, 'stack-stop', name, name, ICON.stop, 'Stop', 'danger')])}</tr>`]);
+    return table(regions, [['Stack', '', 'name'], ['Services'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Last ran', '', 'on'], ['']], rows, 'No Docker Compose stacks match.', 'ctr-table stk-table mstk');
   }
   function containerItems(m, c) {
     const on = c.state === 'running';
     return [on && termItem(m, 'container-shell', c.id, ICON.term, 'Open a shell'), !on && signed(m, 'container-start', c.id, c.name, ICON.play, 'Start'),
       on && signed(m, 'container-restart', c.id, c.name, ICON.redo, 'Restart'), copyItem(c.id.slice(0, 12), 'ID'), on && signed(m, 'container-stop', c.id, c.name, ICON.stop, 'Stop', 'danger')];
   }
-  function containersBody(m, list, q) {
+  function containersBody(m, list, q, regions) {
     const rows = list.filter(c => matches(q, c.name, c.image, c.state, c.project)).map(c => {
       const on = c.state === 'running', sp = m.ctrSpark?.[c.id] || {};
       const name = c.project && c.name.startsWith(c.project) ? c.name.slice(c.project.length).replace(/^[-_]/, '') || c.name : c.name;
       const stat = (text, values, color, tip) => `<td><div class="ustat" title="${esc(tip)}"><span class="code">${text}</span>${sparkline(values, { color, w: 54, h: 18 })}</div></td>`;
-      return `<tr data-key="c:${esc(c.id)}"><td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(c.name)}\n${esc(c.status)}">${esc(name)}</span>${c.project ? `<span class="chip" title="Compose project">${esc(c.project)}</span>` : ''}</span></td>
+      return ['c:' + c.id, `<tr data-key="c:${esc(c.id)}"><td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(c.name)}\n${esc(c.status)}">${esc(name)}</span>${c.project ? `<span class="chip" title="Compose project">${esc(c.project)}</span>` : ''}</span></td>
         <td><span class="code trunc" title="${esc(c.image)}">${esc(c.image)}</span></td>
         ${on ? stat(pctText(c.cpu), sp.cpu, 'var(--accent)', `${c.cpu.toFixed(1)}% of one core`) + stat(bytes(c.mem), sp.mem, '#a78bfa', `${bytes(c.mem)}${c.limit ? ` of ${bytes(c.limit)} allowed` : ''}`)
           + `<td><div class="unet"><span class="code${c.rx < 1 ? ' zero' : ''}">↓ ${rate(c.rx)}</span><span class="code${c.tx < 1 ? ' zero' : ''}">↑ ${rate(c.tx)}</span></div></td>` : '<td><span class="code">—</span></td>'.repeat(3)}
         <td title="${esc(c.status)}">${on ? runChip : `<span class="code">${esc(c.state)}</span>`}</td>
-        ${rowMenu(`mc-${c.id.slice(0, 12)}`, containerItems(m, c))}</tr>`;
+        ${rowMenu(`mc-${c.id.slice(0, 12)}`, containerItems(m, c))}</tr>`];
     });
-    return table([['Name', '', 'name'], ['Image', '', 'image'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Network', '', 'net'], ['Last ran', '', 'state'], ['']], rows, 'No containers match.', 'ctr-table mctr');
+    return table(regions, [['Name', '', 'name'], ['Image', '', 'image'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ['Network', '', 'net'], ['Last ran', '', 'state'], ['']], rows, 'No containers match.', 'ctr-table mctr');
   }
   function reachableBind(addr, host) {
     const bare = s => (s || '').replace(/^\[|\]$/g, '').toLowerCase();
@@ -715,11 +728,11 @@
   window.addEventListener('focus', syncPortChecks);
   document.addEventListener('visibilitychange', syncPortChecks);
 
-  function tabBody(m, q) {
+  function tabBody(m, q, regions) {
     const s = m.snap;
-    if (mtab === 'overview') return overview(m, q);
+    if (mtab === 'overview') return overview(m, q, regions);
     if (mtab === 'settings') return settingsHTML(m);
-    if (mtab === 'sessions') return termHTML(m);
+    if (mtab === 'sessions') return termHTML(m, regions);
     if (!s) return emptyHero({ title: 'No snapshot yet', text: m.error || 'Waiting for the machine to share its first snapshot.' });
     if (mtab === 'processes') {
       if (!s.processes?.length) return emptyHero({ title: 'No processes shared', text: 'Check that the agent is sharing processes on this server.' });
@@ -733,26 +746,26 @@
       const list = processRows(ch.pick(s.processes).filter(p => matches(q, p.name, p.user, p.pid, [...(ports.get(p.pid) || [])].join(' '))));
       const started = list.some(p => p.start);
       const max = Math.max(100, ...list.map(p => p.cpu));
-      const rows = list.map(p => `<tr class="${expanded.has(p.pid) ? 'is-open' : ''}" data-key="p:${p.pid}"><td style="padding-left:${8 + p.depth * 12}px">${p.children.length ? `<button class="app-twisty" aria-label="Toggle child processes" aria-expanded="${expanded.has(p.pid)}" onclick="DevDockViews.machines.toggleProcess(${p.pid})">›</button>` : ''}<b>${esc(p.name)}</b> ${[...(ports.get(p.pid) || [])].map(port => `<span class="chip">:${port}</span>`).join(' ')}</td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
+      const rows = list.map(p => ['p:' + p.pid, `<tr class="${expanded.has(p.pid) ? 'is-open' : ''}" data-key="p:${p.pid}"><td style="padding-left:${8 + p.depth * 12}px">${p.children.length ? `<button class="app-twisty" aria-label="Toggle child processes" aria-expanded="${expanded.has(p.pid)}" onclick="DevDockViews.machines.toggleProcess(${p.pid})">›</button>` : ''}<b>${esc(p.name)}</b> ${[...(ports.get(p.pid) || [])].map(port => `<span class="chip">:${port}</span>`).join(' ')}</td><td>${esc(p.user)}</td><td class="num dim">${p.pid}</td>
         <td class="num"><span class="mcpu"><span class="mcpubar"><i style="width:${(p.cpu / max * 100).toFixed(1)}%"></i></span>${p.cpu.toFixed(1)}%</span></td>
-        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num code ${p.mem >= 1073741824 ? 'hot' : ''}">${bytes(p.mem)}</td>${started ? `<td class="num">${age(p.start)}</td>` : ''}${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), reloadable.test(p.name) && names.get(p.ppid) !== p.name && signed(m, 'process-hup', p.pid, p.name, ICON.redo, 'Send reload signal (SIGHUP)'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return ch.html + table([['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ...(started ? [['Started', 'num', 'start']] : []), ['']], rows, 'No processes match') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
+        <td class="mspark">${sparkline(m.procSpark?.[p.pid], { color: 'var(--accent)', w: 80, h: 20 })}</td><td class="num code ${p.mem >= 1073741824 ? 'hot' : ''}">${bytes(p.mem)}</td>${started ? `<td class="num">${age(p.start)}</td>` : ''}${rowMenu(`mp-${p.pid}`, [copyItem(p.pid, 'PID'), reloadable.test(p.name) && names.get(p.ppid) !== p.name && signed(m, 'process-hup', p.pid, p.name, ICON.redo, 'Send reload signal (SIGHUP)'), signed(m, 'process-stop', p.pid, p.name, ICON.stop, 'Stop'), signed(m, 'process-kill', p.pid, p.name, ICON.close, 'Force quit', 'danger')])}</tr>`, p.ppid]);
+      return ch.html + table(regions, [['Process', '', 'name'], ['User', '', 'user'], ['PID', 'num', 'pid'], ['CPU', 'num', 'cpu'], ['Last 15 min'], ['Memory', 'num', 'mem'], ...(started ? [['Started', 'num', 'start']] : []), ['']], rows, 'No processes match') + '<p class="hcap mnote">Top CPU and memory users plus coding agents, refreshed every 3 seconds.</p>';
     }
     if (mtab === 'services') {
-      const rows = sorted(s.services.filter(v => matches(q, v.name))).map(v => `<tr data-key="service:${esc(v.name)}"><td><b>${esc(v.name)}</b></td><td class="num">${pctText(v.cpu)}</td><td class="num">${bytes(v.mem)}</td><td class="num">${v.pids}</td></tr>`);
-      return table([['Service', '', 'name'], ['CPU', 'num', 'cpu'], ['Memory', 'num', 'mem'], ['Processes', 'num', 'pids']], rows, 'No services match') + '<p class="hcap mnote">Systemd units in system.slice.</p>';
+      const rows = sorted(s.services.filter(v => matches(q, v.name))).map(v => ['service:' + v.name, `<tr data-key="service:${esc(v.name)}"><td><b>${esc(v.name)}</b></td><td class="num">${pctText(v.cpu)}</td><td class="num">${bytes(v.mem)}</td><td class="num">${v.pids}</td></tr>`]);
+      return table(regions, [['Service', '', 'name'], ['CPU', 'num', 'cpu'], ['Memory', 'num', 'mem'], ['Processes', 'num', 'pids']], rows, 'No services match') + '<p class="hcap mnote">Systemd units in system.slice.</p>';
     }
     if (mtab === 'agents') {
       if (!m.agents?.length) return emptyHero({ tab: 'coding', title: 'No coding agents running', text: 'Start an agent in a terminal on this server and enable process sharing.', hints: [['Claude Code', 'claude'], ['Codex', 'codex'], ['Gemini', 'gemini']] });
       const filters = `<div class="subbar"><div class="seg">${['all', 'working', 'idle'].map(k => `<button class="${k === agentFilter ? 'active' : ''}" onclick="DevDockViews.machines.filterAgents('${k}')">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>`;
       const list = sorted(m.agents).filter(a => (agentFilter === 'all' || a.state.status === agentFilter) && matches(q, a.name, a.user, a.pid, a.state.status));
       const started = list.some(a => a.start);
-      const rows = list.map(a => `<tr data-key="g:${a.pid}">
+      const rows = list.map(a => ['g:' + a.pid, `<tr data-key="g:${a.pid}">
         <td class="col-name"><span class="path-cell">${logo(a.name)}<b>${esc(a.name)}</b></span></td><td>${agentStateHTML(a.state)}</td><td>${esc(a.user)}</td><td class="code dim">${a.pid}</td>
         <td><div class="ustat"><span class="code">${pctText(a.cpu)}</span>${sparkline(m.procSpark?.[a.pid], { color: 'var(--accent)', w: 54, h: 18 })}</div></td><td class="code">${bytes(a.mem)}</td>${started ? `<td class="num">${age(a.start)}</td>` : ''}
         ${rowMenu(`mg-${a.pid}`, [`<button onclick="closeAllMenus();DevDockViews.machines.tab('sessions')">${ICON.term}Find its session</button>`, copyItem(a.pid, 'PID'),
-          signed(m, 'process-stop', a.pid, a.name, ICON.stop, 'Stop'), signed(m, 'process-kill', a.pid, a.name, ICON.close, 'Force quit', 'danger')])}</tr>`);
-      return filters + table([['Agent', '', 'name'], ['State'], ['User', '', 'user'], ['PID', '', 'pid'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ...(started ? [['Running for', 'num', 'start']] : []), ['']], rows,
+          signed(m, 'process-stop', a.pid, a.name, ICON.stop, 'Stop'), signed(m, 'process-kill', a.pid, a.name, ICON.close, 'Force quit', 'danger')])}</tr>`]);
+      return filters + table(regions, [['Agent', '', 'name'], ['State'], ['User', '', 'user'], ['PID', '', 'pid'], ['CPU', '', 'cpu'], ['Memory', '', 'mem'], ...(started ? [['Running for', 'num', 'start']] : []), ['']], rows,
         'No agents match.', 'mtable magents') + '<p class="hcap mnote">Working means it\'s using CPU. Over SSH DevDock can\'t tell when one is waiting on you.</p>';
     }
     if (mtab === 'ports') {
@@ -795,7 +808,7 @@
           const title = !p.pinned ? 'Pin to check it from this Mac' : !reachable ? 'Only reachable on the machine' : probeTitle(up);
           const key = Object.keys(runtimeDefs).find(k => runtimeDefs[k].commands?.some(cmd => p.name.toLowerCase().startsWith(cmd.toLowerCase())));
           const rt = runtimeDefs[key], label = rt && p.name.toLowerCase() === key ? rt.name : p.name;
-          return `<tr data-key="${esc(MKEY.ports(p))}"><td><button class="fav-btn ${p.pinned ? 'is-fav' : ''}" data-key="${esc(p.key)}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} port ${p.port}" onclick="DevDockViews.machines.pinPort(this.dataset.key)">${p.pinned ? '★' : '☆'}</button></td>
+          return [MKEY.ports(p), `<tr data-key="${esc(MKEY.ports(p))}"><td><button class="fav-btn ${p.pinned ? 'is-fav' : ''}" data-key="${esc(p.key)}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} port ${p.port}" onclick="DevDockViews.machines.pinPort(this.dataset.key)">${p.pinned ? '★' : '☆'}</button></td>
             <td>${tcp ? `<span class="health-dot ${up ? 'healthy' : 'unknown'}" title="${title}" ${probe ? `data-machine-port="${p.port}"` : ''}></span>${reachable ? `<a class="code port-link" href="${url}" target="_blank">${p.port}</a>` : `<span class="code">${p.port}</span>`}` : `<span class="code">${p.port} UDP</span>`}</td>
             <td>${p.owners.map(x => `<span class="pid-copy" onclick="copyText('${x.pid}', 'PID')">${x.pid}</span>`).join(', ') || '—'}</td>
             <td class="started">${p.owners.map(x => x.start ? `<span title="${new Date(x.start * 1000).toLocaleString()}">${timeAgo(x.start * 1000)}</span>` : '—').join(', ') || '—'}</td>
@@ -808,11 +821,11 @@
                 const who = p.owners.length > 1 ? ` PID ${x.pid}` : '';
                 return [signed(m, 'process-stop', x.pid, x.name || p.name, ICON.stop, 'Stop' + who),
                   signed(m, 'process-kill', x.pid, x.name || p.name, ICON.close, 'Force quit' + who, 'danger')];
-              })])}</tr>`;
+              })])}</tr>`, p.pinned];
         });
       const pub = ports.filter(p => p.addrs.some(a => a !== '::1' && !a.startsWith('127.'))).length;
       return `<div class="subbar-count">${ports.length} listening · ${pub} public · ${ports.filter(p => p.pinned).length} pinned</div>` + ch.html +
-        table([['', 'fav-col'], ['Port', '', 'port'], ['PID', 'num', 'pid'], ['Started', 'num', 'start'], ['Process', '', 'name'], ['Address', '', 'addr'], ['User', '', 'user'], ['CPU', 'num', 'cpu'], ['MEM', 'num', 'mem'], ['']], rows, 'Nothing listening matches');
+        table(regions, [['', 'fav-col'], ['Port', '', 'port'], ['PID', 'num', 'pid'], ['Started', 'num', 'start'], ['Process', '', 'name'], ['Address', '', 'addr'], ['User', '', 'user'], ['CPU', 'num', 'cpu'], ['MEM', 'num', 'mem'], ['']], rows, 'Nothing listening matches');
     }
     if (mtab === 'containers') {
       if (!s.containers?.length) return emptyHero({ title: 'No containers to show', text: (s.errors || []).find(e => /docker/i.test(e)) || 'Check that Docker is installed, has containers, and the agent belongs to the docker group.' });
@@ -822,19 +835,19 @@
       const bar = `<div class="subbar">${stacks.length ? `<div class="subtabs" role="tablist">${Object.entries(CSUB).map(([k, [l, icon]]) => `<button role="tab" aria-selected="${k === sub}" aria-label="${l}" title="${l}" onclick="DevDockViews.machines.csub('tab', '${k}')">${icon}<span class="tab-label">${l}</span></button>`).join('')}</div>` : ''}
         <div class="seg">${[['all', 'All'], ['running', 'Running'], ['stopped', 'Stopped']].map(([k, l]) => `<button class="${k === f ? 'active' : ''}" onclick="DevDockViews.machines.csub('filter', '${k}')">${l}</button>`).join('')}</div>
         ${sub === 'containers' ? ch.html.replace('patterns mpatterns', 'patterns') : ''}</div>`;
-      return bar + (sub === 'stacks' ? stacksBody(m, sorted(stacks.filter(keep)), q) : containersBody(m, sorted(ch.pick(s.containers)).filter(keep), q));
+      return bar + (sub === 'stacks' ? stacksBody(m, sorted(stacks.filter(keep)), q, regions) : containersBody(m, sorted(ch.pick(s.containers)).filter(keep), q, regions));
     }
     return '';
   }
 
   // Terminal: your own SSH from this Mac, in DevDock's terminal. The agent plays no part.
-  function termHTML(m) {
+  function termHTML(m, regions) {
     const x = muxes[m.id] || {};
-    const rows = (x.sessions || []).map(t => `<button class="mrowbtn" data-id="${m.id}" data-mux="${esc(t.mux)}" data-s="${esc(t.name)}" onclick="DevDockViews.machines.attach(this.dataset.id, this.dataset.mux, this.dataset.s)">
-      <span class="mmux">${esc(t.mux)}</span><b>${esc(t.name)}</b><em>${t.windows} window${t.windows > 1 ? 's' : ''}${t.attached ? ' · attached elsewhere' : ''}</em><span class="link">Attach ›</span></button>`).join('');
+    const rows = (x.sessions || []).map(t => [JSON.stringify([t.mux, t.name]), `<button class="mrowbtn" data-id="${m.id}" data-mux="${esc(t.mux)}" data-s="${esc(t.name)}" onclick="DevDockViews.machines.attach(this.dataset.id, this.dataset.mux, this.dataset.s)">
+      <span class="mmux">${esc(t.mux)}</span><b>${esc(t.name)}</b><em>${t.windows} window${t.windows > 1 ? 's' : ''}${t.attached ? ' · attached elsewhere' : ''}</em><span class="link">Attach ›</span></button>`]);
     return `<section class="mgroup"><h4>Sessions <button class="link-btn" onclick="DevDockViews.machines.sessions('${m.id}')">Refresh</button></h4>
         <div class="mlist">${x.loading ? '<div class="mlistrow hcap">Looking for tmux and zellij sessions…</div>' : x.error ? `<div class="mlistrow hcap">${esc(x.error)}</div>`
-          : rows || (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
+          : rows.length ? `<div ${regions.list(rows)}></div>` : (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
           <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}</em><span class="link">Open ›</span></button></div></section>
       <section class="mgroup"><h4>Connect as</h4><div class="mlist"><label class="mlistrow"><input name="ssh" class="minline" value="${esc(m.ssh || '')}" placeholder="${esc(m.host)}" spellcheck="false"
         onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
@@ -870,6 +883,7 @@
     return 0;
   }
 
+  let updateTimer;
   function agentRow(m) {
     const s = m.snap;
     if (!s?.version) return '';
@@ -879,7 +893,10 @@
     let status = '';
     if (order === -1) {
       const request = updateRequests.get(m.id);
-      if (request && Date.now() - request.startedAt < 180000) status = 'Updating…';
+      if (request && Date.now() - request.startedAt < 180000) {
+        status = 'Updating…';
+        updateTimer = setTimeout(render, request.startedAt + 180000 - Date.now());
+      }
       else {
         status = request ? "Update didn't finish" : 'Update available';
         if (request && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
@@ -914,7 +931,7 @@
     </div><div>${securityHTML(m)}</div></div>`;
   }
 
-  function page(m) {
+  function page(m, regions) {
     const s = m.snap, h = s?.host, q = searchInput.value.trim().toLowerCase();
     const tabs = tabsOf(m);
     if (!tabs.some(([k]) => k === mtab)) mtab = 'overview';
@@ -927,7 +944,7 @@
       </header>
       ${m.status === 'untrusted' ? `<div class="malert">${ICON.warn}<div><b>This machine's key changed.</b> DevDock stopped talking to it. If you reinstalled the agent, run <code>sudo /usr/local/bin/devdock-agent pair</code> there and paste the code in Settings. If you didn't, someone may be posing as it.</div></div>` : ''}
       <nav class="subtabs mtabs" role="tablist">${tabs.map(([k, l], i) => `<button role="tab" aria-selected="${k === mtab}" aria-label="${l}" title="${l}${count[k] ? ` · ${count[k]}` : ''}" onclick="DevDockViews.machines.tab('${k}')">${TAB_ICON[k]()}<span class="tab-label">${l}</span>${count[k] ? `<span class="${k === 'overview' ? 'malertn' : 'mcount'}">${count[k]}</span>` : ''}</button>`).join('')}</nav>
-      <div class="mpbody">${tabBody(m, q)}</div>
+      <div class="mpbody">${tabBody(m, q, regions)}</div>
     </div>`;
   }
 
@@ -956,6 +973,11 @@
           s.mem ? bytes(s.mem.used) : '', s.mem ? bytes(s.mem.total) : '', s.uptime ? dur(s.uptime) : '', s.version || '']; }) };
     },
     render, close, stopPortChecks,
+    leave() {
+      stopPortChecks(); this.panel?.suspend(); close();
+      muxes = {}; expanded.clear(); ICONS = EMOJI = null;
+      clearTimeout(updateTimer);
+    },
     pinPort(key) {
       const id = openId;
       pinWrites = pinWrites.then(async () => {
@@ -978,7 +1000,7 @@
         stamp: () => { const m = byId(openId); return m && `${m.lastSeen}/${m.status}/${canAct(m)}/${currentSettings.usageDays}`; },
         procs: g => (byId(openId)?.snap?.processes || []).filter(p => p.name === g.name).map(p => ({ ...p, mem: p.mem / 1048576 })),
         cores: () => byId(openId)?.snap?.host?.cores || 1,
-        mount: el => document.getElementById('machinePanelSlot')?.replaceChildren(el),
+        mount: el => { const slot = document.getElementById('machinePanelSlot'); if (slot && el.parentNode !== slot) slot.append(el); },
         read: (by, mins, limit) => mins === 'live' ? liveMetric(byId(openId), by, limit) : sourceAction('machines', 'usage', { id: openId, by, mins }),
         stop: p => signed(byId(openId), 'process-stop', p.pid, p.name, ICON.stop, 'Stop'),
       });
@@ -1003,18 +1025,19 @@
     },
     showAgent(pid) { agentFilter = 'all'; searchInput.value = ''; revealRow('machines', `g:${pid}`, '', () => this.tab('agents')); },
     sort(k, num) { const st = msort[mtab]; msort[mtab] = { k, dir: st?.k === k ? -st.dir : num ? -1 : 1 }; render(); },
-    open(id) { this.panel?.close(); expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); if (mtab === 'sessions') this.sessions(id); },
+    open(id) { this.panel?.close(); muxes = {}; expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); },
     back() { this.panel?.close(); openId = null; searchInput.value = ''; render(); },
     tab(k) {
       this.panel?.close(); mtab = k;
       try { localStorage.setItem('devdock:machine-tab', k); } catch {}
       render();
-      if (k === 'sessions' && !muxes[openId]) this.sessions(openId);
     },
     async sessions(id) {
-      muxes[id] = { ...muxes[id], loading: true };
+      if (DevDock.tab !== 'machines' || openId !== id) return;
+      const pending = muxes[id] = { ...muxes[id], loading: true };
       render();
       const r = await sourceAction('machines', 'sessions', { id });
+      if (muxes[id] !== pending) return;
       muxes[id] = r ? { sessions: r.sessions, error: r.error } : { error: 'Couldn\'t list sessions' };
       render();
     },
@@ -1031,7 +1054,12 @@
       adding = { id: id || null, step: 0, host: '', name: '', port: '7337', preset: 'watch', scope: { ...PRESETS[0][4] }, networks: 'private' };
       renderAdd();
       if (id && byId(id)?.status === 'pending') this.previewTarget(id);
-      if (!id) sourceAction('machines', 'nearby').then(r => { found = r?.found || []; if (adding && !adding.id && adding.step === 0) renderAdd(); });
+      const form = adding;
+      if (!id) sourceAction('machines', 'nearby').then(r => {
+        if (!form || adding !== form) return;
+        found = r?.found || [];
+        if (adding.step === 0) renderAdd();
+      });
     },
     set(k, v) {
       adding[k] = v;
@@ -1071,9 +1099,10 @@
       const scope = Object.fromEntries(SCOPES.map(([k]) => [k, !!f.scope[k]]));
       const r = await sourceAction('machines', 'add', { host: f.host.trim(), name: f.name.trim(), port: f.port, scope, networks: f.networks });
       if (!r) return;
-      adding = { id: r.id, how: 'ssh', tour: null };
       // show the command right away; the next scan fills in the waiting state
       DevDock.sourceData.machines.machines.push({ id: r.id, name: f.name.trim() || defaultName(f.host.trim()), host: f.host.trim(), port: +f.port, color: COLORS[0], status: 'pending', command: r.command, scope, networks: f.networks });
+      if (adding !== f) return;
+      adding = { id: r.id, how: 'ssh', tour: null };
       el?.remove();
       renderAdd();
       this.previewTarget(r.id);
@@ -1107,7 +1136,6 @@
       btn.classList.remove('busy');
       if (r && action === 'agent-update') {
         updateRequests.set(id, { targetVersion, startedAt: Date.now() });
-        setTimeout(() => { if (updateRequests.has(id) && DevDock.tab === 'machines' && openId === id) render(); }, 180000);
         if (DevDock.tab === 'machines' && openId === id) render();
       } else if (r) showToast(`Done: ${label}`, 'success');
     },

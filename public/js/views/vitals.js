@@ -1,6 +1,6 @@
 // Home's CPU, Memory, Disk and Network panels: what's using each, grouped by dev server, coding
 // agent or app (home source action "top"), refreshed every 2 s while open and Home is in view. Rows
-// slide to their new rank instead of jumping, and hold still while the pointer is over the list.
+// retain their nodes between readings and hold their order while the pointer is over the list.
 // A period other than Live ranks by the average over it, from the usage history (action "usage").
 function vitalsPanel(source) {
   const EVERY = 2000, EVERY_PAST = 30000, SHOWN = 10;
@@ -27,35 +27,44 @@ function vitalsPanel(source) {
     close: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
   };
 
-  let open = null, data = null, timer = null, inflight = false, hover = false, all = false;
-  const expanded = new Set(), hist = {}, widths = {};
+  let open = null, data = null, timer = null, inflight = null, hover = false, all = false;
+  const expanded = new Set(), hist = new Map();
+  let suspended = false;
   let order = [], generation = 0, lastSample;
-  const el = document.createElement('section');
-  el.className = 'hpanel';
-  el.addEventListener('pointerenter', () => { hover = true; });
-  el.addEventListener('pointerleave', () => { hover = false; });
+  let el = null;
+  const events = Live.listeners();
+  function panelElement() {
+    if (!el) {
+      el = document.createElement('section');
+      el.className = 'hpanel';
+      events.on(el, 'pointerenter', () => { hover = true; });
+      events.on(el, 'pointerleave', () => { hover = false; });
+      events.on(document, 'keydown', e => { if (e.key === 'Escape' && homeShown() && !document.querySelector('.actions-menu.open, #floatingMenu.open')) close(); });
+      events.on(document, 'visibilitychange', () => { if (!document.hidden) poll(); });
+    }
+    return el;
+  }
 
   // a string for an inline handler: JSON quoting, then HTML escaping for the attribute
   const js = v => esc(JSON.stringify(String(v)));
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
   const homeShown = () => (source ? source.visible() : DevDock.tab === 'home') && !document.hidden;
   const value = g => METRIC[open].of(g);
 
   async function poll() {
     clearTimeout(timer);
-    if (!open || inflight) return;
-    if (homeShown()) {
-      inflight = true;
-      const by = open, at = period, seq = generation;
-      const r = source ? await source.read(by, at, all ? Infinity : SHOWN) : await fetch(`/api/sources/home/${live() ? 'top' : 'usage'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, mins: period }) })
-        .then(x => x.ok ? x.json() : null).catch(() => null);
-      inflight = false;
-      // switched while it loaded: ask again for what's shown now, rather than wait a whole interval
-      if (seq !== generation || open !== by || period !== at) return poll();
-      if (source && period === 10080 && r && r.days !== 7) { period = 1440; return poll(); }
-      if (source && live() && !r) { data = null; render(); }
-      if (r) { data = r; if (live()) remember(); render(); }
-    }
+    if (!open || suspended || !homeShown() || inflight) return;
+    const request = inflight = {};
+    const by = open, at = period, seq = generation;
+    const r = source ? await source.read(by, at, all ? Infinity : SHOWN) : await fetch(`/api/sources/home/${live() ? 'top' : 'usage'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, mins: period }) })
+      .then(x => x.ok ? x.json() : null).catch(() => null);
+    if (inflight !== request) return;
+    inflight = null;
+    // switched while it loaded: ask again for what's shown now, rather than wait a whole interval
+    if (seq !== generation || open !== by || period !== at) return poll();
+    if (!homeShown()) return;
+    if (source && period === 10080 && r && r.days !== 7) { period = 1440; return poll(); }
+    if (source && live() && !r) { data = null; render(); }
+    if (r) { data = r; if (live()) remember(); render(); }
     if (!open || (source && live())) return;
     timer = setTimeout(poll, live() ? EVERY : EVERY_PAST);
     keep();
@@ -71,8 +80,14 @@ function vitalsPanel(source) {
   // the last minute of each group, for its sparkline
   function remember() {
     const seen = new Set();
-    for (const g of data.groups) { seen.add(g.key); (hist[g.key] ||= []).push(value(g)); if (hist[g.key].length > 30) hist[g.key].shift(); }
-    for (const k in hist) if (!seen.has(k)) delete hist[k];
+    for (const g of data.groups) {
+      seen.add(g.key);
+      if (!hist.has(g.key)) hist.set(g.key, []);
+      const samples = hist.get(g.key);
+      samples.push(value(g));
+      if (samples.length > 30) samples.shift();
+    }
+    for (const key of hist.keys()) if (!seen.has(key)) hist.delete(key);
   }
 
   function icon(g) {
@@ -126,15 +141,15 @@ function vitalsPanel(source) {
   }
 
   // a group's processes hold their order under the pointer too, so Quit stays on its row
-  const procOrder = {};
   const held = (prev, list, id) => { if (!hover || !prev) return list; const at = x => { const i = prev.indexOf(id(x)); return i < 0 ? 1e9 : i; }; return [...list].sort((a, b) => at(a) - at(b)); };
-  function procs(g) {
+  function renderProcs(parent, g) {
     const m = METRIC[open];
-    const list = held(procOrder[g.key], source ? source.procs(g) : g.procs, p => p.pid);
-    procOrder[g.key] = list.map(p => p.pid);
-    return `<div class="tp-procs">${list.map(p => `<div class="tp-proc"><code>${esc(p.pid)}</code><span class="trunc">${esc(p.name)}</span>
-      <em>${m.show(m.of(p))}</em><span>${source ? source.stop(p) : p.mine && g.kind !== 'system' ? `<button onclick="DevDockViews.vitals.kill('${p.pid}',false,${js(p.name)},${p.started ?? 'null'})" title="SIGTERM: ask it to stop">Quit</button><button class="danger" onclick="DevDockViews.vitals.kill('${p.pid}',true,${js(p.name)},${p.started ?? 'null'})" title="SIGKILL: stop it now">Force</button>` : ''}</span></div>`).join('')}
-      ${g.count > list.length ? `<div class="tp-more">and ${g.count - list.length} more</div>` : ''}</div>`;
+    const previous = [...parent.children].map(node => node._liveKey);
+    const list = held(previous, source ? source.procs(g) : g.procs, p => p.pid);
+    const rows = list.map(p => [p.pid, `<div class="tp-proc"><code>${esc(p.pid)}</code><span class="trunc">${esc(p.name)}</span>
+      <em>${m.show(m.of(p))}</em><span>${source ? source.stop(p) : p.mine && g.kind !== 'system' ? `<button onclick="DevDockViews.vitals.kill('${p.pid}',false,${js(p.name)},${p.started ?? 'null'})" title="SIGTERM: ask it to stop">Quit</button><button class="danger" onclick="DevDockViews.vitals.kill('${p.pid}',true,${js(p.name)},${p.started ?? 'null'})" title="SIGKILL: stop it now">Force</button>` : ''}</span></div>`]);
+    if (g.count > list.length) rows.push(['more', `<div class="tp-more">and ${g.count - list.length} more</div>`]);
+    Live.reconcile(parent, rows, Live.markup, true);
   }
 
   function summary() {
@@ -189,7 +204,7 @@ function vitalsPanel(source) {
   }
 
   function render() {
-    if (!open) return;
+    if (!open || suspended) return;
     const m = METRIC[open];
     const groups = data?.by === open ? data.groups : [];
     let gs = source ? groups.slice(0, all ? groups.length : SHOWN) : groups.filter(g => value(g) > 0);
@@ -207,8 +222,9 @@ function vitalsPanel(source) {
     const available = source ? count : gs.length;
     const more = data?.count > available ? `Show top ${available} of ${data.count}` : `Show all ${available}`;
     el.className = `hpanel by-${open}`;
-    const before = new Map([...el.querySelectorAll('.tp-row')].map(r => [r.dataset.key, r.getBoundingClientRect().top]));
-    el.innerHTML = `
+    const details = new Map();
+    const regions = Live.regions(true);
+    regions.render(el, `
       <header class="tp-head">
         <div class="subtabs" role="tablist">${Object.entries(METRIC).map(([k, x]) => `<button role="tab" aria-selected="${k === open}" onclick="${V}.show('${k}')">${x.label}</button>`).join('')}</div>
         <span class="tp-sum">${summary()}</span>
@@ -216,32 +232,31 @@ function vitalsPanel(source) {
           .map(([p, label]) => `<button role="radio" aria-checked="${p === period}" onclick="${V}.period(${JSON.stringify(p).replace(/"/g, "'")})" title="${p === 'live' ? (source ? 'Latest machine snapshot' : 'The last 2 seconds, refreshed every 2') : `Average over the last ${label}, from the usage history`}">${p === 'live' ? '<i></i>' : ''}${label}</button>`).join('')}</span>
         <button class="tp-x" title="Close (Esc)" onclick="${V}.close()">${GLYPH.close}</button>
       </header>
+      ${!source && open === 'disk' ? space() : ''}
       ${!data || data.by !== open || !list.length ? `<div class="tp-empty">${empty(m)}</div>` : `
-      <div class="tp-list">${list.map(g => {
-        const v = value(g), w = (v / max * 100).toFixed(1), was = widths[g.key] ?? 0, isOpen = expanded.has(g.key);
-        widths[g.key] = w;
-        return `<div class="tp-row kind-${g.kind}${isOpen ? ' is-open' : ''}" data-key="${esc(g.key)}">
+      <div class="tp-list" ${regions.list(list.flatMap(g => {
+        const v = value(g), w = (v / max * 100).toFixed(1), isOpen = expanded.has(g.key);
+        const row = `<div class="tp-row kind-${g.kind}${isOpen ? ' is-open' : ''}" data-key="${esc(g.key)}">
           <button class="tp-main" ${live() && (!source || g.kind === 'process') ? `onclick="${V}.toggle(${js(g.key)})" title="${isOpen ? 'Hide' : 'Show'} its processes"` : 'tabindex="-1"'}>
             <span class="tp-chev">${live() && (!source || g.kind === 'process') && (g.count > 1 || g.kind !== 'rest') ? GLYPH.chev : ''}</span>${icon(g)}
             <span class="tp-name"><b class="trunc">${esc(g.name)}</b><small class="trunc">${esc(sub(g))}</small></span>
           </button>
-          <span class="tp-bar"><i style="width:${was}%" data-w="${w}"></i></span>
-          <span class="tp-spark">${sparkline(live() ? hist[g.key] : g.spark, { color: m.color, w: 72, h: 22 })}</span>
+          <span class="tp-bar"><i style="width:${w}%"></i></span>
+          <span class="tp-spark">${sparkline(live() ? hist.get(g.key) : g.spark, { color: m.color, w: 72, h: 22 })}</span>
           <span class="tp-val">${m.io ? `<span title="${m.io[2]}">↓ ${rate(g[m.io[0]])}</span> <span title="${m.io[3]}">↑ ${rate(g[m.io[1]])}</span>` : m.show(v)}</span>
           ${menu(g)}
-        </div>${live() && isOpen && g.kind !== 'rest' ? procs(g) : ''}`;
-      }).join('')}</div>
+        </div>`;
+        const rows = [['group:' + g.key, row]];
+        if (live() && isOpen && g.kind !== 'rest') {
+          const key = 'procs:' + g.key;
+          rows.push([key, '<div class="tp-procs" data-live-slot></div>']);
+          details.set(key, g);
+        }
+        return rows;
+      }))}></div>
       ${available > SHOWN ? `<button class="link-btn tp-all" onclick="${V}.all()">${all ? 'Show fewer' : more}</button>` : ''}`}
-      <p class="tp-note">${coverage()}${source ? ({ cpu: 'CPU is shown per core, grouped by process name.', mem: 'Resident memory by process name.', net: 'Traffic by container across all interfaces.' }[open] || '') : NOTE[open]}</p>`;
-    if (!source && open === 'disk') el.querySelector('.tp-head').insertAdjacentHTML('afterend', space());
-    // slide rows from where they were (FLIP), then grow the bars to their new size
-    for (const r of el.querySelectorAll('.tp-row')) {
-      const top = before.get(r.dataset.key);
-      if (top == null) continue;
-      const dy = top - r.getBoundingClientRect().top;
-      if (dy && !still.matches) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
-    }
-    requestAnimationFrame(() => el.querySelectorAll('.tp-bar i').forEach(i => { i.style.width = i.dataset.w + '%'; }));
+      <p class="tp-note">${coverage()}${source ? ({ cpu: 'CPU is shown per core, grouped by process name.', mem: 'Resident memory by process name.', net: 'Traffic by container across all interfaces.' }[open] || '') : NOTE[open]}</p>`);
+    for (const parent of el.querySelectorAll('.tp-procs')) renderProcs(parent, details.get(parent._liveKey));
     lit();
   }
   // Disk: what fills it (the Storage tab's last scan) above who's reading and writing now
@@ -250,7 +265,12 @@ function vitalsPanel(source) {
     const st = DevDock.sourceData.storage || {}, d = st.disk, at = st.scan?.at;
     if (at && at !== spaceAt) {
       spaceAt = at;
-      sourceAction('storage', 'tree', { path: st.home, depth: 1 }).then(t => { spaceKids = t?.kids || null; if (open === 'disk') render(); });
+      const seq = generation;
+      sourceAction('storage', 'tree', { path: st.home, depth: 1 }).then(t => {
+        if (generation !== seq || spaceAt !== at) return;
+        spaceKids = t?.kids || null;
+        if (open === 'disk') render();
+      });
     }
     const go = `<button class="hbtn" onclick="devdockCommand('tab-storage')">Open Storage</button>`;
     if (!d?.total) return '';
@@ -270,35 +290,46 @@ function vitalsPanel(source) {
 
   function show(metric) {
     if (open === metric) return;
-    open = metric; data = null; all = false;
-    for (const k in hist) delete hist[k];
-    for (const k in widths) delete widths[k];
+    open = metric; data = null; all = false; suspended = false;
+    hist.clear();
     expanded.clear();
-    el.innerHTML = '';
+    panelElement().replaceChildren();
     if (source) { source.mount(el); lastSample = source.stamp(); } else DevDockViews.home.render();
     render();
     poll();
   }
-  function close() {
+  function suspend() {
     generation++; lastSample = undefined;
-    open = null; data = null; clearTimeout(timer);
-    el.remove();
-    if (source) el.replaceChildren();
+    suspended = true; hover = false; data = null; inflight = null;
+    clearTimeout(timer); clearTimeout(keepT);
+    events.clear();
+    el?.remove(); el = null;
+    hist.clear(); order = []; expanded.clear();
+    spaceKids = null; spaceAt = 0;
+  }
+  function resume() {
+    if (!suspended) return;
+    suspended = false;
+    render(); poll();
+  }
+  function close() {
+    suspend();
+    open = null;
     tiles().forEach(t => t.classList.remove('is-open'));
   }
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && open && (!source || homeShown()) && !document.querySelector('.actions-menu.open, #floatingMenu.open')) close(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && open) poll(); });
-
-  const after = async ok => { if (ok) setTimeout(poll, 400); };
+  const after = ok => {
+    if (ok && open && !suspended) { clearTimeout(timer); timer = setTimeout(poll, 400); }
+  };
   return {
     get isOpen() { return !!open; },
     refresh() {
       if (!open || !source.visible()) return;
-      source.mount(el); lit();
+      source.mount(panelElement()); lit();
+      if (suspended) { lastSample = source.stamp(); resume(); return; }
       const stamp = source.stamp();
       if (live() && stamp !== lastSample) { lastSample = stamp; poll(); }
     },
-    show, close,
+    show, close, suspend,
     period(p) {
       if (p === period) return;
       period = p; data = null; all = false; order = [];
@@ -309,11 +340,13 @@ function vitalsPanel(source) {
     toggle: key => { expanded.has(key) ? expanded.delete(key) : expanded.add(key); render(); },
     tile: metric => open === metric ? close() : show(metric),
     all: () => { all = !all; if (source && live()) poll(); else render(); },
-    // Home re-renders its whole view: put the same panel back, as it was
+    // The slot survives live updates. Remount once on return to Home.
     mount() {
       const slot = document.getElementById('hpanelSlot');
       if (!slot || !open) return;
-      slot.replaceWith(el);
+      if (panelElement().parentNode === slot) return;
+      slot.append(el);
+      resume();
       lit();
       keep(); // back on Home: recording resumes now, not at the next half-minute poll
     },

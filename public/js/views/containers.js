@@ -79,8 +79,8 @@
     `<button class="${cls}" onclick="DevDockViews.containers.stack('${op}', this.dataset.v)" data-v="${esc(name)}">${icon}${text}</button>`;
   const item = (action, value, icon, text, cls = '') =>
     `<button class="${cls}" onclick="DevDockViews.containers.act('${action}', this.dataset.v)" data-v="${esc(value)}">${icon}${text}</button>`;
-  const table = (cls, head, rows, none) => rows.length
-    ? `<div class="scroll"><table class="${cls}"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+  const table = (regions, cls, head, rows, none) => rows.length
+    ? `<div class="scroll"><table class="${cls}"><thead><tr>${head}</tr></thead><tbody ${regions.list(rows)}></tbody></table></div>`
     : `<div class="empty-view">${none}</div>`;
 
   // ── patterns (DevDockPatterns in js/selection.js) ─────────────────
@@ -126,8 +126,8 @@
   };
 
   const BODIES = {
-    containers: (list, k8sCtx) => table('ctr-table', '<th>Name</th><th>Image</th><th>Ports</th><th title="Last 15 minutes">CPU</th><th title="Last 15 minutes">Memory</th><th title="Network in and out, per second">Network</th><th class="col-user">Last ran</th><th class="col-user">Created</th><th class="col-user">Disk</th><th></th>',
-      list.map((c, i) => `<tr data-key="c:${esc(c.id)}">
+    containers: (regions, list, k8sCtx) => table(regions, 'ctr-table', '<th>Name</th><th>Image</th><th>Ports</th><th title="Last 15 minutes">CPU</th><th title="Last 15 minutes">Memory</th><th title="Network in and out, per second">Network</th><th class="col-user">Last ran</th><th class="col-user">Created</th><th class="col-user">Disk</th><th></th>',
+      list.map((c, i) => [KEY.containers(c), `<tr data-key="c:${esc(c.id)}">
         <td class="col-name"><span class="path-cell">${c.k8s
           ? `<span class="trunc" title="Pod ${esc(c.k8s.pod)}\nContainer ${esc(c.k8s.container)}\n${esc(c.status)}">${esc(c.k8s.pod)}</span><span class="chip chip-k8s" title="Kubernetes namespace ${esc(c.k8s.namespace)}">k8s \u00B7 ${esc(c.k8s.namespace)}</span>`
           : `<span class="trunc" title="${esc(c.name)}\n${esc(c.status)}">${esc(c.project && c.name.startsWith(c.project + '-') ? c.name.slice(c.project.length + 1) : c.name)}</span>`}${c.project ? `<span class="chip" title="Compose project">${esc(c.project)}</span>` : ''}</span></td>
@@ -144,10 +144,10 @@
           c.k8s && DevDock.sourceData.containers?.k8sStop && `<button class="danger" onclick="DevDockViews.containers.stopK8s()">${ICON.stop}Stop Kubernetes</button>`,
           !stopped(c) && (!c.k8s || k8sCtx) && `<button onclick="DevDockViews.containers.shell(this.dataset.v)" data-v="${esc(c.id)}">${ICON.term}Open a shell</button>`,
           !c.k8s && stopped(c) && `<div class="actions-divider"></div>${item('removeContainer', c.id, ICON.trash, 'Remove', 'danger')}`,
-        ])}</td></tr>`), 'No containers here.'),
+        ])}</td></tr>`, stopped(c)]), 'No containers here.'),
     // A compose project: its services at a glance, and the stack-wide actions
-    stacks: list => table('ctr-table stk-table', '<th>Stack</th><th>Services</th><th>Ports</th><th>CPU</th><th>Memory</th><th class="col-user">Last ran</th><th class="col-user">Created</th><th></th>',
-      list.map((s, i) => `<tr data-key="s:${esc(s.name)}">
+    stacks: (regions, list) => table(regions, 'ctr-table stk-table', '<th>Stack</th><th>Services</th><th>Ports</th><th>CPU</th><th>Memory</th><th class="col-user">Last ran</th><th class="col-user">Created</th><th></th>',
+      list.map((s, i) => [KEY.stacks(s), `<tr data-key="s:${esc(s.name)}">
         <td class="col-name"><div class="stk-name"><b class="trunc">${esc(s.name)}</b>${s.dir ? `<span class="code trunc dim" title="${esc(s.dir)}">${esc(tildify(s.dir))}</span>` : ''}</div></td>
         <td><div class="stk-svcs">${s.services.map(x => `<span class="stk-svc ${x.state === 'running' ? 'on' : x.state === 'restarting' ? 'bad' : ''}" title="${esc(x.name)} · ${esc(x.image)}\n${esc(x.status)}"><i></i>${esc(x.name)}</span>`).join('')}</div>
           <span class="stk-count">${s.running}/${s.total} running</span></td>
@@ -165,23 +165,23 @@
           s.filesFound.length && `<button onclick="DevDockViews.containers.openCompose(this.dataset.v)" data-v="${esc(s.name)}">${ICON.file}Open compose file in ${esc(editorName())}</button>`,
           stackItem('show', s.name, ICON.list, 'Show its containers'),
           `<div class="actions-divider"></div>${stackItem('down', s.name, ICON.down, 'Take down', 'danger')}`,
-        ])}</td></tr>`), 'No Docker Compose stacks here. Containers started with <span class="code">docker compose up</span> show up as one stack.'),
-    images: list => table('img-table', '<th>Tag</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
-      list.map((im, i) => `<tr data-key="i:${esc(im.id)}">
+        ])}</td></tr>`]), 'No Docker Compose stacks here. Containers started with <span class="code">docker compose up</span> show up as one stack.'),
+    images: (regions, list) => table(regions, 'img-table', '<th>Tag</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
+      list.map((im, i) => [KEY.images(im), `<tr data-key="i:${esc(im.id)}">
         <td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(im.id)}">${esc(im.tags[0] || `<none> ${short(im.id)}`)}</span>${im.tags.length > 1 ? `<span class="chip" title="${esc(im.tags.join('\n'))}">+${im.tags.length - 1}</span>` : ''}${!im.tags.length ? '<span class="chip" title="Untagged, usually left over from an old build">dangling</span>' : ''}</span></td>
         <td>${used(im.containers)}</td>
         <td class="col-user">${when(im.running, im.lastUsed)}</td>
         <td class="col-user">${created(im.createdAt)}</td>
         <td class="col-user code" title="${bytes(im.unique)} not shared with other images">${bytes(im.size)}</td>
-        <td class="actions-cell" style="text-align:right;">${menu(`img-${i}`, [!im.containers && item('removeImage', im.id, ICON.trash, 'Remove', 'danger')])}</td></tr>`), 'No images here.'),
-    volumes: list => table('img-table', '<th>Name</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
-      list.map((v, i) => `<tr data-key="v:${esc(v.name)}">
+        <td class="actions-cell" style="text-align:right;">${menu(`img-${i}`, [!im.containers && item('removeImage', im.id, ICON.trash, 'Remove', 'danger')])}</td></tr>`]), 'No images here.'),
+    volumes: (regions, list) => table(regions, 'img-table', '<th>Name</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
+      list.map((v, i) => [KEY.volumes(v), `<tr data-key="v:${esc(v.name)}">
         <td class="col-name"><span class="path-cell"><span class="trunc code" title="${esc(v.name)}">${esc(v.anonymous ? short(v.name) : v.name)}</span>${v.anonymous ? '<span class="chip" title="Created by a container, no name given">anonymous</span>' : ''}${v.project ? `<span class="chip" title="Compose project">${esc(v.project)}</span>` : ''}</span></td>
         <td>${used(v.containers)}</td>
         <td class="col-user">${when(v.running, v.lastUsed)}</td>
         <td class="col-user">${created(v.createdAt)}</td>
         <td class="col-user code">${bytes(v.size)}</td>
-        <td class="actions-cell" style="text-align:right;">${menu(`vol-${i}`, [!v.containers && item('removeVolume', v.name, ICON.trash, 'Remove', 'danger')])}</td></tr>`), 'No volumes here.'),
+        <td class="actions-cell" style="text-align:right;">${menu(`vol-${i}`, [!v.containers && item('removeVolume', v.name, ICON.trash, 'Remove', 'danger')])}</td></tr>`]), 'No volumes here.'),
     build: d => `<div class="cache-card">
         <div><span class="stat-value">${bytes(d.buildCache.size)}</span> <span class="stat-label">in ${plural(d.buildCache.count, 'entry', 'entries')}</span></div>
         <div class="stat-label">${bytes(d.buildCache.reclaimable)} not in use${d.buildCache.lastUsed ? ` · last used ${timeAgo(d.buildCache.lastUsed)}` : ''}</div>
@@ -205,12 +205,13 @@
     </div>`;
   }
 
-  function render() {
+  function render(fromData) {
+    if (DevDock.tab !== 'containers') return;
     const d = DevDock.sourceData.containers;
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
     if (!d?.available) {
-      stats.innerHTML = tools.innerHTML = '';
-      view.innerHTML = !d ? '<div class="empty-view">Looking for Docker…</div>' : emptyHero({ title: d.reason,
+      stats.html = tools.html = '';
+      view.html = !d ? '<div class="empty-view">Looking for Docker…</div>' : emptyHero({ title: d.reason,
         text: 'Start your container runtime and its containers, images, volumes and Kubernetes pods show up here on their own.',
         hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] });
       return;
@@ -219,7 +220,7 @@
     stats.html = `
       <div class="stat"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
       <div class="stat"><span class="stat-value">${bytes(total(['containers', 'images', 'build', 'volumes'], r).size)}</span><span class="stat-label">reclaimable</span></div>`;
-    tools.innerHTML = cleanupMenuHTML(r);
+    tools.html = cleanupMenuHTML(r);
 
     const tab = TABS[state.tab] ? state.tab : 'containers';
     const filters = TABS[tab].filters;
@@ -242,7 +243,8 @@
     // Searching: act on the matches you could remove anyway, like Servers' "Kill N matching"
     const matching = q && list ? list.filter(REMOVABLE[tab]) : null;
 
-    view.html = `
+    const regions = Live.regions(fromData);
+    regions.render(view, `
       <div class="subbar">
         <div class="subtabs" role="tablist">${Object.entries(TABS).map(([k, t], i) => `
         <button role="tab" aria-selected="${k === tab}" onclick="DevDockViews.containers.setTab('${k}')" aria-label="${t.label}" title="${t.label} \u00B7 ${meta[k]}  \u2325${i + 1}">${svg(t.icon, 16)}<span class="tab-label">${t.label}</span></button>`).join('')}
@@ -257,7 +259,7 @@
             : `Remove ${plural(ctxTotal.count, ctx.label.toLowerCase().replace(/s$/, ''), ctx.label.toLowerCase())} · ${bytes(ctxTotal.size)}`}
         </button>`}
       </div>
-      ${empty(tab, d, list, f, q, pattern) || (tab === 'build' ? BODIES.build(d) : BODIES[tab](list, d.k8sContext))}`;
+      ${empty(tab, d, list, f, q, pattern) || (tab === 'build' ? BODIES.build(d) : BODIES[tab](regions, list, d.k8sContext))}`);
   }
 
   // Nothing to list: a search or filter says so with the way back; a truly empty tab gets the full screen
@@ -452,6 +454,7 @@
 
   DevDockViews.containers = {
     stopK8s,
+    leave() { cleanupOpen = false; },
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },
     setFilter(f) { state.filter[state.tab] = f; save(); render(); },

@@ -4,6 +4,9 @@
 (function () {
   let st = null, el = null, timer = null, lastAt = 0;
   const picks = new Set();
+  // Only explicit choices need to outlive the displayed scan.
+  const choices = new Map();
+  let request = 0;
   const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const base = p => p.slice(p.lastIndexOf('/') + 1);
@@ -23,13 +26,20 @@
   // a new search: every copy but the oldest. After that, each group always keeps at least one
   function defaults() {
     if (st.running) return;
-    if (st.at !== lastAt) { lastAt = st.at; picks.clear(); for (const g of st.groups) g.files.slice(1).forEach(f => picks.add(f.path)); }
-    for (const g of st.groups) if (g.files.every(f => picks.has(f.path))) picks.delete(g.files[0].path);
+    if (st.at !== lastAt) { lastAt = st.at; choices.clear(); }
+    picks.clear();
+    for (const g of st.groups) {
+      g.files.forEach((f, i) => { if (choices.get(f.path) ?? i > 0) picks.add(f.path); });
+      if (g.files.every(f => picks.has(f.path))) picks.delete(g.files[0].path);
+    }
   }
 
   async function poll(start) {
+    if (!el) return;
+    const current = ++request;
     clearTimeout(timer);
     const r = await sourceAction('storage', 'dupes', start ? { start: true } : {});
+    if (current !== request) return;
     if (!r) { if (st?.running && el?.isConnected) timer = setTimeout(() => poll(), 2000); return paint(); } // a blip mid-run: keep asking
     st = r; defaults(); paint();
     if (r.running && el?.isConnected) timer = setTimeout(() => poll(), 500);
@@ -45,7 +55,7 @@
     }
     if (st.running) {
       const k = st.total ? st.done / st.total : 0;
-      el.innerHTML = `<div class="un-loading"><span class="un-spin"></span><b>Comparing files…</b><span>${st.total ? `${fmt(st.done)} of ${fmt(st.total)} read` : 'Grouping files by size'}</span><i class="dp-prog"><i style="width:${(k * 100).toFixed(1)}%"></i></i></div>`;
+      el.html = `<div class="un-loading"><span class="un-spin"></span><b>Comparing files…</b><span>${st.total ? `${fmt(st.done)} of ${fmt(st.total)} read` : 'Grouping files by size'}</span><i class="dp-prog"><i style="width:${(k * 100).toFixed(1)}%"></i></i></div>`;
       return;
     }
     const q = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
@@ -123,7 +133,7 @@
       $('.un-rv-head h3').textContent = r ? `${r.moved.length} cop${r.moved.length === 1 ? 'y is' : 'ies are'} in the Trash` : "Nothing moved";
       $('.st-review-btns').innerHTML = `${r?.failed.length ? `<span class="st-fail">${r.failed.length} stayed: see why above</span>` : ''}<button class="st-go" id="dpDone">Done</button>`;
       $('#dpDone').onclick = close; $('#dpDone').focus();
-      moved.forEach(p => picks.delete(p));
+      moved.forEach(p => { picks.delete(p); choices.delete(p); });
       poll();
     };
     $('#dpGo').focus();
@@ -142,14 +152,23 @@
   function onChange(e) {
     const p = e.target.dataset.dpPick;
     if (p == null) return;
+    choices.set(p, e.target.checked);
     e.target.checked ? picks.add(p) : picks.delete(p);
     paint();
   }
 
   window.DevDockDupes = {
     show(host) {
-      if (el !== host) { el = host; el.addEventListener('click', onClick); el.addEventListener('change', onChange); }
-      st ? paint() : poll();
+      if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); el.addEventListener('change', onChange); }
+      if (st) paint();
+      poll();
+    },
+    unmount() {
+      request++; clearTimeout(timer); st = null; picks.clear();
+      el?.removeEventListener('click', onClick);
+      el?.removeEventListener('change', onChange);
+      el?.replaceChildren();
+      el = null;
     },
     find() { poll(true); },
     search() { if (st) paint(); },

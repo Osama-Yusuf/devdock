@@ -95,8 +95,10 @@
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     const at = S().scan?.at;
-    loadedAt = at; loads++;
+    loadedAt = at;
+    const n = ++loads;
     const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path: focus, depth: 4 }), sourceAction('storage', 'clean')]);
+    if (loads !== n) return;
     if (!t && focus !== '/') { focus = '/'; return load(); }
     setTree(t);
     items = c?.items || [];
@@ -110,7 +112,11 @@
   let freed = null;
   const PERIODS = [['session', 'this session'], ['day', 'today'], ['week', 'this week'], ['month', 'this month'], ['year', 'this year'], ['all', 'all time']];
   const TIERS = [[250e9, 'Diamond', '#7dd3fc'], [50e9, 'Gold', '#fbbf24'], [10e9, 'Silver', '#cbd5e1'], [1e9, 'Bronze', '#e0904a'], [0, '', 'var(--text-dim)']];
-  async function loadFreed() { const f = await sourceAction('storage', 'freed'); if (f) { freed = f; paintFreed(); } }
+  async function loadFreed() {
+    const current = visit;
+    const f = await sourceAction('storage', 'freed');
+    if (f && current === visit && canvas) { freed = f; paintFreed(); }
+  }
   function freedFrom(p, now = new Date()) {
     const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
     return { session: freed.since, day: +new Date(y, m, d), week: +new Date(y, m, d - (now.getDay() + 6) % 7), month: +new Date(y, m, 1), year: +new Date(y, 0, 1), all: 0 }[p];
@@ -229,16 +235,20 @@
 
   // ── drawing ──
   let canvas, ctx, shapes = [], hot = null, anim = null, W = 0, H = 0, dragSrc = null;
+  let resize, recheckTimer, layoutFrame, visit = 0;
+  const events = Live.listeners();
   const ease = t => 1 - Math.pow(1 - t, 3);
   const inOut = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   function size() {
     const box = canvas.parentElement.getBoundingClientRect(), dpr = devicePixelRatio || 1;
     W = Math.max(200, box.width); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
-    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    if (canvas.width !== Math.floor(W * dpr)) canvas.width = Math.floor(W * dpr);
+    if (canvas.height !== Math.floor(H * dpr)) canvas.height = Math.floor(H * dpr);
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   function relayout() {
-    if (!canvas || !tree) return;
+    if (!canvas || !tree || ui.pane !== 'map') return;
     size();
     shapes = ui.mode === 'sun' ? sunLayout(tree) : treeLayout(tree, W, H);
     draw();
@@ -362,6 +372,7 @@
     anim = requestAnimationFrame(step);
   }
   async function zoomTo(path, from) {
+    const current = visit;
     const next = sourceAction('storage', 'tree', { path, depth: 4 });
     if (from && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
       await new Promise(res => {
@@ -375,7 +386,7 @@
       });
     }
     const t = await next;
-    if (!t) return;
+    if (!t || current !== visit) return;
     focus = path; hot = null;
     setTree(t);
     if (!from && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
@@ -457,7 +468,7 @@
       <div class="st-pane" data-pane="dupes"><div id="stDupes"></div></div>
       <div class="st-foot" id="stFoot" hidden></div>`;
     canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
-    canvas.addEventListener('mousemove', e => {
+    events.on(canvas, 'mousemove', e => {
       // dragging: what's lit is what you picked up, not what you pass over
       if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } view.querySelector('#stTip').hidden = true; return; }
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
@@ -472,44 +483,79 @@
       } else tip.hidden = true;
     });
     // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
-    canvas.addEventListener('mousedown', e => {
+    events.on(canvas, 'mousedown', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (!s || s === 'center' || !s.path || s.node.v) return;
       e.preventDefault(); // no text selection while it's dragged
       dragSrc = s;
       window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
     });
-    window.addEventListener('devdock-bin-change', () => { if (!raw) return; tree = minus(withVirtual(raw)); relayout(); renderList(); });
-    window.addEventListener('devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
-    canvas.addEventListener('mouseleave', () => {
+    events.on(canvas, 'mouseleave', () => {
       if (document.body.classList.contains('bin-dragging')) return; // on its way to the bin: stays lit
       hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true;
     });
-    canvas.addEventListener('click', e => {
+    events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
       if (s?.node?.d && s.path && !s.node.closed && !s.node.fold) zoomTo(s.path, s);
     });
-    new ResizeObserver(() => relayout()).observe(view.querySelector('.st-canvas'));
-    view.addEventListener('click', onClick);
-    window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: async () => { const t = await sourceAction('storage', 'tree', { path: focus, depth: 4 }); if (t) setTree(t); } });
-    view.addEventListener('change', e => {
-      const id = e.target.dataset.pick;
-      if (id == null) return;
-      if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
-      renderClean();
-      const box = view.querySelector(`input[data-pick="${CSS.escape(id)}"]`);
-      if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
+    const list = view.querySelector('#stList');
+    const rowShape = e => {
+      const row = e.target.closest('.st-row');
+      return row && shapes.find(s => s.depth === 1 && s.node === tree?.kids?.[row.dataset.i]);
+    };
+    events.on(list, 'mouseover', e => {
+      const shape = rowShape(e);
+      if (shape && hot !== shape && !document.body.classList.contains('bin-dragging')) { hot = shape; draw(); }
     });
-    view.dataset.built = '1';
+    events.on(list, 'mousedown', e => {
+      const shape = rowShape(e);
+      if (!shape?.path || shape.node.v || e.target.closest('.actions-trigger, .actions-menu')) return;
+      e.preventDefault();
+      window.DevDockBin?.drag(e, { path: shape.path, name: shape.node.n, size: shape.node.s, color: shape.fill });
+    });
+    events.on(list, 'mouseleave', () => { hot = null; draw(); });
+    events.on(window, 'devdock-bin-change', () => { if (raw) setTree(raw); });
+    events.on(window, 'devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
+    events.on(view, 'click', onClick);
+    events.on(view, 'change', onPick);
+    resize ||= new ResizeObserver(relayout);
+    resize.observe(canvas.parentElement);
+    recheckTimer = setInterval(recheck, 5000);
+    window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: refreshTree });
     loadFreed();
+  }
+
+  async function refreshTree() {
+    if (!canvas) return;
+    const current = visit, path = focus;
+    const t = await sourceAction('storage', 'tree', { path, depth: 4 });
+    if (t && current === visit && path === focus) setTree(t);
+  }
+
+  function onPick(e) {
+    const id = e.target.dataset.pick;
+    if (id == null) return;
+    if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
+    renderClean();
+    const box = view.querySelector(`input[data-pick="${CSS.escape(id)}"]`);
+    if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
   }
 
   function onClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const { act, v, path } = b.dataset;
-    if (act === 'pane') { ui.pane = v; save(); paint(); if (v === 'map') requestAnimationFrame(relayout); else if (v === 'apps') showApps(); else if (v === 'dupes') showDupes(); else recheck(); }
+    if (act === 'pane') {
+      if (ui.pane === 'apps' && v !== 'apps') window.DevDockUninstall?.unmount();
+      if (ui.pane === 'dupes' && v !== 'dupes') window.DevDockDupes?.unmount();
+      ui.pane = v; save(); paint();
+      cancelAnimationFrame(layoutFrame);
+      if (v === 'map') layoutFrame = requestAnimationFrame(() => { relayout(); renderList(); });
+      else if (v === 'apps') showApps();
+      else if (v === 'dupes') showDupes();
+      else recheck();
+    }
     else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
     else if (act === 'scan') sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
@@ -555,22 +601,22 @@
     ];
     const C = 2 * Math.PI * 50;
     let off = 0;
-    view.querySelector('#stGauge').innerHTML = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
+    view.querySelector('#stGauge').html = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
       const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" class="${n === 'Your files' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
       off += v / d.total * C; return el;
     }).join('');
     countTo(view.querySelector('#stFree'), d.free, big);
     view.querySelector('#stOf').textContent = `free of ${fmt(d.total, true)}`;
-    view.querySelector('#stLegend').innerHTML = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => `<span><i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b></span>`).join('')
+    view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => `<span><i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b></span>`).join('')
       + (d.purgeable > 1e9 ? `<span title="macOS frees this by itself when space runs low: Time Machine snapshots, iCloud copies, its own caches"><i class="st-stripe"></i>Purgeable<b>${fmt(d.purgeable)}</b></span>` : '');
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
     if (sc.running) {
       const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
-      line.innerHTML = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmt(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
+      line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmt(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
         <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
     } else {
-      line.innerHTML = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
+      line.html = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
         : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
     }
     const rc = view.querySelector('#stReclaim');
@@ -593,7 +639,7 @@
     let asked = false; try { asked = !!localStorage.getItem('devdock:storage-fda'); } catch {}
     if (s.fda === false && !asked && s.scan?.at) notes.push(`<div class="st-note">${I.lock}<span><b>Desktop, Documents, Downloads and app containers aren't counted.</b> macOS asks before an app reads them; DevDock skipped them so you got no prompts.</span><button class="hbtn" data-act="fda">Allow Full Disk Access</button><button class="hbtn ghost" data-act="fdaNo">Not now</button></div>`);
     if (s.snapshots) notes.push(`<div class="st-note">${I.clock}<span><b>${s.snapshots} Time Machine snapshot${s.snapshots > 1 ? 's' : ''}</b> on this disk. They're part of Hidden and Purgeable: macOS deletes them by itself when space runs low.</span></div>`);
-    view.querySelector('#stNotes').innerHTML = notes.join('');
+    view.querySelector('#stNotes').html = notes.join('');
   }
 
   function renderCrumbs() {
@@ -609,6 +655,7 @@
     if (!tree) return;
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     const top = shapes.filter(s => s.depth === 1 && (!q || s.node.n.toLowerCase().includes(q)));
+    const index = new Map(tree.kids?.map((n, i) => [n, i]));
     const max = Math.max(1, ...top.map(s => s.node.s));
     view.querySelector('#stList').innerHTML = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
@@ -618,24 +665,17 @@
         ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
         <button data-act="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-act="copy" data-path="${esc(s.path)}">Copy path</button>
         <div class="actions-divider"></div><button class="danger" data-act="bin" data-path="${esc(s.path)}">Add to the bin</button></div>` : '<span></span>';
-      return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${i}" ${n.d && can && !n.fold && !n.closed ? `data-act="open" data-path="${esc(s.path)}"` : ''}>
+      return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${n.d && can && !n.fold && !n.closed ? `data-act="open" data-path="${esc(s.path)}"` : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
           <div class="st-row-bar"><i style="width:${n.s / max * 100}%;background:${s.fill}"></i></div></div>
         <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
     }).join('');
-    view.querySelectorAll('.st-row').forEach(r => {
-      r.addEventListener('mouseenter', () => { if (document.body.classList.contains('bin-dragging')) return; hot = top[+r.dataset.i]; draw(); });
-      r.addEventListener('mousedown', e => {
-        const s = top[+r.dataset.i];
-        if (s.path && !s.node.v && !e.target.closest('.actions-trigger, .actions-menu')) e.preventDefault(), window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
-      });
-    });
-    view.querySelector('#stList').onmouseleave = () => { hot = null; draw(); };
   }
   function highlight() { view.querySelectorAll('.st-row').forEach(r => r.classList.toggle('hot', !!hot && hot.path != null && r.dataset.path === hot.path)); }
 
   // ── Clean ──
+  let reviewing = false; // a minimized clean still consults the current picks
   let opening = null; // the group just opened: only its rows play their entrance
   function renderClean() {
     const box = view.querySelector('#stClean');
@@ -650,7 +690,8 @@
     box.dataset.mode = '';
     const shown = visible();
     if (!shown.length) { box.innerHTML = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
-    box.innerHTML = `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
+    const regions = Live.regions();
+    regions.render(box, `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
       const list = shown.filter(i => i.group === g);
       if (!list.length) return '';
       const total = list.reduce((a, i) => a + i.size, 0), sel = list.filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0);
@@ -661,9 +702,9 @@
           <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
           <span class="st-chev">${I.up}</span></header>
         <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmt(i.size)}"></i>`).join('')}</div>
-        ${open ? `<div class="st-items${opening === g ? ' enter' : ''}"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div>${list.map((i, n) => row(i, n)).join('')}</div>` : ''}
+        ${open ? `<div class="st-items${opening === g ? ' enter' : ''}"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div><div ${regions.list(list.map((i, n) => [i.id, row(i, n)]))}></div></div>` : ''}
       </section>`;
-    }).join('') + `</div>`;
+    }).join('') + `</div>`);
     const sel = items.filter(i => picked.has(i.id));
     const foot = view.querySelector('#stFoot');
     if (!foot.firstChild) foot.innerHTML = `<span><b id="stFootN"></b><em id="stFootK"></em></span><button class="st-go" data-act="review">Review ${I.spark}</button>`;
@@ -695,6 +736,7 @@
     if (document.querySelector('.st-review-ov')) return document.querySelector('.st-pill')?.click();
     const sel = items.filter(i => picked.has(i.id));
     if (!sel.length) return;
+    reviewing = true;
     const d = S().disk || { total: 1, free: 0 }, total = sel.reduce((a, i) => a + i.size, 0);
     const by = h => sel.filter(i => i.how === h);
     const ov = document.createElement('div');
@@ -714,7 +756,7 @@
       <div class="st-review-btns">${reviewer() ? `<button class="sel-ask ask-${esc(reviewer().id)} st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask ${esc(reviewer().label)}</span></button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
-    const close = () => { if (ov.dataset.running) return; pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
+    const close = () => { if (ov.dataset.running) return; reviewing = false; if (!canvas) picked.clear(); pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
     const key = e => { if (e.key === 'Escape' && !ov.dataset.running && !ov.classList.contains('min')) close(); };
     // Minimized: the sheet folds into a pill at the bottom left that keeps counting; a click opens it again
     const prog = new CleanProgress(sel.length);
@@ -805,6 +847,7 @@
         countTo(ov.querySelector('#stRvTotal'), prog.freed);
         paintPill();
       }
+      reviewing = false;
       prog.done = true;
       paintProjection();
       const { stopped, skipped, failed } = prog;
@@ -816,6 +859,7 @@
       }
       delete ov.dataset.running;
       ov.querySelector('#stRvDone').onclick = close;
+      if (!canvas) { picked.clear(); return; } // left the Storage tab meanwhile
       await load(); // a stopped prune may have removed the folder the map was showing
     };
   }
@@ -830,10 +874,9 @@
     picked = new Set(items.filter(i => !i.blocked && picked.has(i.id)).map(i => i.id));
     renderClean();
   }
-  setInterval(recheck, 5000);
   function countTo(el, to, as) {
     if (!el || +el.dataset.v === to && el.dataset.v != null) return;
-    const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.innerHTML = as(v); else el.textContent = fmt(v); };
+    const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.html = as(v); else Live.text(el, fmt(v)); };
     el.dataset.v = to;
     cancelAnimationFrame(+el.dataset.raf);
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
@@ -849,8 +892,27 @@
 
   let lastQ = '';
   DevDockViews.storage = {
+    leave() {
+      loads++;
+      clearInterval(recheckTimer);
+      resize?.disconnect();
+      events.clear();
+      visit++;
+      cancelAnimationFrame(layoutFrame);
+      cancelAnimationFrame(anim);
+      for (const el of view.querySelectorAll('[data-raf]')) cancelAnimationFrame(+el.dataset.raf);
+      window.DevDockDupes?.unmount();
+      window.DevDockUninstall?.unmount();
+      window.DevDockBin?.unmount();
+      if (canvas) canvas.width = canvas.height = 0;
+      canvas = ctx = raw = tree = items = freed = dragSrc = hot = null;
+      shapes = [];
+      if (!reviewing) picked.clear();
+      loadedAt = 0;
+    },
     render() {
-      if (!view.dataset.built) { build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes(); }
+      if (DevDock.tab !== 'storage') return;
+      if (!canvas) { build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes(); }
       paint();
       paintHero();
       const at = S().scan?.at;

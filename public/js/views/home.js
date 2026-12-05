@@ -72,22 +72,22 @@
       case 'cpu': return `
         <article class="hcard sev-critical">
           <div class="hcard-main">
-            ${kicker('Runaway CPU', `<em>for ${dur(Date.now() - it.since)}</em>`)}
-            <div class="hcard-title">${subjectIcon(s)}<b>${esc(where(s))}</b> is pinning ${cores(it.value)}</div>
+            ${kicker('Runaway CPU', '<em></em>')}
+            <div class="hcard-title">${subjectIcon(s)}<b>${esc(where(s))}</b> is pinning <span class="hnumber"></span></div>
             <div class="hcard-meta">${metaLine(s)}</div>
             <div class="hcard-actions">${showBtn(s)}${stopBtn([s])}${snoozeBtn(it)}</div>
           </div>
-          <div class="hcard-viz"><div class="hval">${Math.round(it.value)}<small>%</small></div>${sparkline(it.spark, { color: 'var(--red)', limit: 200 })}<div class="hcap">last 15 min · line at 2 cores</div></div>
+          <div class="hcard-viz"><div class="hval"><span></span><small>%</small></div><span class="hspark-slot" data-live-slot></span><div class="hcap">last 15 min · line at 2 cores</div></div>
         </article>`;
       case 'mem': return `
         <article class="hcard sev-critical">
           <div class="hcard-main">
-            ${kicker('Memory leak', `<em>climbing for ${dur(Date.now() - it.since)}</em>`)}
-            <div class="hcard-title">${subjectIcon(s)}<b>${esc(where(s))}</b> keeps growing, +${formatMem(it.rate)} a minute</div>
+            ${kicker('Memory leak', '<em></em>')}
+            <div class="hcard-title">${subjectIcon(s)}<b>${esc(where(s))}</b> keeps growing, +<span class="hnumber"></span> a minute</div>
             <div class="hcard-meta">${metaLine(s)}</div>
             <div class="hcard-actions">${showBtn(s)}${stopBtn([s], 'Stop')}${snoozeBtn(it)}</div>
           </div>
-          <div class="hcard-viz"><div class="hval">${formatMem(it.value)}</div>${sparkline(it.spark, { color: 'var(--red)' })}<div class="hcap">${formatMem(it.from)} → ${formatMem(it.value)}</div></div>
+          <div class="hcard-viz"><div class="hval"></div><span class="hspark-slot" data-live-slot></span><div class="hcap"></div></div>
         </article>`;
       case 'crash': return `
         <article class="hcard sev-critical">
@@ -97,40 +97,39 @@
             <div class="hcard-meta"><span class="trunc">${esc(s.pod ? `pod ${s.pod} · ${s.namespace}` : s.image)}</span><span class="trunc">${esc(s.status)}</span></div>
             <div class="hcard-actions">${showBtn(s)}${s.pod ? '' : btn('Stop', `DevDockViews.home.stopContainer('${s.id}', '${esc(s.name)}')`, ICON.stop, 'danger')}${snoozeBtn(it)}</div>
           </div>
-          <div class="hcard-viz"><div class="hval">${it.value || '?'}<small> restarts</small></div>
-            <div class="hdots">${Array.from({ length: Math.min(12, it.value || 1) }, (_, i) => `<i style="animation-delay:${i * 90}ms"></i>`).join('')}</div></div>
+          <div class="hcard-viz"><div class="hval"><span></span><small> restarts</small></div>
+            <div class="hdots"></div></div>
         </article>`;
       case 'needs-you': return `
         <article class="hcard sev-needs-you">
           <div class="hcard-main">
-            ${kicker('Needs you', `<em>waiting ${dur(Date.now() - it.since)}</em>`)}
+            ${kicker('Needs you', '<em></em>')}
             <div class="hcard-title">${subjectIcon(s)}<b>${esc(s.name)}</b> is stuck until you answer</div>
             <div class="hcard-meta">${metaLine(s)}</div>
           </div>
           <div class="hcard-side">${jumpBtn(s)}${agentLink(s)}${snoozeBtn(it)}</div>
         </article>`;
       case 'limit': {
-        const left = Math.max(0, Math.round(100 - it.used)), until = it.resetsAt ? it.resetsAt - Date.now() : 0;
         return `
         <article class="hcard sev-limit">
           <div class="hcard-main">
-            ${kicker('Plan limit', until > 0 ? `<em>resets in ${dur(until)}</em>` : '')}
-            <div class="hcard-title">${agentHTML(it.tool, it.tool)}<b>${esc(it.tool)}</b> has ${left}% of its ${esc(it.label.toLowerCase())} limit left</div>
+            ${kicker('Plan limit', '<em></em>')}
+            <div class="hcard-title">${agentHTML(it.tool, it.tool)}<b>${esc(it.tool)}</b> has <span class="hnumber"></span>% of its ${esc(it.label.toLowerCase())} limit left</div>
             <div class="hcard-meta">${it.plan ? `<span>${esc(it.plan)} plan</span>` : ''}${it.resetsAt ? `<span>resets ${esc(new Date(it.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</div>
-            <div class="hcard-actions"><button class="link-btn hgo" onclick="setTab('coding')">See all limits</button>${snoozeBtn(it, Math.max(3600000, until), 'Dismiss')}</div>
+            <div class="hcard-actions"><button class="link-btn hgo" onclick="setTab('coding')">See all limits</button><button class="hbtn ghost" title="Hide this for good" data-id="${esc(it.id)}" onclick="DevDockViews.home.dismissLimit(this.dataset.id)">Dismiss</button></div>
           </div>
-          <div class="hcard-viz"><div class="hval">${left}<small>% left</small></div><div class="hmeter"><i style="width:${Math.min(100, it.used).toFixed(1)}%"></i></div><div class="hcap">${Math.round(it.used)}% used</div></div>
+          <div class="hcard-viz"><div class="hval"><span></span><small>% left</small></div><div class="hmeter"><i></i></div><div class="hcap"></div></div>
         </article>`;
       }
       case 'finished': {
         // the agent's logo with a green tick, where it ran as chips, and the quiet actions on hover
-        const ago = Date.now() - it.since, at = new Date(it.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        const at = new Date(it.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         const ibtn = (label, onclick, icon, extra = '') => `<button class="hibtn" title="${label}" aria-label="${label}" onclick="${onclick}" ${extra}>${icon}</button>`;
         return `
-        <div class="hrow hdone sev-done${ago < 120000 ? ' fresh' : ''}">
+        <div class="hrow hdone sev-done">
           <span class="hdone-ico">${subjectIcon(s) || ICON.finished}<i>${ICON.tick}</i></span>
           <div class="hdone-main">
-            <div class="hdone-top"><b>${esc(s.name)}</b><time title="Finished at ${at}">${ago < 60000 ? 'just now' : `${dur(ago)} ago`}</time></div>
+            <div class="hdone-top"><b>${esc(s.name)}</b><time title="Finished at ${at}"></time></div>
             <div class="hdone-meta">${pathChip(s.cwd)}${branchChip(s.branch)}</div>
           </div>
           <div class="hdone-actions">
@@ -148,8 +147,8 @@
           <div class="hcard-main">
             ${kicker('Forgotten', `<em>nothing owns ${it.subjects.length > 1 ? 'them' : 'it'}</em>`)}
             <div class="hcard-title">${it.subjects.length} ${it.subjects.length > 1 ? 'things' : 'thing'} idle for hours with no terminal</div>
-            <ul class="hlist">${it.subjects.map(f => `<li>${subjectIcon(f)}<b>${esc(where(f))}</b>${showBtn(f).replace('class="hbtn"', 'class="hbtn ghost hshow"').replace(/Show in [^<]*/, 'Show')}<span class="trunc">${esc(tildify(f.cwd || ''))}</span><em>idle ${dur(Date.now() - f.idleSince)} · ${formatMem(f.memMB)}</em></li>`).join('')}</ul>
-            <div class="hcard-actions">${stopBtn(it.subjects, `Stop ${it.subjects.length > 1 ? 'all' : 'it'} · frees ${formatMem(it.value)}`)}${snoozeBtn(it)}</div>
+            <ul class="hlist">${it.subjects.map(f => `<li>${subjectIcon(f)}<b>${esc(where(f))}</b>${showBtn(f).replace('class="hbtn"', 'class="hbtn ghost hshow"').replace(/Show in [^<]*/, 'Show')}<span class="trunc">${esc(tildify(f.cwd || ''))}</span><em></em></li>`).join('')}</ul>
+            <div class="hcard-actions">${stopBtn(it.subjects, `Stop ${it.subjects.length > 1 ? 'all' : 'it'} · frees <span class="hnumber"></span>`)}${snoozeBtn(it)}</div>
           </div>
         </article>`;
       case 'duplicate': {
@@ -170,28 +169,105 @@
   }
 
   // A vital you can open: its panel (views/vitals.js) lists what's using it
-  const tile = metric => `data-metric="${metric}" role="button" tabindex="0" onclick="DevDockViews.vitals.tile('${metric}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"`;
+  function enableTile(el, metric, enabled) {
+    if (el.hasAttribute('data-metric') === enabled) return;
+    if (enabled) {
+      el.dataset.metric = metric;
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
+    } else {
+      for (const attr of ['data-metric', 'role', 'tabindex']) el.removeAttribute(attr);
+    }
+  }
   // The startup disk, sizes decimal like Finder
   const gb = mb => { const b = mb * 1048576; return b >= 1e12 ? `${(b / 1e12).toFixed(2)} TB` : `${Math.round(b / 1e9)} GB`; };
-  function diskTile(d) {
-    if (!d) return '<div class="hvital"><label>Disk</label><div class="hv">—</div></div>';
-    const used = d.total - d.free, pct = used / d.total * 100, low = d.free * 1048576 < 15e9 || pct > 95;
-    return `<div class="hvital${low ? ' hlow' : ''}" ${tile('disk')} title="Startup disk. Finder may show a little more free: it counts space macOS can purge. Click for what's reading and writing it"><label>Disk</label>
-      <div class="hv">${gb(used)}<small> / ${gb(d.total)}</small></div><div class="hmeter"><i style="width:${pct.toFixed(1)}%"></i></div>
-      <div class="hvital-foot">${gb(d.free)} free</div></div>`;
-  }
   // Speeds in bytes per second, decimal like Activity Monitor
   const rate = n => { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++; } return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${u[i]}/s`; };
-  function netTile(n) {
-    if (!n) return '<div class="hvital"><label>Network</label><div class="hv">—</div></div>';
-    const ips = [n.lan && `LAN ${n.lan}`, n.tailscale && `Tailscale ${n.tailscale}`].filter(Boolean).join(' · ');
-    return `<div class="hvital hnet" ${tile('net')} title="Click for who's using it"><label>Network · ${esc(n.iface)}</label>
-      <div class="hv"><span class="down">↓ ${rate(n.rx)}</span><small> ↑ ${rate(n.tx)}</small></div>
-      <div class="hnet-foot"><span class="trunc" title="${esc(ips)}">${esc(ips)}</span></div>
-      ${sparkline(n.rxSpark, { color: 'var(--green)', w: 120, h: 26 })}</div>`;
+  function updateCard(node, it) {
+    const { type, subject, subjects, since } = it;
+    const agent = type === 'finished' || type === 'needs-you';
+    // Subject identity and actions determine the card structure. Samples update its fields below.
+    const shape = JSON.stringify([type, subject, subjects?.map(({ memMB, idleSince, ...identity }) => identity),
+      it.name, it.cwd, it.tool, it.plan, it.label, it.resetsAt, type === 'finished' && since,
+      agent && DevDockViews.coding?.canJump(subject.pid), agent && DevDockViews.coding?.canOpenHere(subject.pid)]);
+    if (!node || node._shape !== shape) {
+      node = Live.markup(node, card(it));
+      node._shape = shape;
+    }
+    const field = (selector, value) => Live.text(node.querySelector(selector), value);
+    const ago = Date.now() - since;
+    if (type === 'cpu' || type === 'mem') {
+      const cpu = type === 'cpu';
+      field('.hcard-kicker em', (cpu ? 'for ' : 'climbing for ') + dur(ago));
+      field('.hnumber', cpu ? cores(it.value) : formatMem(it.rate));
+      field(cpu ? '.hval span' : '.hval', cpu ? Math.round(it.value) : formatMem(it.value));
+      if (!cpu) field('.hcap', formatMem(it.from) + ' → ' + formatMem(it.value));
+      updateSpark(node.querySelector('.hspark-slot'), it.spark, { color: 'var(--red)', limit: cpu ? 200 : 0 });
+    } else if (type === 'needs-you') field('.hcard-kicker em', 'waiting ' + dur(ago));
+    else if (type === 'finished') {
+      field('time', ago < 60000 ? 'just now' : dur(ago) + ' ago');
+      node.classList.toggle('fresh', ago < 120000);
+    } else if (type === 'crash') {
+      field('.hval span', it.value || '?');
+      const dots = node.querySelector('.hdots');
+      const count = Math.min(12, it.value || 1);
+      if (dots.childElementCount !== count) {
+        dots.html = Array.from({ length: count }, (_, i) => `<i style="animation-delay:${i * 90}ms"></i>`).join('');
+      }
+    } else if (type === 'limit') {
+      const until = it.resetsAt - Date.now(), left = Math.max(0, Math.round(100 - it.used));
+      field('.hnumber', left);
+      field('.hval span', left);
+      field('.hcap', Math.round(it.used) + '% used');
+      field('.hcard-kicker em', until > 0 ? 'resets in ' + dur(until) : '');
+      width(node, Math.min(100, it.used));
+    } else if (type === 'forgotten') {
+      field('.hnumber', formatMem(it.value));
+      node.querySelectorAll('.hlist em').forEach((em, i) => {
+        const f = subjects[i];
+        Live.text(em, `idle ${dur(Date.now() - f.idleSince)} · ${formatMem(f.memMB)}`);
+      });
+    }
+    return node;
   }
 
-  function hero(items) {
+  function width(tile, pct) {
+    const bar = tile.querySelector('.hmeter i');
+    const value = Number(pct.toFixed(1)) + '%';
+    if (bar.style.width !== value) bar.style.width = value;
+  }
+
+  function build() {
+    const metric = (key, label, tip) => `<div class="hvital${key === 'net' ? ' hnet' : ''}" data-metric="${key}" role="button" tabindex="0" title="${tip}">
+      <label>${label}</label><div class="hv"><span${key === 'net' ? ' class="down"' : ''}></span><small></small></div>
+      ${key === 'net' ? '<div class="hnet-foot"><span class="trunc"></span></div>' : '<div class="hmeter"><i></i></div><div class="hvital-foot"></div>'}
+      <span class="hspark-slot"></span></div>`;
+    view.innerHTML = `<div class="home"><section class="hhero"><div class="horb"></div><div class="hhead"><h2></h2><p></p></div>
+      <div class="hvitals">${metric('cpu', 'CPU', "The whole Mac, like Activity Monitor's CPU load. Click for what's using it")}
+      ${metric('mem', 'Memory', "The whole Mac: Activity Monitor's app memory + wired + compressed. Cached files aren't counted: macOS frees them on demand. Click for what's using it")}
+      ${metric('disk', 'Disk', "Startup disk. Finder may show a little more free: it counts space macOS can purge. Click for what's reading and writing it")}
+      <div class="hvital"><label>Agents · servers</label><div class="hv"><span></span><small></small></div><div class="hagents">
+        <span class="ast-working">${STATE_ICON.working}<span></span></span>
+        <span class="ast-needs-you">${STATE_ICON['needs-you']}<span></span></span>
+        <span title="Only Claude Code reports whether it's working"></span><span>all idle</span></div></div>
+      ${metric('net', 'Network', "Click for who's using it")}</div></section><div id="hpanelSlot"></div>
+      ${SECTIONS.map(([sev, title, hint]) => `<section class="hsec sev-${sev}" hidden><header><h3>${title}</h3><span>${hint}</span></header>
+        <div class="${sev === 'done' ? 'hrows' : 'hgrid'}"></div></section>`).join('')}
+      <div class="hfoot" hidden><span></span> snoozed · <button class="link-btn" onclick="DevDockViews.home.unsnooze()">show them</button></div></div>`;
+    const tiles = view.querySelector('.hvitals');
+    tiles.onclick = e => {
+      const tile = e.target.closest('[data-metric]');
+      if (tile) DevDockViews.vitals.tile(tile.dataset.metric);
+    };
+    tiles.onkeydown = e => {
+      if (e.target.dataset.metric && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.click(); }
+    };
+    for (const f of view.querySelectorAll('[data-metric="cpu"] .hvital-foot, [data-metric="mem"] .hvital-foot')) {
+      f.title = 'Your servers and coding agents, including what they started';
+    }
+  }
+
+  function updateHero(items) {
     const v = data()?.vitals || {};
     const crit = items.filter(i => i.severity === 'critical').length, agentsWait = items.filter(i => i.severity === 'needs-you').length;
     const low = items.filter(i => i.severity === 'limit').length, wait = agentsWait + low;
@@ -208,44 +284,73 @@
     ].filter(Boolean);
     const sub = parts.length ? parts.join(' · ') : `Watching ${v.servers || 0} servers and ${v.agents || 0} agents. Nothing needs you.`;
     const mc = v.machine || {}, memPct = Math.min(100, (mc.mem || 0) / (v.totalMem || 1) * 100);
-    const meter = pct => `<div class="hmeter"><i style="width:${pct.toFixed(1)}%"></i></div>`;
-    return `
-      <section class="hhero sev-${sev}">
-        <div class="horb">${sev === 'clear' ? ICON.check : `<span>${n || tidy}</span>`}</div>
-        <div class="hhead"><h2>${headline}</h2><p>${esc(sub)}</p></div>
-        <div class="hvitals">
-          <div class="hvital" ${tile('cpu')} title="The whole Mac, like Activity Monitor's CPU load. Click for what's using it"><label>CPU</label><div class="hv">${mc.cpu == null ? '—' : `${Math.round(mc.cpu)}<small>% of ${v.cores || '?'} cores</small>`}</div>${meter(mc.cpu || 0)}${sparkline(mc.cpuSpark, { color: 'var(--accent)', w: 120, h: 26 })}
-            <div class="hvital-foot" title="Your servers and coding agents, including what they started">servers + agents: ${((v.cpu || 0) / 100).toFixed(1)} cores</div></div>
-          <div class="hvital" ${tile('mem')} title="The whole Mac: Activity Monitor's app memory + wired + compressed. Cached files aren't counted: macOS frees them on demand. Click for what's using it"><label>Memory</label><div class="hv">${mc.mem == null ? '—' : `${formatMem(mc.mem)}<small> / ${formatMem(v.totalMem || 0)}</small>`}</div>${meter(memPct)}${sparkline(mc.memSpark, { color: 'var(--accent)', w: 120, h: 26 })}
-            <div class="hvital-foot" title="Your servers and coding agents, including what they started">servers + agents: ${formatMem(v.mem || 0)}</div></div>
-          ${diskTile(mc.disk)}
-          <div class="hvital"><label>Agents · servers</label><div class="hv">${v.agents || 0}<small> agents · ${v.servers || 0} servers</small></div>
-            <div class="hagents">${v.working ? `<span class="ast-working">${STATE_ICON.working}${v.working} working</span>` : ''}${v.needsYou ? `<span class="ast-needs-you">${STATE_ICON['needs-you']}${v.needsYou} waiting</span>` : ''}${v.unknown ? `<span title="Only Claude Code reports whether it's working">${v.unknown} state unknown</span>` : ''}${!v.working && !v.needsYou && !v.unknown ? '<span>all idle</span>' : ''}</div></div>
-          ${netTile(v.net)}
-        </div>
-      </section>`;
+    const hero = view.querySelector('.hhero');
+    Live.attr(hero, 'class', 'hhero sev-' + sev);
+    const orb = hero.querySelector('.horb');
+    if (sev === 'clear') orb.html = ICON.check;
+    else {
+      if (orb.firstElementChild?.nodeName !== 'SPAN') orb.innerHTML = '<span></span>';
+      Live.text(orb.firstElementChild, n || tidy);
+    }
+    Live.text(hero.querySelector('h2'), headline);
+    Live.text(hero.querySelector('.hhead p'), sub);
+    const [cpu, mem, disk, agents, net] = hero.querySelectorAll('.hvital');
+    const value = (tile, main, unit) => {
+      Live.text(tile.querySelector('.hv span'), main);
+      Live.text(tile.querySelector('.hv small'), unit);
+    };
+    const chart = (tile, values, color) => updateSpark(tile.querySelector('.hspark-slot'), values, { color, w: 120, h: 26 });
+    value(cpu, mc.cpu == null ? '—' : Math.round(mc.cpu), mc.cpu == null ? '' : `% of ${v.cores || '?'} cores`);
+    width(cpu, mc.cpu || 0); chart(cpu, mc.cpuSpark, 'var(--accent)');
+    Live.text(cpu.querySelector('.hvital-foot'), `servers + agents: ${((v.cpu || 0) / 100).toFixed(1)} cores`);
+    value(mem, mc.mem == null ? '—' : formatMem(mc.mem), mc.mem == null ? '' : ' / ' + formatMem(v.totalMem || 0));
+    width(mem, memPct); chart(mem, mc.memSpark, 'var(--accent)');
+    Live.text(mem.querySelector('.hvital-foot'), 'servers + agents: ' + formatMem(v.mem || 0));
+    const d = mc.disk;
+    enableTile(disk, 'disk', !!d);
+    value(disk, d ? gb(d.total - d.free) : '—', d ? ' / ' + gb(d.total) : '');
+    const used = d?.total ? (d.total - d.free) / d.total * 100 : 0;
+    disk.classList.toggle('hlow', !!d && (d.free * 1048576 < 15e9 || used > 95));
+    Live.hidden(disk.querySelector('.hmeter'), !d);
+    width(disk, used);
+    Live.text(disk.querySelector('.hvital-foot'), d ? gb(d.free) + ' free' : '');
+    value(agents, v.agents || 0, ` agents · ${v.servers || 0} servers`);
+    const [working, waiting, unknown, idle] = agents.querySelector('.hagents').children;
+    Live.hidden(working, !v.working); Live.text(working.lastElementChild, `${v.working || 0} working`);
+    Live.hidden(waiting, !v.needsYou); Live.text(waiting.lastElementChild, `${v.needsYou || 0} waiting`);
+    Live.hidden(unknown, !v.unknown); Live.text(unknown, `${v.unknown || 0} state unknown`);
+    Live.hidden(idle, !!(v.working || v.needsYou || v.unknown));
+    const network = v.net;
+    enableTile(net, 'net', !!network);
+    Live.text(net.querySelector('label'), network ? 'Network · ' + network.iface : 'Network');
+    value(net, network ? '↓ ' + rate(network.rx) : '—', network ? ' ↑ ' + rate(network.tx) : '');
+    const ips = [network?.lan && 'LAN ' + network.lan, network?.tailscale && 'Tailscale ' + network.tailscale].filter(Boolean).join(' · ');
+    const foot = net.querySelector('.hnet-foot span');
+    Live.text(foot, ips); Live.attr(foot, 'title', ips);
+    chart(net, network?.rxSpark, 'var(--green)');
   }
 
   function render() {
+    if (DevDock.tab !== 'home') return;
     const d = data();
-    document.getElementById('viewStats').innerHTML = '';
-    document.getElementById('viewTools').innerHTML = '';
-    if (!d) { view.innerHTML = '<div class="empty-view">Taking a first look…</div>'; return; }
+    if (!d) { view.html = '<div class="empty-view">Taking a first look…</div>'; return; }
     const q = searchInput.value.trim().toLowerCase();
     const all = visibleItems();
     const items = q ? all.filter(it => q.split(/\s+/).every(w => JSON.stringify([it.type, it.subject, it.subjects, it.name]).toLowerCase().includes(w))) : all;
     setViewResult(items.length, all.length);
     const snoozedCount = (d.items || []).length - all.length;
-    view.html = `<div class="home">
-      ${hero(all)}
-      <div id="hpanelSlot"></div>
-      ${SECTIONS.map(([sev, title, hint]) => {
-        const list = items.filter(it => it.severity === sev);
-        return list.length ? `<section class="hsec sev-${sev}"><header><h3>${title}</h3><span>${hint}</span></header>
-          <div class="${sev === 'done' ? 'hrows' : 'hgrid'}">${list.map(card).join('')}</div></section>` : '';
-      }).join('')}
-      ${snoozedCount ? `<div class="hfoot">${snoozedCount} snoozed · <button class="link-btn" onclick="DevDockViews.home.unsnooze()">show them</button></div>` : ''}
-    </div>`;
+    if (!view.querySelector('.home')) build();
+    updateHero(all);
+    for (const [severity] of SECTIONS) {
+      const section = view.querySelector('.hsec.sev-' + severity);
+      const entries = items.filter(it => it.severity === severity && ICON[it.type]).map(it => [it.id, it]);
+      Live.hidden(section, !entries.length);
+      const list = section.lastElementChild;
+      if (entries.length || list.firstElementChild) Live.reconcile(list, entries, updateCard, true);
+    }
+    const foot = view.querySelector('.hfoot');
+    Live.hidden(foot, !snoozedCount);
+    Live.text(foot.firstElementChild, snoozedCount);
     DevDockViews.vitals?.mount();
   }
 
@@ -255,20 +360,25 @@
     if (!tab) return;
     const items = visibleItems();
     const crit = items.filter(i => i.severity === 'critical').length, wait = items.filter(i => i.severity === 'needs-you' || i.severity === 'limit').length;
-    tab.dataset.alert = crit ? 'critical' : wait ? 'needs-you' : '';
-    tab.title = `Home${crit + wait ? ` · ${crit + wait} need${crit + wait > 1 ? '' : 's'} you` : ''}  ⌘1`;
+    Live.attr(tab, 'data-alert', crit ? 'critical' : wait ? 'needs-you' : '');
+    Live.attr(tab, 'title', `Home${crit + wait ? ` · ${crit + wait} need${crit + wait > 1 ? '' : 's'} you` : ''}  ⌘1`);
   }
   // One notification per plan window running low (the item id carries the window's reset time)
   let told = {};
+  let toldDirty = false;
   try { told = JSON.parse(localStorage.getItem('devdock:limit-told') || '{}'); } catch {}
   function tellLimits() {
     if (!currentSettings?.notifications) return;
-    for (const it of (data()?.items || []).filter(i => i.type === 'limit' && !told[i.id])) {
+    for (const it of data()?.items || []) {
+      if (it.type !== 'limit' || told[it.id]) continue;
       told[it.id] = it.resetsAt || Date.now() + 7 * 864e5;
+      toldDirty = true;
       notify(`${it.tool}: ${Math.max(0, Math.round(100 - it.used))}% of the ${it.label.toLowerCase()} limit left`, it.resetsAt ? `Resets in ${dur(it.resetsAt - Date.now())}` : 'Running low');
     }
-    for (const k in told) if (told[k] < Date.now()) delete told[k];
-    try { localStorage.setItem('devdock:limit-told', JSON.stringify(told)); } catch {}
+    for (const k in told) if (told[k] < Date.now()) { delete told[k]; toldDirty = true; }
+    if (toldDirty) {
+      try { localStorage.setItem('devdock:limit-told', JSON.stringify(told)); toldDirty = false; } catch {}
+    }
   }
   document.addEventListener('devdock:source', e => { if (e.detail === 'home') { badge(); tellLimits(); } });
 
@@ -286,6 +396,11 @@
 
   DevDockViews.home = {
     render, snooze, stop,
+    dismissLimit(id) {
+      const it = data()?.items.find(item => item.id === id);
+      if (it) snooze(id, Math.max(3600000, (it.resetsAt || 0) - Date.now()));
+    },
+    leave() { DevDockViews.vitals?.suspend(); },
     unsnooze() { snoozed = {}; try { localStorage.removeItem('devdock:home-snooze'); } catch {} render(); badge(); },
     async stopContainer(id, name) {
       if (!await confirmDialog(`Stop container ${name}?`, 'It stays on disk; start it again from Containers.', 'Stop')) return;

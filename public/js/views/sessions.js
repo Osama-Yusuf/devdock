@@ -7,11 +7,11 @@
   const ICON_CODE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
   const ICON_BRANCH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
   const ICON_EDIT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
-  let byKey = {};
   let mux = 'all'; // the multiplexer filter
   try { mux = localStorage.getItem('devdock:sessions-mux') || 'all'; } catch {}
 
   const data = () => DevDock.sourceData.sessions || { sessions: [], muxes: [] };
+  const byKey = new Map();
   const label = mux => data().muxes.find(m => m.mux === mux)?.label || mux;
 
   function matches(s, q) {
@@ -71,9 +71,11 @@
     s => s.agentState?.status === 'working' && { id: 'working', label: 'working', title: 'Claude Code is working', min: 1 },
   ];
 
-  function render() {
+  function render(fromData) {
+    if (DevDock.tab !== 'sessions') return;
     const d = data();
-    byKey = Object.fromEntries(d.sessions.map(s => [s.key, s]));
+    byKey.clear();
+    for (const s of d.sessions) byKey.set(s.key, s);
     const q = searchInput.value.trim().toLowerCase();
     // one button per multiplexer that has sessions; a choice that emptied out falls back to All
     const kinds = [...new Set(d.sessions.map(s => s.mux))];
@@ -90,7 +92,7 @@
       ${['working', 'needs-you'].map(k => { const n = d.sessions.filter(s => s.agentState?.status === k).length; return n ? `<div class="stat stat-${k}"><span class="stat-value">${n}</span><span class="stat-label">${k === 'working' ? 'working' : 'need you'}</span></div>` : ''; }).join('')}`;
     // Searching: act on what matched, like Servers' "Kill N matching"; otherwise offer the idle ones
     const matching = q ? list.filter(s => s.canKill) : [];
-    document.getElementById('viewTools').innerHTML = q
+    document.getElementById('viewTools').html = q
       ? (matching.length ? `<button class="kill-all-btn" onclick="DevDockViews.sessions.killMatching()">\u2715 Close ${matching.length} matching</button>` : '')
       : idle.length ? `<button class="kill-all-btn" onclick="DevDockViews.sessions.killIdle()" title="Nobody attached and no output for ${currentSettings.idleAfterHours}h">Close ${idle.length} idle</button>` : '';
     setViewResult(list.length, d.sessions.length);
@@ -99,13 +101,14 @@
     const errors = d.muxes.filter(m => m.error).map(m => `${m.label}: ${m.error}`);
     const seg = kinds.length > 1 ? `<div class="subtabs" role="tablist"><button role="tab" class="txt" aria-selected="${mux === 'all'}" title="All sessions  \u23251" onclick="DevDockViews.sessions.setMux('all')">All</button>${kinds.map((k, i) => `<button role="tab" class="txt" aria-selected="${mux === k}" title="${esc(label(k))} sessions  \u2325${i + 2}" onclick="DevDockViews.sessions.setMux('${esc(k)}')">${esc(label(k))}<span class="seg-n">${d.sessions.filter(s => s.mux === k).length}</span></button>`).join('')}</div>` : '';
     const chips = seg || patterns.length ? `<div class="subbar">${seg}${patterns.length ? `<div class="patterns">${DevDockPatterns.html('sessions', patterns)}</div>` : ''}</div>` : '';
-    view.html = chips + (list.length ? `
+    const regions = Live.regions(fromData);
+    regions.render(view, chips + (list.length ? `
       <div class="scroll"><table class="sessions-table">
         <thead><tr><th>Kind</th><th>Session</th><th>Folder</th><th>Ports</th><th class="col-user">Windows</th><th class="col-user">Active</th><th class="col-user">Created</th><th></th></tr></thead>
-        <tbody>${list.map(rowHTML).join('')}</tbody>
+        <tbody ${regions.list(list.map((s, i) => [s.key, rowHTML(s, i), s.attached]))}></tbody>
       </table></div>
       <div class="view-foot">${errors.map(esc).join('<br>')}${missing.length ? `Not installed: ${esc(missing.join(', '))}` : ''}</div>`
-      : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHint(d) : '<div class="empty-view">Looking for sessions…</div>');
+      : q ? emptyMatch('sessions') : DevDock.sourceData.sessions ? emptyHint(d) : '<div class="empty-view">Looking for sessions…</div>'));
   }
 
   // the start command for each multiplexer that's installed; if none is, how to get one
@@ -120,7 +123,7 @@
 
   async function kill(key) {
     closeAllMenus();
-    const s = byKey[key];
+    const s = byKey.get(key);
     if (!s) return;
     const what = [s.agents.length && `${s.agents.join(', ')} running`, s.ports.length && `serving ${s.ports.map(p => ':' + p).join(' ')}`].filter(Boolean).join(', ');
     if (!await confirmDialog(`Close ${label(s.mux)} session "${s.name}"?`, what ? `Everything in it stops: ${what}.` : 'Everything running in it stops.', 'Close')) return;
@@ -145,7 +148,7 @@
 
   async function rename(key) {
     closeAllMenus();
-    const s = byKey[key];
+    const s = byKey.get(key);
     if (!s) return;
     const name = await confirmDialog(`Rename ${label(s.mux)} session`, '', 'Rename', s.name);
     if (name && name !== s.name && await sourceAction('sessions', 'rename', { mux: s.mux, id: s.id, name })) showToast(`Renamed to ${name}`);
@@ -153,7 +156,7 @@
 
   function open(key) {
     closeAllMenus();
-    const s = byKey[key];
+    const s = byKey.get(key);
     if (!s) return;
     if (s.canOpen) openSession({ mux: s.mux, id: s.id }, `${label(s.mux)} · ${s.name}`);
     else show(key);
@@ -161,7 +164,7 @@
 
   async function show(key) {
     closeAllMenus();
-    const s = byKey[key];
+    const s = byKey.get(key);
     if (!s) return;
     const result = await sourceAction('sessions', 'show', { mux: s.mux, id: s.id });
     if (result?.here && s.canOpen) open(key);
@@ -169,7 +172,7 @@
 
   // ── selection (js/selection.js) ──
   function pick(key) {
-    const s = byKey[key] || data().sessions.find(x => x.key === key);
+    const s = byKey.get(key) || data().sessions.find(x => x.key === key);
     return s && { kind: 'session', name: s.name, mux: s.mux, ref: s.mux === 'tmux' ? s.id : '', cwd: s.cwd, raw: s, facts: {
       multiplexer: label(s.mux), state: s.state, attached: s.attached == null ? '' : s.attached ? 'yes' : 'no', idle: s.idle ? 'yes' : '',
       folder: s.cwd, 'git branch': s.branch, 'agents running': s.agents.join(', '), 'agent status': s.agentState ? `${s.agentState.status}${s.agentState.since ? ' since ' + timeAgo(s.agentState.since) : ''}` : s.agentStatus, ports: s.ports.join(', '),
@@ -181,5 +184,5 @@
     return list.length ? [{ label: `Close ${list.length}`, icon: ICON_CLOSE, danger: true, run: () => killMany(list, 'selected') }] : [];
   }
 
-  DevDockViews.sessions = { render, open, show, rename, kill, setMux(m) { mux = m; try { localStorage.setItem('devdock:sessions-mux', m); } catch {} render(); }, killIdle, killMatching, pick, bulk };
+  DevDockViews.sessions = { render, leave() { byKey.clear(); }, open, show, rename, kill, setMux(m) { mux = m; try { localStorage.setItem('devdock:sessions-mux', m); } catch {} render(); }, killIdle, killMatching, pick, bulk };
 })();

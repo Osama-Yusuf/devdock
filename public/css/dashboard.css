@@ -1335,14 +1335,6 @@
     .aw-reply-note { font-size: .76rem; color: var(--text-dim); padding: 4px 4px 6px; }
     .aw-foot .aw-access { font-size: .7rem; }
 
-    /* ── Title bar: in the app, content scrolls under a solid bar like any Mac window ── */
-    html.app .titlebar {
-      z-index: 90; /* 38px tall: the traffic lights sit centered at y 12 */
-      background: color-mix(in srgb, var(--bg-deep) 82%, transparent);
-      backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
-      border-bottom: 1px solid var(--border-row);
-    }
-
     /* ── Pattern chips: groups found in what's listed ───────────────── */
     .patterns { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
     .pattern {
@@ -1367,6 +1359,8 @@
     .app-twisty:hover { color: var(--text); background: var(--bg-hover); }
     :is(.apps-table, .mtable) tr.is-open .app-twisty { transform: rotate(90deg); }
     :is(.apps-table, .mtable) td.hot { color: #f59e0b; }
+    .apps-pager { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .apps-pager button:disabled { opacity: .45; }
     .apps-table th.sortable { cursor: pointer; }
     .apps-table th.sorted { color: var(--text); }
     .apps-table th.sorted::after { content: ' \2193'; }
@@ -1405,7 +1399,7 @@
        highlight and a soft shadow. */
     :root {
       --bg-deep: #0b0e13;
-      --chrome: rgba(20, 25, 33, 0.86);
+      --chrome: #13171f;
       --chrome-line: rgba(255, 255, 255, 0.06);
       --glow: rgba(120, 160, 255, 0.07);
       --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .035 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
@@ -1413,7 +1407,7 @@
     }
     html[data-theme="light"] {
       --bg-deep: #f3f4f7;
-      --chrome: rgba(232, 235, 241, 0.88);
+      --chrome: #e9ecf2;
       --chrome-line: rgba(15, 23, 42, 0.08);
       --glow: rgba(59, 130, 246, 0.06);
       --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .025 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
@@ -1431,6 +1425,7 @@
        edge of a page whose root background is a repeating image, ~3x the tile memory */
     html { background: var(--bg-deep); }
     html.app .titlebar {
+      z-index: 90;
       background: var(--chrome);
       border-bottom: 1px solid var(--chrome-line);
       box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.12);
@@ -1543,6 +1538,7 @@
     .hmeter { display: flex; height: 4px; border-radius: 4px; background: var(--border-row); margin-top: 8px; overflow: hidden; position: relative; z-index: 1; }
     .hmeter i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width .6s ease; }
     .hmeter .hcache { opacity: .4; }
+    .hspark-slot { display: contents; }
     .hvital .hspark { position: absolute; right: 8px; top: 10px; opacity: .55; }
     .hagents { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; font-size: .76rem; color: var(--text-muted); }
     .hagents span { display: inline-flex; align-items: center; gap: 5px; }

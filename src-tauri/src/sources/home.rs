@@ -63,8 +63,11 @@ impl Leak { pub fn json(&self) -> Value { json!({ "since": self.since, "from": s
 
 /// 24 points for a sparkline
 fn spark<T>(list: &[T], f: impl Fn(&T) -> f64) -> Vec<i64> {
-    let step = (list.len() / 24).max(1);
-    list.iter().enumerate().filter(|(i, _)| i % step == 0 || *i == list.len() - 1).map(|(_, s)| f(s).round() as i64).collect()
+    const POINTS: usize = 24;
+    if list.len() <= POINTS {
+        return list.iter().map(|s| f(s).round() as i64).collect();
+    }
+    (0..POINTS).map(|i| f(&list[i * (list.len() - 1) / (POINTS - 1)]).round() as i64).collect()
 }
 
 /// Copy the keys `v` has (a JS spread of picked fields leaves out undefined ones)
@@ -434,6 +437,18 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spark_bounds_the_payload_and_keeps_both_ends_of_the_window() {
+        let samples: Vec<_> = (0..1024).collect();
+        for n in 0..=samples.len() {
+            let points = spark(&samples[..n], |s| f64::from(*s));
+            assert_eq!(points.len(), n.min(24));
+            assert_eq!(points.first().copied(), samples[..n].first().map(|&s| i64::from(s)));
+            assert_eq!(points.last().copied(), samples[..n].last().map(|&s| i64::from(s)));
+            assert!(points.windows(2).all(|w| w[0] < w[1]));
+        }
+    }
 
     /// series(minute) -> (cpu, mem), sampled every 5 s for 15 min, like test/home.test.js
     fn run_series(series: impl Fn(f64) -> (f64, f64)) -> Vec<String> {

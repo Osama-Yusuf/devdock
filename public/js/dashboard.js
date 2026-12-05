@@ -9,8 +9,7 @@
     const resultInfo = $('resultInfo');
     const runtimePills = $('runtimePills');
 
-    let allPorts = [];
-    let previousPorts = [];
+    let allPorts = [], portsLoaded = false;
     let healthMap = {};
     let runtimeDefs = {};
     let currentSettings = {};
@@ -329,31 +328,41 @@
     }
     // What the current tab shows, as columns and rows. Servers knows its ports; a view can
     // say its own (exportRows); otherwise the biggest table on screen, minus action columns.
-    function exportData() {
+    function exportData(countOnly = false) {
       if (DevDock.tab === 'servers') {
+        const ports = getFilteredAndSortedPorts();
+        if (countOnly) return ports.length;
         return { name: 'servers', cols: ['Port', 'PID', 'User', 'Process', 'Runtime', 'Path'],
-          rows: getFilteredAndSortedPorts().map(p => [p.port || '', p.pid, p.user || '', p.command, p.runtimeName, p.scriptPath || '']) };
+          rows: ports.map(p => [p.port || '', p.pid, p.user || '', p.command, p.runtimeName, p.scriptPath || '']) };
       }
-      const own = DevDockViews[DevDock.tab]?.exportRows?.();
-      if (own) return { name: DevDock.tab, ...own };
+      const own = DevDockViews[DevDock.tab]?.exportRows?.(countOnly);
+      if (countOnly && typeof own === 'number') return own;
+      if (own) return countOnly ? own.rows.length : { name: DevDock.tab, ...own };
       const t = [...document.querySelectorAll(`#${DevDock.tab}View table`)].filter(t => t.offsetParent)
         .sort((a, b) => b.tBodies[0]?.rows.length - a.tBodies[0]?.rows.length)[0];
-      if (!t) return { name: DevDock.tab, cols: [], rows: [] };
+      if (!t?.tHead?.rows.length || !t.tBodies.length) return countOnly ? 0 : { name: DevDock.tab, cols: [], rows: [] };
       const head = [...t.tHead.rows[0].cells].map(c => c.textContent.trim());
       const keep = head.map((h, i) => h ? i : -1).filter(i => i >= 0);
+      const rows = [...t.tBodies[0].rows].filter(r => r.offsetParent && r.cells.length >= keep.length);
+      if (countOnly) return rows.length;
       const text = c => c ? c.innerText.split('\n').map(x => x.trim()).filter(Boolean).join(' · ') : '';
       return { name: DevDock.tab, cols: keep.map(i => head[i]),
-        rows: [...t.tBodies[0].rows].filter(r => r.offsetParent && r.cells.length >= keep.length).map(r => keep.map(i => text(r.cells[i]))) };
+        rows: rows.map(r => keep.map(i => text(r.cells[i]))) };
     }
     // Enabled only when there's something to export, like a toolbar item on the Mac
     function refreshExport() {
-      const wrapper = $('exportBtn')?.closest('.export-wrapper');
+      const button = $('exportBtn');
+      const wrapper = button?.closest('.export-wrapper');
       if (!wrapper) return;
-      wrapper.style.display = exportOn ? '' : 'none';
-      const n = exportOn ? exportData().rows.length : 0;
-      $('exportBtn').disabled = !n;
-      $('exportBtn').title = n ? `Copy ${n} ${n === 1 ? 'row' : 'rows'} from this tab` : 'Nothing to export on this tab';
-      if (!n) $('exportMenu').classList.remove('open');
+      const display = exportOn ? '' : 'none';
+      if (wrapper.style.display !== display) wrapper.style.display = display;
+      const n = exportOn ? exportData(true) : 0;
+      if (button.disabled !== !n) button.disabled = !n;
+      Live.attr(button, 'title', n ? `Copy ${n} ${n === 1 ? 'row' : 'rows'} from this tab` : 'Nothing to export on this tab');
+      if (!n) {
+        const menu = $('exportMenu');
+        if (menu.classList.contains('open')) menu.classList.remove('open');
+      }
     }
     window.refreshExport = refreshExport;
 
@@ -539,14 +548,14 @@
       const idle = allPorts.filter(p => p.idle);
       const btn = $('idleBtn');
       btn.style.display = idle.length ? '' : 'none';
-      btn.textContent = `${idle.length} idle`;
+      Live.text(btn, `${idle.length} idle`);
     }
 
     function updateOrphans() {
       const orphans = allPorts.filter(p => p.orphan);
       const btn = $('orphanBtn');
       btn.style.display = orphans.length ? '' : 'none';
-      btn.textContent = `${orphans.length} orphaned`;
+      Live.text(btn, `${orphans.length} orphaned`);
     }
 
     function updateRuntimePills() {
@@ -569,24 +578,56 @@
     }
 
     // ── Render (reconciliation — only patch what changed) ─────────────
-    let renderedKeys = []; // track what's currently in DOM
 
     function rowKey(p) { return `${p.pid}:${p.port}`; }
 
     // Sparkline with a soft area under it, and a dashed line where the alarm starts (Home, Containers)
     function sparkline(values, { color, limit, w = 148, h = 42 } = {}) {
       if (!(values?.length > 1)) return ''; // one point is no trend
+      const { line, limitY, endY } = sparkGeometry(values, limit, w, h);
+      // All charts share the same handful of theme colors.
+      const id = 'spark-' + color.replace(/[^a-z0-9-]/gi, '');
+      if (!$(id)) $('sparkGradients').insertAdjacentHTML('beforeend',
+        `<linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".32"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient>`);
+      return `<svg class="hspark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        ${limit ? `<line x1="0" x2="${w}" y1="${limitY}" y2="${limitY}" stroke="${color}" stroke-opacity=".45" stroke-dasharray="3 3"/>` : ''}
+        <path d="${line}L${w},${h}L0,${h}Z" fill="url(#${id})"/>
+        <path d="${line}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="${w}" cy="${endY}" r="2.6" fill="${color}"/>
+      </svg>`;
+    }
+
+    function sparkGeometry(values, limit, w, h) {
       const max = Math.max(...values, limit || 0) * 1.08 || 1, min = limit ? 0 : Math.min(...values) * 0.92;
       const x = i => (i / Math.max(1, values.length - 1)) * w, y = v => h - ((v - min) / (max - min || 1)) * (h - 4) - 2;
       const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
-      const id = 'g' + Math.random().toString(36).slice(2, 8);
-      return `<svg class="hspark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
-        <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".32"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
-        ${limit ? `<line x1="0" x2="${w}" y1="${y(limit)}" y2="${y(limit)}" stroke="${color}" stroke-opacity=".45" stroke-dasharray="3 3"/>` : ''}
-        <path d="${line}L${w},${h}L0,${h}Z" fill="url(#${id})"/>
-        <path d="${line}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
-        <circle cx="${x(values.length - 1)}" cy="${y(values[values.length - 1])}" r="2.6" fill="${color}"/>
-      </svg>`;
+      return { line, limitY: y(limit), endY: y(values[values.length - 1]) };
+    }
+
+    function updateSpark(slot, values, options) {
+      if (!(values?.length > 1)) {
+        if (slot.firstChild) slot.replaceChildren();
+        slot._values = null;
+        return;
+      }
+      const previous = slot._values;
+      if (slot.firstChild && previous?.length === values.length && values.every((v, i) => v === previous[i])) return;
+      slot._values = values;
+      if (!slot.firstChild) { slot.innerHTML = sparkline(values, options); return; }
+      const { limit, w = 148, h = 42 } = options;
+      const { line, limitY, endY } = sparkGeometry(values, limit, w, h);
+      // sparkline() emits an optional threshold, then fill, stroke and endpoint.
+      const svg = slot.firstElementChild;
+      const endpoint = svg.lastElementChild;
+      const stroke = endpoint.previousElementSibling, fill = stroke.previousElementSibling;
+      Live.attr(fill, 'd', line + `L${w},${h}L0,${h}Z`);
+      Live.attr(stroke, 'd', line);
+      Live.attr(endpoint, 'cy', endY);
+      if (limit) {
+        const threshold = svg.firstElementChild;
+        Live.attr(threshold, 'y1', limitY);
+        Live.attr(threshold, 'y2', limitY);
+      }
     }
 
     function formatMem(mb) {
@@ -739,7 +780,7 @@
 
 
     // CPU: dim at zero, colored only when it's actually busy
-    const usageBarWidth = mb => Math.max(3, Math.min(mb / 1024 * 40, 40)) + 'px';
+    const usageBarWidth = mb => Number(Math.max(3, Math.min(mb / 1024 * 40, 40)).toFixed(2)) + 'px';
     function cpuClass(cpu) { return cpu >= 80 ? 'cpu-hot' : cpu >= 30 ? 'cpu-warm' : cpu < 0.05 ? 'cpu-zero' : ''; }
 
     function usageColor(val, max) {
@@ -820,33 +861,34 @@
 
     function hasProject(p) { return !!p.scriptPath && p.scriptPath !== '/'; }
 
-    // Keep the last detached children for the next swap. Refreshes still replace the click targets.
-    function swapPortHTML(el, html, update, old = el) {
-      const next = old._spare || document.createElement(el.localName);
-      if (next._html !== html) next.innerHTML = html;
-      update?.(next);
-      // A pressed target must stay detached. Hovered tips and open menus have modified markup.
-      const spare = !pressing && !old.querySelector('[data-tip], .open') ? [...old.childNodes] : [];
-      el.replaceChildren(...next.childNodes);
-      next.replaceChildren(...spare);
-      next._html = spare.length ? old._html : null;
-      el._html = html;
-      el._spare = next;
-    }
-
-    function renderPortRow(tr, p, old) {
-      swapPortHTML(tr, rowHTML(p), next => {
-        const cpu = p.cpu || 0, mb = p.memMB || 0, mem = formatMem(mb);
-        // The two .usage-cell tds in rowHTML, CPU then memory; found by class so other columns can move
-        const [cpuCell, memCell] = next.querySelectorAll('.usage-cell'), bar = memCell.firstElementChild;
-        cpuCell.className = 'usage-cell ' + cpuClass(cpu);
-        cpuCell.title = `CPU: ${cpu}%`;
-        cpuCell.firstChild.data = cpu.toFixed(1) + '%';
-        memCell.title = 'Memory: ' + mem;
-        bar.className = 'usage-bar ' + (mb > 2048 ? 'hot' : '');
-        bar.style.width = usageBarWidth(mb);
-        memCell.lastChild.data = mem + '\n        ';
-      }, old);
+    function renderPortRow(tr, p) {
+      // Only inputs to the controls, labels and chips can invalidate the row shell.
+      const signature = JSON.stringify([p.favorite, p.command, p.procName, p.user, p.exePath, p.appName,
+        p.runtime, p.runtimeName, p.runtimeIcon, p.runtimeColor, p.version, p.scriptPath, p.branch,
+        p.github, p.launcher, p.tmux, p.orphan, p.dupOf, p.startedAt, p.idle,
+        p.idle && [p.lastActive, timeAgo(p.lastActive)], editorName(),
+        p.launcher?.kind === 'agent' && agentNames(a => a.pid == p.launcher.pid)[0]]);
+      if (tr._signature !== signature) {
+        tr.html = rowHTML(p);
+        tr._signature = signature;
+      }
+      tr.classList.toggle('is-favorite', !!p.favorite);
+      const health = healthMap[p.port] || 'checking';
+      const dot = tr.querySelector('.health-dot');
+      Live.attr(dot, 'class', 'health-dot ' + health);
+      Live.attr(dot, 'title', health);
+      if (p.startedAt) Live.text(tr.querySelector('.started'), timeAgo(p.startedAt));
+      const [cpuCell, memCell] = tr.querySelectorAll('.usage-cell');
+      const cpu = p.cpu || 0, mb = p.memMB || 0, mem = formatMem(mb);
+      Live.attr(cpuCell, 'class', 'usage-cell ' + cpuClass(cpu));
+      Live.attr(cpuCell, 'title', `CPU: ${cpu}%`);
+      Live.text(cpuCell, cpu.toFixed(1) + '%');
+      Live.attr(memCell, 'title', 'Memory: ' + mem);
+      const bar = memCell.firstElementChild;
+      bar.classList.toggle('hot', mb > 2048);
+      const width = usageBarWidth(mb);
+      if (bar.style.width !== width) bar.style.width = width;
+      if (memCell.lastChild.data !== mem) memCell.lastChild.data = mem;
     }
 
     function groupKeyFor(p) {
@@ -875,15 +917,16 @@
       return scriptPath;
     }
 
-    // Fingerprint a port entry for change detection
-    function portFingerprint(p) {
-      return `${p.pid}|${p.port}|${p.user}|${p.command}|${p.runtime}|${p.scriptPath}|${p.favorite}|${(p.cpu||0).toFixed(1)}|${p.memMB||0}|${p.startedAt && timeAgo(p.startedAt)}|${p.version}|${p.branch}|${p.orphan}|${p.appName}|${p.procName}|${p.idle}|${(p.dupOf || []).map(d => d.port)}|${p.health}|${p.tmux?.target}`;
-    }
-
-    let lastFingerprints = {};
-    let lastFilteredKeys = '';
+    let portLayout = '';
 
     function renderTable() {
+      if (DevDock.tab !== 'servers') return;
+      Live.text(countEl, allPorts.length);
+      updateTransient();
+      updateFilters();
+      updateRuntimePills();
+      updateOrphans();
+      updateIdle();
       queueMicrotask(refreshExport);
       renderServerPatterns();
       const filtered = getFilteredAndSortedPorts();
@@ -891,128 +934,72 @@
       const filtering = searchInput.value || runtimeFilter.value !== 'all' || DevDockPatterns.on('servers');
       const killBtn = $('killFilteredBtn');
       killBtn.style.display = filtering && filtered.length ? '' : 'none';
-      killBtn.textContent = `\u2715 Kill ${filtered.length} matching`;
+      Live.text(killBtn, `\u2715 Kill ${filtered.length} matching`);
 
-      // Update counters (the counter is shared; other tabs write their own)
-      if (DevDock.tab !== 'servers') {
-        // leave it
-      } else if (allPorts.length === 0) {
-        resultInfo.textContent = '';
-      } else if (filtered.length !== allPorts.length) {
-        resultInfo.textContent = `Showing ${filtered.length} of ${allPorts.length}`;
-      } else {
-        resultInfo.textContent = '';
-      }
+      Live.text(resultInfo, filtered.length !== allPorts.length ? `Showing ${filtered.length} of ${allPorts.length}` : '');
 
       if (filtered.length === 0) {
         emptyStateEl.style.display = 'block';
-        swapPortHTML(emptyStateEl, (searchInput.value || runtimeFilter.value !== 'all') ? emptyMatch('processes')
+        emptyStateEl.html = (searchInput.value || runtimeFilter.value !== 'all') ? emptyMatch('processes')
           : emptyHero({ tab: 'servers', title: 'Nothing listening yet', text: 'Start a dev server and it shows up here within 2 seconds, with its project, runtime and port.',
-            hints: [['Node', 'npm run dev'], ['Python', 'python3 -m http.server'], ['Rust', 'cargo run']] }));
+            hints: [['Node', 'npm run dev'], ['Python', 'python3 -m http.server'], ['Rust', 'cargo run']] });
         if (tableBody.children.length > 0) {
           tableBody.innerHTML = '';
-          renderedKeys = [];
-          lastFingerprints = {};
-          lastFilteredKeys = '';
+          portLayout = '';
         }
         return;
       }
 
       emptyStateEl.style.display = 'none';
 
-      // Build the desired row list (flat, no grouping for reconciliation)
-      let rows;
-      if (groupBy !== 'none') {
-        rows = [];
-        const groups = {};
-        filtered.forEach(p => {
-          const key = groupKeyFor(p);
-          if (!groups[key]) groups[key] = [];
-          groups[key].push(p);
-        });
-        const total = (ports, col) => ports.reduce((s, p) => s + (p[col] || 0), 0);
-        const entries = Object.entries(groups);
-        if (sortColumn === 'cpu' || sortColumn === 'memMB') {
-          const dir = sortDirection === 'asc' ? 1 : -1;
-          entries.sort((a, b) => dir * (total(a[1], sortColumn) - total(b[1], sortColumn)));
-        } else {
-          entries.sort((a, b) => a[0].localeCompare(b[0]));
-        }
-        entries.forEach(([groupPath, ports]) => {
-          rows.push({ _groupHeader: true, groupPath, count: ports.length, cpu: total(ports, 'cpu'), memMB: total(ports, 'memMB') });
-          ports.forEach(p => rows.push(p));
-        });
-      } else {
-        rows = filtered;
+      const groups = new Map();
+      for (const p of filtered) {
+        const group = groupBy === 'none' ? '' : groupKeyFor(p);
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(p);
       }
-
-      // Build a key for the full list to detect structural changes (add/remove/reorder)
-      const newKeys = rows.map(r => r._groupHeader ? `g:${r.groupPath}` : rowKey(r)).join(',');
-
-      // If structure changed, do full rebuild
-      if (newKeys !== lastFilteredKeys) {
-        const oldRows = new Map([...tableBody.rows].map(tr => [tr.dataset.key, tr]));
-        tableBody.innerHTML = '';
-        lastFingerprints = {};
-
-        let collapsed = false;
-        rows.forEach(r => {
-          const tr = document.createElement('tr');
-          if (r._groupHeader) {
-            // gap before every group, including the first (separates it from the header bar)
-            const gap = document.createElement('tr');
-            gap.className = 'group-gap';
-            gap.innerHTML = '<td colspan="9"></td>';
-            tableBody.appendChild(gap);
-            collapsed = collapsedGroups.has(r.groupPath);
-            tr.dataset.key = `g:${r.groupPath}`;
-            tr.className = 'group-row';
-            tr.innerHTML = `<td colspan="9">
-              <div class="group-header ${collapsed ? 'collapsed' : ''}" onclick="toggleGroup(this)">
-                <span class="group-chevron">\u25BC</span>
-                <span class="group-name trunc" title="${esc(r.groupPath)}">${esc(r.groupPath.startsWith('/') ? tildify(r.groupPath) : r.groupPath)}</span>
-                <span class="group-count">${r.count}</span>
-                <span class="group-usage">${r.cpu.toFixed(1)}% CPU \u00B7 ${formatMem(r.memMB)}</span>
-                <button class="group-kill" onclick="event.stopPropagation();killGroup(this)" title="Kill all ${r.count} in this group">\u2715</button>
-              </div></td>`;
-          } else {
-            if (collapsed) tr.style.display = 'none';
-            const key = rowKey(r);
-            tr.dataset.key = key;
-            if (r.favorite) tr.classList.add('is-favorite');
-            renderPortRow(tr, r, oldRows.get(key));
-            lastFingerprints[key] = portFingerprint(r);
-          }
-          tableBody.appendChild(tr);
-        });
-
-        lastFilteredKeys = newKeys;
-        renderedKeys = newKeys.split(',');
-        return;
-      }
-
-      // Structure same — only patch cells that changed (reconciliation)
-      const existingRows = tableBody.querySelectorAll('tr[data-key]');
-      let idx = 0;
-      rows.forEach(r => {
-        if (r._groupHeader) {
-          const usage = existingRows[idx++]?.querySelector('.group-usage');
-          if (usage) usage.textContent = `${r.cpu.toFixed(1)}% CPU · ${formatMem(r.memMB)}`;
-          return;
+      const total = (ports, col) => ports.reduce((sum, p) => sum + (p[col] || 0), 0);
+      const grouped = [...groups].map(([name, ports]) => ({
+        name, ports, cpu: total(ports, 'cpu'), memMB: total(ports, 'memMB'),
+      }));
+      const metricSort = sortColumn === 'cpu' || sortColumn === 'memMB';
+      grouped.sort((a, b) => metricSort ? (sortDirection === 'asc' ? 1 : -1) * (a[sortColumn] - b[sortColumn]) : a.name.localeCompare(b.name));
+      const entries = [];
+      for (const group of grouped) {
+        if (groupBy !== 'none') entries.push(['gap:' + group.name, group], ['g:' + group.name, group]);
+        for (const p of group.ports) {
+          const rankGroup = JSON.stringify([group.name, !!p.favorite, metricSort ? null : p[sortColumn]]);
+          entries.push([rowKey(p), p, rankGroup]);
         }
-        const key = rowKey(r);
-        const fp = portFingerprint(r);
-        const tr = existingRows[idx];
-        idx++;
+      }
+      // A new sample may change the ranking, but moving the same rows repaints the table.
+      // Regroup or re-rank on membership, pin or sort changes.
+      const layout = JSON.stringify([sortColumn, sortDirection, groupBy]);
+      const keepOrder = layout === portLayout;
+      portLayout = layout;
 
-        if (!tr || lastFingerprints[key] === fp) return;
-
-        // Something changed — patch this row
-        if (r.favorite) tr.classList.add('is-favorite');
-        else tr.classList.remove('is-favorite');
-        renderPortRow(tr, r);
-        lastFingerprints[key] = fp;
-      });
+      Live.reconcile(tableBody, entries, (tr, item, key) => {
+        if (key.startsWith('gap:')) return tr || Live.markup(null, '<tr class="group-gap"><td colspan="9"></td></tr>');
+        if (key.startsWith('g:')) {
+          const { name, ports, cpu, memMB } = item;
+          if (!tr) tr = Live.markup(null, `<tr data-key="${esc(key)}" class="group-row"><td colspan="9">
+            <div class="group-header ${collapsedGroups.has(name) ? 'collapsed' : ''}" onclick="toggleGroup(this)">
+              <span class="group-chevron">▼</span><span class="group-name trunc" title="${esc(name)}">${esc(name.startsWith('/') ? tildify(name) : name)}</span>
+              <span class="group-count">${ports.length}</span><span class="group-usage">${cpu.toFixed(1)}% CPU · ${formatMem(memMB)}</span>
+              <button class="group-kill" onclick="event.stopPropagation();killGroup(this)" title="Kill all ${ports.length} in this group">✕</button>
+            </div></td></tr>`);
+          tr.firstElementChild.firstElementChild.classList.toggle('collapsed', collapsedGroups.has(name));
+          Live.text(tr.querySelector('.group-count'), ports.length);
+          Live.text(tr.querySelector('.group-usage'), `${cpu.toFixed(1)}% CPU · ${formatMem(memMB)}`);
+          Live.attr(tr.querySelector('.group-kill'), 'title', `Kill all ${ports.length} in this group`);
+          return tr;
+        }
+        if (!tr) { tr = document.createElement('tr'); tr.dataset.key = key; }
+        const display = groupBy !== 'none' && collapsedGroups.has(groupKeyFor(item)) ? 'none' : '';
+        if (tr.style.display !== display) tr.style.display = display;
+        renderPortRow(tr, item);
+        return tr;
+      }, keepOrder);
     }
 
     function toggleGroup(headerEl) {
@@ -1036,7 +1023,7 @@
       const btn = $('transientBtn');
       const recent = transientLog;
       btn.style.display = recent.length ? '' : 'none';
-      btn.textContent = `${recent.length} short-lived`;
+      Live.text(btn, `${recent.length} short-lived`);
       const lines = recent.slice(0, 12).map(t =>
         `:${t.port}  ${t.procName || t.command}  pid ${t.pid}${t.launcher ? '  via ' + t.launcher.name : ''}  ${timeAgo(t.at)}`);
       btn.dataset.tip = `Listeners that lived under a few seconds (last 10 min), hidden from the table:\n${lines.join('\n')}`
@@ -1047,24 +1034,19 @@
     function handlePortsData(data, fromWS) {
       if (isAnyMenuOpen()) return;
 
-      previousPorts = [...allPorts];
       allPorts = data.ports || [];
+      portsLoaded = true;
       healthMap = Object.fromEntries(allPorts.map(p => [p.port, p.health]));
       transientLog = data.transient || [];
-      updateTransient();
       markDuplicates();
       announceDuplicates();
-
-      countEl.textContent = allPorts.length;
 
       // Only check notifications on WebSocket updates (not initial HTTP load)
       if (fromWS) checkNotifications();
 
-      updateFilters();
-      updateRuntimePills();
-      updateOrphans();
-      updateIdle();
-      if (document.hidden || pressing) held = true; else renderTable();
+      if (DevDock.tab === 'servers') {
+        if (document.hidden || pressing) held = true; else renderTable();
+      }
     }
 
     async function loadPorts(force) {
@@ -1298,7 +1280,6 @@
       updateExportVisibility(body.showExport);
       document.documentElement.dataset.tabs = body.tabLabels;
       document.querySelectorAll('.agents-dep').forEach(r => r.classList.toggle('is-off', !body.agentsEnabled));
-      lastFilteredKeys = ''; // grouping depth may have changed
       const label = typeof what === 'string' ? what : describeChange(what?.target);
       showToast(label ? `Saved \u00B7 ${label}` : 'Settings saved', 'success', 'settings');
       loadPorts(true);
@@ -1311,7 +1292,7 @@
       $('groupTabs').querySelectorAll('[data-g]').forEach(b => b.setAttribute('aria-selected', b.dataset.g === mode));
       document.querySelector('.scroll').classList.toggle('grouped', mode !== 'none');
       saveView();
-      lastFilteredKeys = '';
+      portLayout = '';
       if (render) renderTable();
     }
     $('groupTabs').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (b) setGroupBy(b.dataset.g); });
@@ -1344,45 +1325,22 @@
         ${act ? `<button class="btn-primary ehero-act" onclick="${esc(act[1])}">${esc(act[0])}</button>` : ''}
       </section>`;
     };
-    // Redraw a view by changing only what changed. Views refresh every few seconds; rebuilding a
-    // whole table made WebKit repaint the window and decode every icon again, about 100 MB of
-    // graphics memory churned each time. Matched by position, which is all a re-render needs.
-    // el.html = `...`: innerHTML, but only what changed
-    Object.defineProperty(Element.prototype, 'html', { configurable: true, set(html) {
-      const t = document.createElement('template');
-      t.innerHTML = html;
-      morph(this, t.content);
-    } });
-    function morph(live, next) {
-      const now = live.childNodes, want = [...next.childNodes];
-      want.forEach((n, i) => {
-        const o = now[i];
-        if (!o) return live.appendChild(n);
-        if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return live.replaceChild(n, o);
-        if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
-        // tooltip.js moved this one's title to data-tip while it was hovered: keep it there
-        if (o.hasAttribute('data-tip') && n.hasAttribute('title')) { n.dataset.tip = n.title; n.removeAttribute('title'); }
-        let changed = false;
-        for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) { o.removeAttribute(name); changed = true; }
-        for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) { o.setAttribute(name, value); changed = true; }
-        // focus stays with the item, not the spot: a re-sort put another row's button here
-        if (changed && o === document.activeElement) o.blur();
-        // what the markup says once the user has clicked or typed: the attribute alone no longer
-        // moves it. A field keeps what's being typed into it until focus leaves
-        if (o.nodeName === 'INPUT' && (o.type === 'checkbox' || o.type === 'radio')) o.checked = n.hasAttribute('checked');
-        else if (o.nodeName === 'INPUT' && o.type !== 'file' && o !== document.activeElement && o.value !== n.value) o.value = n.value;
-        if (o.nodeName === 'OPTION') o.selected = n.hasAttribute('selected');
-        morph(o, n);
-      });
-      while (now.length > want.length) live.lastChild.remove();
-    }
     // a search or filter hides everything: say so, and offer the way back
     window.emptyMatch = (what, label = 'Clear search', clear = "document.getElementById('clearBtn')?.click()") =>
       `<div class="ematch"><span>No ${esc(what)} match.</span><button class="link-btn" onclick="${esc(clear)}">${esc(label)}</button></div>`;
+    let revealTimer;
     function setTab(next) {
       if (!TABS.includes(next)) return;
+      const previous = DevDock.tab;
       DevDock.tab = next;
-      if (next !== 'machines') DevDockViews.machines?.stopPortChecks();
+      if (previous !== next) {
+        clearInterval(revealTimer);
+        document.dispatchEvent(new CustomEvent('devdock:leave', { detail: previous }));
+        DevDockViews[previous]?.leave?.();
+        $(previous + 'View')?.replaceChildren();
+        $('viewStats').replaceChildren();
+        $('viewTools').replaceChildren();
+      }
       document.body.dataset.tab = next;
       $('tabs').querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === next));
       document.querySelectorAll('[data-view]').forEach(el => { el.hidden = !el.dataset.view.split(' ').includes(next); });
@@ -1390,9 +1348,10 @@
       closeAllMenus();
       try { localStorage.setItem('devdock:tab', next); } catch {}
       resultInfo.textContent = '';
-      if (next !== 'servers') renderActiveView(); else if (allPorts.length) { lastFilteredKeys = ''; renderTable(); }
+      if (next !== 'servers') renderActiveView();
+      else if (portsLoaded) renderTable();
+      else refreshExport();
       updateClearBtn();
-      refreshExport();
     }
     // Home's "Show in …": open the tab, find the row, scroll to it and light it up for a moment.
     // Views re-render on every refresh, so the highlight is re-applied until it fades.
@@ -1402,11 +1361,13 @@
       then?.();
       const find = () => [...document.querySelectorAll('tr[data-key]')].find(r => r.offsetParent && (r.dataset.key === key || (key.endsWith(':') && r.dataset.key.startsWith(key))));
       let n = 0, searched = false, scrolled = false;
-      const t = setInterval(() => {
+      clearInterval(revealTimer);
+      document.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit'));
+      revealTimer = setInterval(() => {
         const row = find();
         if (!row && !searched && ++n > 6 && name) { searched = true; searchInput.value = name; searchInput.dispatchEvent(new Event('input')); }
         if (row) { row.classList.add('row-hit'); if (!scrolled) { scrolled = true; row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
-        if (++n > 22) { clearInterval(t); document.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit')); }
+        if (++n > 22) { clearInterval(revealTimer); document.querySelectorAll('tr.row-hit').forEach(r => r.classList.remove('row-hit')); }
       }, 150);
     };
     // Views redraw on every data refresh. A redraw between mouse-down and mouse-up swaps the
@@ -1414,7 +1375,7 @@
     // A hidden window doesn't redraw at all (each redraw leaves memory behind); it catches up on show.
     let pressing = false, held = false;
     document.addEventListener('pointerdown', () => { pressing = true; }, true);
-    const catchUp = () => { held = false; renderTable(); renderActiveView(); };
+    const catchUp = () => { held = false; if (DevDock.tab === 'servers') renderTable(); else renderActiveView(true); };
     const release = () => { pressing = false; if (held) setTimeout(catchUp); };
     document.addEventListener('pointerup', release, true);
     document.addEventListener('pointercancel', release, true);
@@ -1425,12 +1386,12 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !pressing && held) catchUp(); });
     function renderActiveView(fromData) {
       if (fromData && (pressing || document.hidden)) { held = true; return; }
-      if (DevDock.tab !== 'servers') DevDockViews[DevDock.tab]?.render();
+      if (DevDock.tab !== 'servers') DevDockViews[DevDock.tab]?.render(fromData);
       refreshExport();
     }
     // Views report what the search left, same wording as Servers
     function setViewResult(shown, total) {
-      resultInfo.textContent = searchInput.value && shown !== total ? `Showing ${shown} of ${total}` : '';
+      Live.text(resultInfo, searchInput.value && shown !== total ? `Showing ${shown} of ${total}` : '');
     }
     $('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
@@ -1448,6 +1409,14 @@
     // Selection (js/selection.js) asks each tab what a row is and what it can do to many
     DevDockViews.servers = {
       render: renderTable,
+      leave() {
+        tableBody.replaceChildren();
+        runtimePills.replaceChildren();
+        $('serverPatterns').querySelector('.patterns').replaceChildren();
+        patternSig = lastPillsKey = '';
+        emptyStateEl.replaceChildren();
+        portLayout = '';
+      },
       pick(key) {
         const p = allPorts.find(x => rowKey(x) === key);
         return p && { kind: 'server', name: `:${p.port} ${p.procName || p.runtimeName}`, ref: String(p.pid), cwd: hasProject(p) ? p.scriptPath : '', raw: p, facts: {
@@ -1655,7 +1624,7 @@ $('settingsBtn').addEventListener('click', openSettings);
       const [rtRes, stRes] = await Promise.all([fetch('/api/runtimes'), fetch('/api/settings')]);
       runtimeDefs = await rtRes.json();
       currentSettings = await stRes.json();
-      fetch('/api/editors').then(r => r.json()).then(list => { editors = list; lastFilteredKeys = ''; }).catch(() => {});
+      fetch('/api/editors').then(r => r.json()).then(list => { editors = list; }).catch(() => {});
 
       setTheme(currentSettings.theme || 'dark');
       groupingDepth = currentSettings.groupingDepth ?? 1;

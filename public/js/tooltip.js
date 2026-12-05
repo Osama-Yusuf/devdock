@@ -42,6 +42,7 @@ html[data-theme="light"] .tip { background: #1e293b; color: #f1f5f9; }
     target = el;
     timer = setTimeout(() => { tip.textContent = el.dataset.tip; tip.classList.add('show'); place(); }, 120);
   });
+  document.addEventListener('devdock:leave', hide);
   document.addEventListener('mousedown', hide);
   document.addEventListener('scroll', hide, true);
 })();

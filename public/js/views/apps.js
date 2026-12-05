@@ -28,6 +28,9 @@
   const open = new Set(); // pids of expanded rows
   const noIcon = new Set();
 
+  const PAGE_SIZE = 12;
+  const pidOf = a => a.pid;
+  let pageIndex = 0, order = [], scope = '';
   const data = () => DevDock.sourceData.apps || { apps: [] };
   const hit = (q, a) => !q || q.split(/\s+/).every(w => [a.name, a.bundleId, a.path, KIND_LABEL[a.kind], ...a.processes.map(p => p.name + ' ' + p.pid), ...a.ports].join(' ').toLowerCase().includes(w));
   const inFilter = (a, f) => f === 'system' ? a.system : !a.system && (f === 'all' || a.kind === f);
@@ -51,8 +54,7 @@
 
   const btn = (act, pid, icon, text, cls = '') => `<button class="${cls}" onclick="DevDockViews.apps.act('${act}', '${pid}')">${icon}${text}</button>`;
 
-  function rowHTML(a) {
-    const isOpen = open.has(a.pid) || state.allPids;
+  function rowHTML(a, isOpen, [own, services, started]) {
     const menu = [
       a.kind !== 'background' && btn('show', a.pid, ICON.show, 'Show'),
       a.path?.endsWith('.app') && btn('reveal', a.pid, ICON.finder, 'Show in Finder'),
@@ -62,8 +64,7 @@
       btn('quit', a.pid, ICON.quit, 'Quit', 'danger'),
       btn('forceQuit', a.pid, ICON.force, 'Force quit', 'danger'),
     ].filter(Boolean).join('');
-    return `<tr data-key="a:${a.pid}" class="${isOpen ? 'is-open' : ''}">
-      <td class="col-name"><span class="path-cell">
+    return `<td class="col-name"><span class="path-cell">
         <button class="app-twisty" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${isOpen ? 'Hide' : 'Show'} details and processes">${ICON.chev}</button>
         ${iconHTML(a)}<span class="trunc" title="${esc(a.path || a.name)}">${esc(a.name)}</span>
         ${a.front ? '<span class="chip chip-live" title="The app in front">front</span>' : ''}
@@ -71,19 +72,16 @@
         ${a.electron ? '<span class="chip chip-agent" title="Built on Electron">Electron</span>' : ''}
       </span></td>
       <td class="code col-user">${esc(a.version || '—')}</td>
-      <td><button class="link-btn code" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${a.processes.filter(p => p.own).length} of its own${a.processes.some(p => p.service) ? `, ${a.processes.filter(p => p.service).length} macOS services for it` : ''}${a.processes.some(p => !p.own && !p.service) ? `, ${a.processes.filter(p => !p.own && !p.service).length} it started` : ''}">${a.processes.length}</button></td>
+      <td><button class="link-btn code" onclick="DevDockViews.apps.toggle('${a.pid}')" title="${own} of its own${services ? `, ${services} macOS services for it` : ''}${started ? `, ${started} it started` : ''}">${a.processes.length}</button></td>
       <td>${a.ports.map(p => `<a href="http://localhost:${p}" target="_blank" class="code port-link">${p}</a>`).join(' ') || '<span class="code">—</span>'}</td>
-      <td class="code ${a.cpu >= 30 ? 'hot' : ''}">${a.cpu.toFixed(1)}%</td>
-      <td class="code ${a.memMB >= 1024 ? 'hot' : ''}" title="${esc(memWhy(a))}">${formatMem(a.memMB)}</td>
-      <td class="col-user">${a.launchedAt ? `<span title="${new Date(a.launchedAt).toLocaleString()}">${timeAgo(a.launchedAt)}</span>` : '<span class="code">—</span>'}</td>
+      <td class="code"></td><td class="code"></td>
+      <td class="col-user">${a.launchedAt ? `<span title="${new Date(a.launchedAt).toLocaleString()}"></span>` : '<span class="code">—</span>'}</td>
       <td class="actions-cell" style="text-align:right;"><button class="actions-trigger" onclick="event.stopPropagation();toggleActionsMenu('app-${a.pid}',this)">⋯</button><div class="actions-menu" id="menu-app-${a.pid}">${menu}</div></td>
-    </tr>${isOpen ? detailHTML(a) : ''}`;
+    `;
   }
 
   // what the memory column adds up, and what it leaves out
-  function memWhy(a) {
-    const mb = f => a.processes.filter(f).reduce((n, p) => n + p.memMB, 0);
-    const own = mb(p => p.own), svc = mb(p => p.service), started = mb(p => !p.own && !p.service);
+  function memWhy([own, svc, started]) {
     return `${formatMem(own)} its own processes` + (svc ? ` + ${formatMem(svc)} macOS services for it` : '') + (started ? `. Not counted: ${formatMem(started)} in what it started` : '');
   }
 
@@ -93,45 +91,133 @@
       ['Architecture', a.arch === 'ARM64' ? 'Apple silicon' : a.arch === 'x86_64' ? 'Intel (Rosetta)' : a.arch],
       ['Launched', a.launchedAt && new Date(a.launchedAt).toLocaleString()],
     ].filter(([, v]) => v);
-    return `<tr class="app-detail group-row"><td colspan="8">
+    return `<td colspan="8">
       <div class="app-facts">${facts.map(([k, v]) => `<div><span>${k}</span><code title="Click to copy" onclick="copyText(this.textContent, '${k}')">${esc(v)}</code></div>`).join('')}</div>
-      <table class="app-procs"><thead><tr><th>PID</th><th>Process</th><th>CPU</th><th>Memory</th><th>Started</th><th></th></tr></thead><tbody>
-      ${a.processes.map(p => `<tr class="${p.own || p.service ? '' : 'not-own'}">
+      <table class="app-procs"><thead><tr><th>PID</th><th>Process</th><th>CPU</th><th>Memory</th><th>Started</th><th></th></tr></thead><tbody data-live-slot>
+      </tbody></table>
+    </td>`;
+  }
+
+  function renderApp(row, a, expanded) {
+    const counts = [0, 0, 0], memory = [0, 0, 0];
+    for (const p of a.processes) {
+      const group = p.own ? 0 : p.service ? 1 : 2;
+      counts[group]++;
+      memory[group] += p.memMB;
+    }
+    const signature = JSON.stringify([a.name, a.path, a.kind, a.bundleId, a.hasIcon, noIcon.has(a.pid),
+      a.version, a.front, a.electron, a.ports, counts, a.launchedAt, expanded]);
+    if (signature !== row._signature) {
+      row.html = rowHTML(a, expanded, counts);
+      row._signature = signature;
+    }
+    const cpu = row.cells[4], mem = row.cells[5];
+    Live.text(cpu, a.cpu.toFixed(1) + '%');
+    cpu.classList.toggle('hot', a.cpu >= 30);
+    Live.text(mem, formatMem(a.memMB));
+    Live.attr(mem, 'title', memWhy(memory));
+    mem.classList.toggle('hot', a.memMB >= 1024);
+    if (a.launchedAt) Live.text(row.cells[6].firstElementChild, timeAgo(a.launchedAt));
+    row.classList.toggle('is-open', expanded);
+  }
+
+  function renderDetail(row, a) {
+    row.html = detailHTML(a);
+    const body = row.querySelector('tbody');
+    const list = Live.stableOrder(a.processes, [...body.rows].map(r => r._liveKey), pidOf);
+    Live.reconcile(body, list.map(p => [p.pid, p]), (tr, p) => {
+      tr ||= document.createElement('tr');
+      const signature = JSON.stringify([p.name, p.own, p.service]);
+      if (tr._signature !== signature) {
+        tr.classList.toggle('not-own', !p.own && !p.service);
+        tr.html = `
         <td class="code">${p.pid}</td>
         <td><span class="trunc">${esc(p.name)}</span>${p.pid === a.pid ? '<span class="chip">main</span>' : p.own ? '' : p.service ? '<span class="chip" title="A service macOS runs for this app alone, like WebKit\'s page, GPU and network processes. Counted in its memory">macOS service</span>' : '<span class="chip" title="Not part of the app: something it started, like a terminal\'s shell. Not counted in its memory">started by it</span>'}</td>
-        <td class="code">${p.cpu.toFixed(1)}%</td><td class="code">${formatMem(p.memMB)}</td>
-        <td>${p.startedAt ? timeAgo(p.startedAt) : '—'}</td>
-        <td class="app-proc-acts"><button onclick="DevDockViews.apps.killPid('${p.pid}', false)" title="SIGTERM: ask it to stop">Kill</button><button class="danger" onclick="DevDockViews.apps.killPid('${p.pid}', true)" title="SIGKILL: stop it now">Force</button></td>
-      </tr>`).join('')}
-      </tbody></table>
-    </td></tr>`;
+        <td class="code"></td><td class="code"></td><td></td>
+        <td class="app-proc-acts"><button onclick="DevDockViews.apps.killPid('${p.pid}', false)" title="SIGTERM: ask it to stop">Kill</button><button class="danger" onclick="DevDockViews.apps.killPid('${p.pid}', true)" title="SIGKILL: stop it now">Force</button></td>`;
+        tr._signature = signature;
+      }
+      Live.text(tr.cells[2], p.cpu.toFixed(1) + '%');
+      Live.text(tr.cells[3], formatMem(p.memMB));
+      Live.text(tr.cells[4], p.startedAt ? timeAgo(p.startedAt) : '—');
+      return tr;
+    });
+  }
+
+  function renderRows(body, list) {
+    const entries = [];
+    for (const a of list) {
+      entries.push(['a:' + a.pid, a]);
+      if (open.has(a.pid) || state.allPids) entries.push(['detail:' + a.pid, a]);
+    }
+    Live.reconcile(body, entries, (row, a, key) => {
+      row ||= document.createElement('tr');
+      if (key.startsWith('detail:')) {
+        Live.attr(row, 'class', 'app-detail group-row');
+        renderDetail(row, a);
+      } else {
+        row.dataset.key = key;
+        renderApp(row, a, open.has(a.pid) || state.allPids);
+      }
+      return row;
+    });
   }
 
   function render() {
+    if (DevDock.tab !== 'apps') return;
     const d = data();
+    const live = new Set(d.apps.map(a => a.pid));
+    for (const pid of open) if (!live.has(pid)) open.delete(pid);
+    for (const pid of noIcon) if (!live.has(pid)) noIcon.delete(pid);
     const q = searchInput.value.trim().toLowerCase();
     const mine = d.apps.filter(a => !a.system);
-    document.getElementById('viewStats').html = `
-      <div class="stat"><span class="stat-value">${mine.filter(a => a.kind === 'app').length}</span><span class="stat-label">apps</span></div>
-      <div class="stat"><span class="stat-value">${mine.filter(a => a.kind === 'menu').length}</span><span class="stat-label">menu bar</span></div>
-      <div class="stat"><span class="stat-value">${formatMem(mine.reduce((n, a) => n + a.memMB, 0))}</span><span class="stat-label">memory</span></div>`;
-    document.getElementById('viewTools').innerHTML = '';
+    const stats = document.getElementById('viewStats');
+    stats.html = `
+      <div class="stat"><span class="stat-value"></span><span class="stat-label">apps</span></div>
+      <div class="stat"><span class="stat-value"></span><span class="stat-label">menu bar</span></div>
+      <div class="stat"><span class="stat-value"></span><span class="stat-label">memory</span></div>`;
+    const [apps, menus, memory] = stats.querySelectorAll('.stat-value');
+    Live.text(apps, mine.filter(a => a.kind === 'app').length);
+    Live.text(menus, mine.filter(a => a.kind === 'menu').length);
+    Live.text(memory, formatMem(mine.reduce((n, a) => n + a.memMB, 0)));
     const f = FILTERS.some(([k]) => k === state.filter) ? state.filter : 'all';
     const base = d.apps.filter(a => inFilter(a, f));
     const patterns = DevDockPatterns.find('apps', base, a => `a:${a.pid}`, PATTERNS);
-    const list = DevDockPatterns.filter('apps', base.filter(a => hit(q, a)), a => `a:${a.pid}`).sort(SORTS[state.sort] || SORTS.mem);
+    const matches = DevDockPatterns.filter('apps', base.filter(a => hit(q, a)), a => `a:${a.pid}`);
+    const filterScope = JSON.stringify([f, q, DevDockPatterns.id('apps')]);
+    if (scope !== filterScope) { scope = filterScope; pageIndex = 0; order = []; }
+    // Rank on entry or a user sort. New arrivals follow the surviving apps so page
+    // navigation can cover the matches once even while CPU and memory ranks cross.
+    const list = Live.stableOrder(matches, order, pidOf, SORTS[state.sort] || SORTS.mem);
+    order = list.map(pidOf);
+    const page = Live.page(list, pageIndex, PAGE_SIZE);
+    pageIndex = page.index;
+    document.getElementById('viewTools').html = list.length ? `<div class="apps-pager">
+      <button class="hbtn" aria-label="Previous page" onclick="DevDockViews.apps.page(-1)" ${page.first <= 1 ? 'disabled' : ''}>Prev</button>
+      <span>${page.first}–${page.last} of ${list.length}</span>
+      <button class="hbtn" aria-label="Next page" onclick="DevDockViews.apps.page(1)" ${page.last === list.length ? 'disabled' : ''}>Next</button></div>` : '';
     setViewResult(list.length, base.length);
+    refreshExport();
     const th = (k, label, cls = '') => `<th class="${cls} sortable ${state.sort === k ? 'sorted' : ''}" onclick="DevDockViews.apps.sort('${k}')">${label}</th>`;
-    view.html = `
-      <div class="subbar">
+    const controls = `
         <div class="subtabs" role="tablist">${FILTERS.map(([k, label, tip], i) => `<button role="tab" aria-selected="${k === f}" aria-label="${label}" title="${label} \u00B7 ${tip}  \u2325${i + 1}" onclick="DevDockViews.apps.setFilter('${k}')">${KIND_SVG[k]}<span class="tab-label">${label}</span></button>`).join('')}</div>
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html('apps', patterns)}</div>` : ''}
         <button class="pattern subbar-action ${state.allPids ? 'active' : ''}" onclick="DevDockViews.apps.allPids()" title="Open every row to its processes">${state.allPids ? 'Hide' : 'Show'} all PIDs</button>
-      </div>
-      ${list.length ? `<div class="scroll"><table class="apps-table">
-        <thead><tr>${th('name', 'Name')}<th class="col-user">Version</th><th>PIDs</th><th>Ports</th>${th('cpu', 'CPU')}${th('mem', 'Memory')}<th class="col-user">Launched</th><th></th></tr></thead>
-        <tbody>${list.map(rowHTML).join('')}</tbody>
-      </table></div>` : !DevDock.sourceData.apps ? '<div class="empty-view">Looking for apps…</div>' : empty(f, q, base)}`;
+    `;
+    const header = `${th('name', 'Name')}<th class="col-user">Version</th><th>PIDs</th><th>Ports</th>${th('cpu', 'CPU')}${th('mem', 'Memory')}<th class="col-user">Launched</th><th></th>`;
+    if (!list.length) {
+      const message = DevDock.sourceData.apps ? empty(f, q, base) : '<div class="empty-view">Looking for apps…</div>';
+      view.html = `<div class="subbar">${controls}</div>${message}`;
+      return;
+    }
+    let table = view.querySelector('.apps-table');
+    if (!table) {
+      view.innerHTML = '<div class="subbar"></div><div class="scroll"><table class="apps-table"><thead><tr></tr></thead><tbody></tbody></table></div>';
+      table = view.querySelector('.apps-table');
+    }
+    view.firstElementChild.html = controls;
+    table.tHead.rows[0].html = header;
+    renderRows(table.tBodies[0], page.rows);
   }
 
   // A search hid everything: say so. A sub-tab with nothing in it: the full empty screen, with its own icon.
@@ -181,11 +267,23 @@
 
   DevDockViews.apps = {
     render, act, killPid,
+    leave() { order = []; noIcon.clear(); open.clear(); },
+    matchingKeys: () => order.map(pid => 'a:' + pid),
+    page(delta) { pageIndex += delta; render(); },
+    exportRows(countOnly) {
+      if (countOnly) return order.length;
+      const apps = new Map(data().apps.map(a => [a.pid, a]));
+      return { cols: ['Name', 'Version', 'PIDs', 'Ports', 'CPU', 'Memory', 'Launched'],
+        rows: order.map(pid => apps.get(pid)).filter(Boolean).map(a => [
+          a.name, a.version || '—', a.processes.length, a.ports.join(' ') || '—',
+          a.cpu.toFixed(1) + '%', formatMem(a.memMB), a.launchedAt ? timeAgo(a.launchedAt) : '—',
+        ]) };
+    },
     toggle(pid) { open.has(pid) ? open.delete(pid) : open.add(pid); render(); },
     allPids() { state.allPids = !state.allPids; open.clear(); save(); render(); },
     setFilter(f) { state.filter = f; save(); render(); },
-    sort(k) { state.sort = k; save(); render(); },
-    noIcon(pid) { if (!noIcon.has(pid)) { noIcon.add(pid); render(); } },
+    sort(k) { order = []; pageIndex = 0; state.sort = k; save(); render(); },
+    noIcon(pid) { if (DevDock.tab === 'apps' && !noIcon.has(pid)) { noIcon.add(pid); render(); } },
     // selection (js/selection.js)
     pick(key) {
       const a = byPid(key.slice(2));

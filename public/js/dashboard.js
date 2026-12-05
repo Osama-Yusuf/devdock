@@ -1320,7 +1320,11 @@
     tabButtons.forEach(button => tabResize.observe(button));
     const header = $('dashboardHeader');
     // Sticky offsets (thead, scroll-padding) sit below the nav.
-    new ResizeObserver(() => document.documentElement.style.setProperty('--nav-height', header.offsetHeight + 'px')).observe(header);
+    let navHeight;
+    new ResizeObserver(([entry]) => {
+      const h = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? header.offsetHeight);
+      if (h !== navHeight) document.documentElement.style.setProperty('--nav-height', (navHeight = h) + 'px');
+    }).observe(header, { box: 'border-box' });
     new IntersectionObserver(([entry]) => {
       header.classList.toggle('is-scrolled', !entry.isIntersecting);
     }).observe($('navSentinel'));
@@ -1373,7 +1377,7 @@
     }
     setInterval(() => sweep(Date.now()), 60_000); // an idle dashboard still lets go
     let revealTimer;
-    function setTab(next, active = document.activeElement) {
+    function setTab(next, active = document.activeElement, keepTabFocus = false) {
       if (!TABS.includes(next)) return;
       const button = tabButtons.find(b => b.dataset.tab === next);
       if (selectedTab !== button) {
@@ -1427,7 +1431,7 @@
         const state = tabState[next];
         const focused = document.activeElement;
         const tabFocused = tabList.contains(focused);
-        if (state.focus?.isConnected && !tabList.contains(active) && (!focused || focused === document.body || tabFocused)) {
+        if (state.focus?.isConnected && !keepTabFocus && (!focused || focused === document.body || tabFocused)) {
           state.focus.focus({ preventScroll: true });
           if (state.caret) searchInput.setSelectionRange(...state.caret);
         } else if (active === searchInput && (!focused || focused === document.body)) {
@@ -1491,7 +1495,8 @@
     tabList.addEventListener('pointerdown', () => { beforeTabClick = document.activeElement && new WeakRef(document.activeElement); });
     tabList.addEventListener('click', e => {
       const button = e.target.closest('[data-tab]');
-      if (button) setTab(button.dataset.tab, e.detail ? beforeTabClick?.deref() : undefined);
+      // detail 0 = Enter/Space: keyboard activation keeps focus on the tab.
+      if (button) setTab(button.dataset.tab, e.detail ? beforeTabClick?.deref() : undefined, !e.detail);
       beforeTabClick = null;
     });
     tabList.addEventListener('keydown', e => {
@@ -1507,7 +1512,7 @@
         default: return;
       }
       e.preventDefault();
-      setTab(tabButtons[next].dataset.tab);
+      tabButtons[next].focus(); // manual activation: Enter or Space selects
     });
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
     async function sourceAction(source, action, params, onError) {

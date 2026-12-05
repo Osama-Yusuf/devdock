@@ -1608,7 +1608,7 @@ test('the tab pill follows setTab and the header compacts once the sentinel scro
   assert.ok(!header.classList.contains('is-scrolled'));
 });
 
-test('arrow keys between tabs keep focus in the tablist over a saved view focus', () => {
+test('arrows move tab focus; keyboard activation keeps focus in the tablist over a saved view focus', () => {
   const { document, run } = dashboard();
   const search = document.getElementById('searchInput');
   run("setTab('servers')");
@@ -1616,6 +1616,11 @@ test('arrow keys between tabs keep focus in the tablist over a saved view focus'
   run("setTab('home')");
   const tabs = document.querySelectorAll('#tabs [role="tab"]');
   tabs[0].focus();
-  document.getElementById('tabs').dispatchEvent({ type: 'keydown', key: 'ArrowRight', target: tabs[0], preventDefault() {} });
+  const tabList = document.getElementById('tabs');
+  tabList.dispatchEvent({ type: 'keydown', key: 'ArrowRight', target: tabs[0], preventDefault() {} });
+  assert.equal(document.activeElement, tabs[1]);
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'false', 'arrows only move focus');
+  tabList.dispatchEvent({ type: 'click', detail: 0, target: tabs[1] }); // Enter or Space
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
   assert.equal(document.activeElement, tabs[1]);
 });

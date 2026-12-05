@@ -75,7 +75,6 @@
     /* ── Header ─────────────────────────────── */
     #navSentinel { position: absolute; top: 0; width: 1px; height: 1px; pointer-events: none; }
     .card-header {
-      --tab-padding-y: 8px;
       position: sticky;
       top: var(--titlebar-height);
       z-index: 55; /* above in-content badges and menus (50), below floating bars and modals */
@@ -91,11 +90,10 @@
       border-bottom: 1px solid transparent;
       transition: padding-block 180ms ease, margin-bottom 180ms ease, border-color 180ms ease;
     }
-    /* Compact loses 18px (12+6 padding, 2x3 tab padding); margin gives it back so in-flow height is constant. */
+    /* Rows are a fixed 36px, so compact only loses 2x6px padding; margin gives it back to keep in-flow height constant. */
     .card-header.is-scrolled {
-      --tab-padding-y: 5px;
       padding-block: 6px;
-      margin-bottom: 34px;
+      margin-bottom: 28px;
       border-bottom-color: var(--border);
     }
     .card-header .stats-left { grid-column: 3; grid-row: 1; min-width: 0; }
@@ -310,7 +308,7 @@
     }
 
     thead {
-      background: var(--bg-group); position: sticky; top: calc(var(--titlebar-height) + var(--nav-height, 0px)); z-index: 2;
+      background: var(--bg-group); position: sticky; top: 0; z-index: 2;
     }
 
     th, td {
@@ -650,7 +648,8 @@
     /* ── Grouped view: each project is its own card with air between ── */
     .scroll.grouped { background: none; border: none; border-radius: 0; overflow: visible; }
     /* header becomes its own bar so it stays readable above the cards */
-    .scroll.grouped thead { background: var(--bg-deep); }
+    /* Only grouped tables overflow visibly, so only their thead sticks to the viewport, under the nav. */
+    .scroll.grouped thead { background: var(--bg-deep); top: calc(var(--titlebar-height) + var(--nav-height, 0px)); }
     .scroll.grouped th {
       background: var(--bg-group); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
     }
@@ -976,7 +975,10 @@
       background: linear-gradient(155deg, var(--bg-input), var(--bg-deep));
       box-shadow: inset 0 1px 2px #0001;
     }
-    .tabs { position: relative; isolation: isolate; }
+    .icon-group, .tabs { box-sizing: border-box; height: 36px; }
+    /* Narrow windows scroll the tab track instead of the page. */
+    .tabs { position: relative; isolation: isolate; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab-indicator {
       position: absolute; z-index: -1; inset: 3px auto 3px 0; border-radius: inherit;
       background: linear-gradient(155deg, var(--bg-surface), var(--bg-hover));
@@ -986,11 +988,12 @@
     .tab-indicator.placed { transition: transform 180ms cubic-bezier(.2,.8,.2,1), width 180ms cubic-bezier(.2,.8,.2,1); }
     .icon-group .btn-icon, .tabs button {
       display: inline-flex; justify-content: center; align-items: center;
-      width: auto; min-width: 34px; height: auto; padding: var(--tab-padding-y) 9px;
+      width: auto; min-width: 34px; height: 28px; padding: 0 9px; flex: none;
       border: 0; border-radius: 2rem; background: transparent; cursor: pointer;
       color: var(--text-muted); line-height: 16px;
-      transition: padding-block 180ms ease, color 180ms ease, background-color 180ms ease;
+      transition: color 180ms ease, background-color 180ms ease;
     }
+    .icon-group .btn-icon svg, .tabs button > svg { display: block; }
     .tabs button { gap: 6px; font-family: inherit; font-size: .8rem; font-weight: 550; }
     .icon-group .btn-icon:hover, .tabs button:not([aria-selected="true"]):hover { background: var(--bg-hover); color: var(--text); }
     .tabs button[aria-selected="true"] { color: var(--text); }

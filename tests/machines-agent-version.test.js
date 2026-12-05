@@ -5,10 +5,10 @@ const { runInNewContext } = require('node:vm');
 
 function renderSettings(agentVersion, latestAgentVersion) {
   const machine = { id: 'test', status: 'online', snap: { version: agentVersion, uptime: 60 } };
-  return renderMachineSettings(machine, latestAgentVersion);
+  return openMachineSettings(machine, latestAgentVersion).view.html;
 }
 
-function renderMachineSettings(machine, latestAgentVersion) {
+function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const elements = {
     machinesView: { contains: () => false },
     appVersion: { textContent: '9.0.0' },
@@ -16,8 +16,9 @@ function renderMachineSettings(machine, latestAgentVersion) {
     viewTools: {},
   };
   const views = {};
+  const source = { machines: [machine], latestAgentVersion };
   runInNewContext(readFileSync(require.resolve('../public/js/views/machines.js'), 'utf8'), {
-    DevDock: { tab: 'machines', sourceData: { machines: { machines: [machine], latestAgentVersion } } },
+    DevDock: { tab: 'machines', sourceData: { machines: source } },
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },
@@ -26,9 +27,10 @@ function renderMachineSettings(machine, latestAgentVersion) {
     esc: String,
     timeAgo: String,
     setViewResult() {},
+    ...globals,
   });
   views.machines.open(machine.id);
-  return elements.machinesView.html;
+  return { view: elements.machinesView, actions: views.machines, source };
 }
 
 test('a newer desktop release alone does not flag the agent', () => {
@@ -56,5 +58,22 @@ test('demo settings offer the agent update action', () => {
   const { machines, latestAgentVersion } = require('../src-tauri/src/demo.json').machines;
   const machine = machines.find(m => m.snap?.updater && m.scope?.actions && m.status === 'online');
   assert.ok(machine);
-  assert.match(renderMachineSettings(machine, latestAgentVersion), /data-a="agent-update"/);
+  assert.match(openMachineSettings(machine, latestAgentVersion).view.html, /data-a="agent-update"/);
+});
+
+test('reaching the requested version leaves a newer release available', async () => {
+  const machine = { id: 'test', status: 'online', snap: { version: '1.0', uptime: 60 } };
+  let now = 0;
+  const { view, actions, source } = openMachineSettings(machine, '1.1', {
+    Date: class extends Date { static now() { return now; } },
+    closeAllMenus() {}, sourceAction: async () => true, setTimeout() {},
+  });
+  const pending = actions.act({ dataset: { id: machine.id, a: 'agent-update' }, classList: { add() {}, remove() {} } });
+  source.latestAgentVersion = '1.2';
+  await pending;
+  assert.match(view.html, /v1\.0 · Updating…/);
+  now += 180000;
+  machine.snap.version = '1.1';
+  actions.open(machine.id);
+  assert.match(view.html, /v1\.1 · Update available/);
 });

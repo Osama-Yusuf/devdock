@@ -242,22 +242,24 @@ struct AgentReleaseCache {
 
 impl AgentReleaseCache {
     fn poll(&mut self, now: i64) -> (Option<String>, bool) {
-        let version = self.release.as_ref().filter(|(_, expires)| now < *expires).map(|(v, _)| v.clone());
+        if self.release.as_ref().is_some_and(|(_, expires)| now >= *expires) { self.release = None; }
+        let version = self.release.as_ref().map(|(v, _)| v.clone());
         let refresh = !self.refreshing && now >= self.refresh_at;
         if refresh { self.refreshing = true; }
         (version, refresh)
     }
 
     fn store(&mut self, manifest: Option<Value>, now: i64) {
-        self.release = manifest.and_then(|m| {
+        if let Some((version, expires)) = manifest.and_then(|m| {
             let date = OffsetDateTime::parse(m["expires"].as_str()?, &Rfc3339).ok()?;
             let expires = (date.unix_timestamp_nanos() / 1_000_000) as i64;
             (now < expires).then_some((m["version"].as_str()?.to_owned(), expires))
-        });
-        self.refresh_at = match &self.release {
-            Some((_, expires)) => (*expires).min(now + 6 * 3_600_000),
-            None => now + 300_000,
-        };
+        }) {
+            self.release = Some((version, expires));
+            self.refresh_at = expires.min(now + 6 * 3_600_000);
+        } else {
+            self.refresh_at = now + 300_000;
+        }
         self.refreshing = false;
     }
 }
@@ -1101,6 +1103,20 @@ mod tests {
         assert_eq!(cache.poll(six_hours), (Some("1.2".into()), true));
         assert_eq!(cache.poll(six_hours + 3_000), (Some("1.2".into()), false));
         assert_eq!(cache.poll(24 * 3_600_000), (None, false));
+    }
+
+    #[test]
+    fn failed_refresh_retries_after_backoff_and_preserves_release_until_expiry() {
+        let mut cache = AgentReleaseCache::default();
+        let six_hours = 6 * 3_600_000;
+        cache.store(Some(json!({"version": "1.2", "expires": "1970-01-01T06:06:00Z"})), 0);
+        assert_eq!(cache.poll(six_hours), (Some("1.2".into()), true));
+        cache.store(None, six_hours);
+        assert_eq!(cache.poll(six_hours + 299_999), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(six_hours + 300_000), (Some("1.2".into()), true));
+        cache.store(Some(json!({"expires": "bad"})), six_hours + 300_000);
+        assert_eq!(cache.poll(six_hours + 359_999), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(six_hours + 360_000), (None, false));
     }
 
     #[test]

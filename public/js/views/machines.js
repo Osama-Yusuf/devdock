@@ -874,13 +874,15 @@
     const s = m.snap;
     if (!s?.version) return '';
     const order = compareAgentVersions(s.version, data().latestAgentVersion);
+    const targetOrder = compareAgentVersions(s.version, updateRequests.get(m.id)?.targetVersion);
+    if (targetOrder !== null && targetOrder >= 0) updateRequests.delete(m.id);
     let status = '';
-    if (order !== null) {
-      if (order >= 0) updateRequests.delete(m.id);
-      else if (updateRequests.has(m.id) && Date.now() - updateRequests.get(m.id) < 180000) status = 'Updating…';
+    if (order === -1) {
+      const request = updateRequests.get(m.id);
+      if (request && Date.now() - request.startedAt < 180000) status = 'Updating…';
       else {
-        status = updateRequests.has(m.id) ? "Update didn't finish" : 'Update available';
-        if (updateRequests.has(m.id) && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
+        status = request ? "Update didn't finish" : 'Update available';
+        if (request && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
         status += s.updater && canAct(m) ? ' ' + signed(m, 'agent-update', '', '', ICON.update, 'Update agent', 'link-btn')
           : ' · <code>sudo /usr/local/bin/devdock-agent update</code> ' + copyItem('sudo /usr/local/bin/devdock-agent update', 'command');
       }
@@ -1099,11 +1101,12 @@
     async act(btn) {
       closeAllMenus();
       const { id, a: action, t: target, l: label } = btn.dataset;
+      const targetVersion = action === 'agent-update' ? data().latestAgentVersion : null;
       btn.classList.add('busy');
       const r = await sourceAction('machines', 'act', { id, action, target, label });
       btn.classList.remove('busy');
       if (r && action === 'agent-update') {
-        updateRequests.set(id, Date.now());
+        updateRequests.set(id, { targetVersion, startedAt: Date.now() });
         setTimeout(() => { if (updateRequests.has(id) && DevDock.tab === 'machines' && openId === id) render(); }, 180000);
         if (DevDock.tab === 'machines' && openId === id) render();
       } else if (r) showToast(`Done: ${label}`, 'success');

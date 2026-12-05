@@ -2,7 +2,9 @@
 //! Every cleanup is listed with its exact path or command, size and what happens after,
 //! and nothing runs until the page asks for that one item. Caches that rebuild themselves
 //! are deleted (that's what frees the space); anything else goes to the Trash.
+mod hidden;
 mod tool;
+use hidden::{Skipped, Snapshots};
 
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
@@ -52,6 +54,7 @@ const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Library/Mobile D
 #[derive(Default)]
 pub struct Storage {
     prog: Arc<Progress>,
+    snapshot_lock: tokio::sync::Mutex<()>,
     tools: tool::Tools,
     st: Mutex<St>,
     /// the map changed since it was saved (a clean took something off it)
@@ -84,7 +87,8 @@ struct St {
     at: i64,
     tree: Option<Arc<Tree>>,
     items: Vec<Item>,
-    snapshots: usize,
+    snapshots: Snapshots,
+    skipped: Option<Skipped>,
     /// the whole scan's size, kept while the map itself is let go
     scanned: Option<u64>,
     disk: Option<(i64, Value)>,
@@ -137,6 +141,11 @@ async fn running(c: &Ctx) -> Vec<(String, String)> {
 
 impl Storage {
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
+        if c.demo {
+            let mut sample = crate::demo::get("storage");
+            sample["scan"]["at"] = json!(*self.since.get_or_init(now_ms) - 300_000);
+            return Ok(sample);
+        }
         self.since.get_or_init(now_ms);
         self.restore();
         let disk = self.disk().await;
@@ -149,7 +158,8 @@ impl Storage {
             "demo": c.demo,
             "home": home(),
             "scan": { "running": st.running, "files": files, "bytes": bytes, "started": st.started, "took": st.took, "at": st.at, "scanned": scanned },
-            "snapshots": st.snapshots,
+            "snapshots": st.snapshots.count,
+            "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
         }))
     }
@@ -158,6 +168,12 @@ impl Storage {
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
+            "scan" | "stop" if c.demo => Ok(json!({})),
+            "tree" if c.demo => {
+                let t = crate::demo::get("storageTree");
+                if matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that folder")) }
+            }
+            "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" => self.start(),
             "stop" => { self.prog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
             "tree" => {
@@ -242,6 +258,30 @@ impl Storage {
             }
             _ => Err(super::unknown()),
         }
+    }
+
+    async fn thin_snapshots(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        const BYTES: u64 = 1_000_000_000;
+        if c.demo || cfg!(test) || std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some() {
+            return Err(ApiErr::bad("Snapshot thinning is unavailable on this disk"));
+        }
+        if p["confirmed"] != true || p["bytes"].as_u64() != Some(BYTES) {
+            return Err(ApiErr::bad("Confirm the amount to request first"));
+        }
+        let _lock = self.snapshot_lock.try_lock().map_err(|_| ApiErr::bad("A snapshot operation is already running"))?;
+        if self.st.lock().unwrap().snapshots.count.unwrap_or(0) == 0 {
+            return Err(ApiErr::gone("No Time Machine snapshots in the scan"));
+        }
+        let out = run("/usr/bin/tmutil", &["thinlocalsnapshots", "/", &BYTES.to_string(), "4"], Duration::from_secs(120)).await;
+        let snapshots = Snapshots::read().await;
+        let mut st = self.st.lock().unwrap();
+        st.snapshots = snapshots;
+        st.disk = None;
+        if out.code != 0 {
+            let message = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            return Err(ApiErr::bad(format!("Time Machine could not thin snapshots (exit {}): {message}", out.code)));
+        }
+        Ok(json!({}))
     }
 
     /// Every installed app, its size, last use and leftovers (sized), apps you have open marked
@@ -339,25 +379,36 @@ impl Storage {
         tokio::spawn(async move {
             let me = &c.sources.storage;
             let h = home().to_string_lossy().into_owned();
-            let skip: Vec<String> = if full_disk_access() { vec![] } else { ASKS.iter().map(|s| format!("{DATA}{h}/{s}")).collect() };
             // tests point this at a folder of their own, so nothing real is ever offered
             let root = std::env::var("DEVDOCK_STORAGE_ROOT").unwrap_or(DATA.into());
+            let prefix = if root == DATA { DATA } else { "" };
+            let skip: Vec<String> = if full_disk_access() { vec![] } else { ASKS.iter().map(|s| format!("{prefix}{h}/{s}")).collect() };
+            let previous = me.tree(c).await;
             let tree = tokio::task::spawn_blocking(move || {
                 let mut t = walk::walk(&root, &skip, &prog);
                 if root == DATA { t.show = String::new(); }
+                if let Some(old) = previous { hidden::estimate_folders(&mut t, &old); }
                 t
             }).await.ok();
             let stopped = me.prog.stop.load(Ordering::Relaxed);
             let tree = tree.filter(|_| !stopped).map(Arc::new);
             if tree.is_none() { me.week.store(false, Ordering::Relaxed); } // a weekly clean waits for next week, not the next scan
             let items = match &tree { Some(t) => me.list(c, t, now_ms()).await, None => vec![] };
-            let snaps = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(10)).await.stdout.lines().filter(|l| l.contains("com.apple")).count();
+            let _lock = me.snapshot_lock.lock().await;
+            let snaps = if tree.is_some() { Snapshots::read().await } else { Snapshots::default() };
+            let skipped = tree.as_ref().and_then(|t| t.denied.as_ref()).map(|paths| Skipped::from_paths(paths, &home()));
             {
                 let mut st = me.st.lock().unwrap();
                 st.running = false;
-                if let Some(t) = tree { (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, now_ms(), now_ms() - st.started, snaps); me.used.store(now_ms(), Ordering::Relaxed); }
+                if let Some(t) = tree {
+                    st.skipped = skipped;
+                    (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) =
+                        (Some(t.nodes[0].size), Some(t), items, now_ms(), now_ms() - st.started, snaps);
+                    me.used.store(now_ms(), Ordering::Relaxed);
+                }
                 st.disk = None;
             }
+            drop(_lock);
             c.sources.poke("storage");
             me.save(c).await;
         });
@@ -433,32 +484,35 @@ impl Storage {
         tokio::spawn(async move {
             let me = &c.sources.storage;
             let f = c.data.join(MAP);
-            let Some((t, [at, took, snaps])) = tokio::task::spawn_blocking(move || Tree::load(&f)).await.ok().flatten() else { return };
+            let Some((t, [at, took, _])) = tokio::task::spawn_blocking(move || Tree::load(&f)).await.ok().flatten() else { return };
             let t = Arc::new(t);
             // judged as of the scan, not today: what you worked on since shows its age then, and a
             // project that only crossed the stale line while DevDock was closed isn't picked for you
             let items = me.list(c, &t, at).await;
-            if me.restored(&c.data, t, items, at, took, snaps as usize) { c.sources.poke("storage"); }
+            let _lock = me.snapshot_lock.lock().await;
+            let snaps = Snapshots::read().await;
+            if me.restored(&c.data, t, items, at, took, snaps) { c.sources.poke("storage"); }
         });
     }
 
     /// The saved scan in place, unless a scan of your own got there first. Read for the totals and
     /// the clean list, not looked at: the map goes at the next check unless the page asks for it
     /// (reading it back takes ~30 ms)
-    fn restored(&self, data: &Path, t: Arc<Tree>, mut items: Vec<Item>, at: i64, took: i64, snapshots: usize) -> bool {
+    fn restored(&self, data: &Path, t: Arc<Tree>, mut items: Vec<Item>, at: i64, took: i64, snapshots: Snapshots) -> bool {
         let mut st = self.st.lock().unwrap();
         if st.running || st.at != 0 { return false; }
         let Ok(marks) = rescan_marks(data) else { return false };
         for item in &mut items {
             if marks.get(&item.id).is_some_and(|marked| *marked >= at) { item.require_rescan(); }
         }
+        st.skipped = t.denied.as_ref().map(|paths| Skipped::from_paths(paths, &home()));
         (st.scanned, st.tree, st.items, st.at, st.took, st.snapshots) = (Some(t.nodes[0].size), Some(t), items, at, took, snapshots);
         true
     }
 
     async fn save(&self, c: &Ctx) {
         self.dirty.store(false, Ordering::Relaxed);
-        let (t, meta) = { let st = self.st.lock().unwrap(); (st.tree.clone(), [st.at, st.took, st.snapshots as i64]) };
+        let (t, meta) = { let st = self.st.lock().unwrap(); (st.tree.clone(), [st.at, st.took, st.snapshots.count.unwrap_or(0) as i64]) };
         let (Some(t), f) = (t, c.data.join(MAP)) else { return };
         // one writer at a time: a scan ending and a clean's delayed save share the temp file
         static SAVING: Mutex<()> = Mutex::new(());
@@ -1092,13 +1146,13 @@ mod tests {
     #[test]
     fn a_map_nobody_looked_at_goes_at_the_next_check() {
         let s = Storage::default();
-        let map = || Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into() });
+        let map = || Arc::new(Tree { nodes: vec![crate::walk::Node { size: 7, ..Default::default() }], show: "/".into(), denied: None });
         let data = home().join("empty-data");
-        assert!(s.restored(&data, map(), vec![], 1, 2, 0)); // what launch reads back
+        assert!(s.restored(&data, map(), vec![], 1, 2, Snapshots::default())); // what launch reads back
         s.let_go();
         assert!(s.st.lock().unwrap().tree.is_none());
         assert_eq!(s.st.lock().unwrap().scanned, Some(7)); // the total stays for the page
-        assert!(!s.restored(&data, map(), vec![], 1, 2, 0)); // not over a scan already in place
+        assert!(!s.restored(&data, map(), vec![], 1, 2, Snapshots::default())); // not over a scan already in place
         s.st.lock().unwrap().tree = Some(map());
         s.used.store(now_ms(), Ordering::Relaxed); // the page asked for it
         s.let_go();

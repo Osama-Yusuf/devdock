@@ -524,10 +524,10 @@ fn rescan_block_survives_restore_until_a_new_scan() {
             .save(&snapshot, [at, 1, 0]).unwrap();
     };
     let restore = || {
-        let (tree, [at, took, snaps]) = Tree::load(&snapshot).unwrap();
+        let (tree, [at, took, _]) = Tree::load(&snapshot).unwrap();
         let items = findings(&tree, h.to_str().unwrap(), at, &[], |bin| bin == "uv");
         let storage = Storage::default();
-        assert!(storage.restored(&c.data, Arc::new(tree), items, at, took, snaps as usize));
+        assert!(storage.restored(&c.data, Arc::new(tree), items, at, took, Snapshots::default()));
         storage
     };
 

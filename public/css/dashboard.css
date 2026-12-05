@@ -2115,7 +2115,17 @@
     .st-gauge-mid span { font-size: .7rem; color: var(--text-dim); }
     .st-hero-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
     .st-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .76rem; color: var(--text-muted); }
-    .st-legend span { display: inline-flex; align-items: center; gap: 7px; }
+    .st-gauge-mid { pointer-events: none; }
+    .st-gauge [data-act="hidden"] { cursor: pointer; }
+    .st-legend button, .st-hidden-toggle { border: 0; padding: 0; font: inherit; color: inherit; background: none; cursor: pointer; }
+    .st-legend button:hover { color: var(--accent); }
+    .st-hidden-toggle { width: 100%; text-align: left; }
+    .st-hidden-toggle .st-row-sub { display: block; }
+    .st-hidden-details { grid-column: 1 / -1; }
+    .st-hidden-details .st-hidden-part { grid-template-columns: 1fr auto; }
+    .st-hidden-part .st-row-sub { white-space: normal; overflow-wrap: anywhere; }
+    .st-hidden-part .hbtn { margin-top: 6px; }
+    .st-legend button, .st-legend span { display: inline-flex; align-items: center; gap: 7px; }
     .st-legend i { width: 9px; height: 9px; border-radius: 3px; }
     .st-legend b { font-weight: 600; color: var(--text); }
     .st-stripe { background: repeating-linear-gradient(45deg, var(--accent) 0 2px, transparent 2px 4px); outline: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }

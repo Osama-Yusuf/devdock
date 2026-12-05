@@ -637,7 +637,7 @@ impl Machines {
                 let id = p.str_of("id");
                 let m = find(&mut list, id)?;
                 let token = p.str_of("token").trim();
-                if !re("^[0-9a-f]{64}$").is_match(token) { return Err(bad("Paste the 64-character code `sudo devdock-agent pair` printed")); }
+                if !re("^[0-9a-f]{64}$").is_match(token) { return Err(bad("Paste the 64-character code `sudo /usr/local/bin/devdock-agent pair` printed")); }
                 let o = m.as_object_mut().unwrap();
                 o.insert("token".into(), json!(token));
                 for k in ["agentFp", "agentCert", "pairedAt"] { o.remove(k); }

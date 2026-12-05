@@ -200,11 +200,11 @@ func (a *Agent) pair(w http.ResponseWriter, r *http.Request) {
 	defer a.pairMu.Unlock()
 	p := loadPairing(a.p.State)
 	if p.Paired {
-		reply(w, 409, map[string]any{"error": "already paired; run `sudo devdock-agent pair` on this machine to pair again"})
+		reply(w, 409, map[string]any{"error": "already paired; run `sudo " + a.p.Bin + " pair` on this machine to pair again"})
 		return
 	}
 	if p.Token == "" || time.Now().After(p.Expires) {
-		reply(w, 410, map[string]any{"error": "pairing code expired; run `sudo devdock-agent pair` on this machine for a new one"})
+		reply(w, 410, map[string]any{"error": "pairing code expired; run `sudo " + a.p.Bin + " pair` on this machine for a new one"})
 		return
 	}
 	var body struct {

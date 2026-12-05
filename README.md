@@ -124,3 +124,31 @@ npm run build:mac    # build DevDock.app and the .dmg into src-tauri/target/rele
 The screenshots come from demo mode, which runs the real UI on seeded data: `DEVDOCK_DEMO=1 DEVDOCK_PORT=4010 cargo run -- serve` in `src-tauri`, then open the link it prints (it carries the key the API needs). Use `serve` only for that: in a browser, every other server on 127.0.0.1 is sent the key cookie too.
 
 A Rust backend (axum, reading processes straight from macOS) in a Tauri shell, plain HTML, CSS and JavaScript on the front. Releases are built with `scripts/release.sh`; the app updates itself from the `latest.json` on the latest GitHub release.
+
+### Local performance check
+
+On macOS, run `npm run perfcheck` before opening a PR. It compares a release built from your working tree with the merge-base of `HEAD` and your local `origin/main`. Use `--base <ref>` to compare with a specific commit or branch tip. The harness prepares both releases with the CI build steps and caches the base binary by commit, Rust toolchain and build environment (including Cargo target, profile and flags) in `.perfcheck/`.
+
+```sh
+npm run perfcheck                     # two runs per side, about 36 min
+npm run perfcheck -- --quick           # one run per side, about 12 min
+npm run perfcheck -- --long            # tab cycle only, one run per side, about 30 min
+npm run perfcheck -- --base main --runs 3 --peak 30
+npm run perfcheck -- --self-test       # offline checks, including fixture DOM counts
+npm run perfcheck -- --self-test-live src-tauri/target/release/devdock  # live DOM counts
+```
+
+Estimates assume eight shared tabs and exclude build time. Each build gets a throwaway first launch. Each measured scenario then opens a fresh demo server and WKWebView with temporary data and settings. Sampling waits for a visible page and populated content on each tab. Quick and default visit each shared main tab separately, then cycle through them every two seconds. Base and head alternate going first. Long mode profiles only the tab cycle, measuring base and then head once each by default.
+
+The probe discards the first 16 seconds of each quick profile, 24 seconds by default, or 32 seconds with `--long`. It then samples the combined physical footprint and CPU of the server and WebContent once per second. Quick and default hold each tab for another 16 and 32 seconds respectively. The tab cycle runs for at least four full rotations so both end quartiles include a full rotation. Each long run measures 12 minutes after warm-up. The two measured runs and two discarded launches total 26 minutes 16 seconds of scheduled probe time. Allow about 30 minutes with launch and sampling overhead.
+
+**Growth MB** is the median footprint in the last quarter of the measured time minus the median in the first quarter. Growth uses post-GC samples, collected every two seconds in quick/default and every 15 seconds in long mode, including both endpoints. Long mode fits MB/h as the median of all pairwise slopes between those samples using their actual timestamps. It requires at least 600 seconds between the first and last post-GC sample. Short profiles show `<10 min` in the MB/h column.
+
+The report shows base, head, and head-minus-base deltas using medians across runs. A scenario fails (exit 1) when a gated delta exceeds its configured limit. Peak footprint and CPU use all post-warm-up samples. Peak CPU, per-process CPU and final DOM node counts are informational. One MB is 1,048,576 bytes.
+
+| Flag | Environment variable | Default allowed head-minus-base increase |
+|---|---|---|
+| `--growth` | `PERFCHECK_GROWTH` | 8 MB in footprint growth (quick/default) |
+| `--slope` | `PERFCHECK_SLOPE` | 5 MB/h in post-GC footprint growth rate (long) |
+| `--peak` | `PERFCHECK_PEAK` | 20 MB in the peak combined footprint |
+| `--avg-cpu` | `PERFCHECK_AVG_CPU` | 5 percentage points in average combined CPU, where 100% is one core |

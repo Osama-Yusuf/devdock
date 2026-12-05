@@ -36,6 +36,7 @@ function dashboard() {
     }
   }
   class Observer {
+    constructor(callback) { this.callback = callback; }
     observe(node) { observations.add(this); (this.targets ||= new Set()).add(node); }
     disconnect() { observations.delete(this); this.targets?.clear(); }
   }
@@ -180,7 +181,7 @@ function dashboard() {
     performance, devicePixelRatio: 1, matchMedia: () => ({ matches: false }),
     localStorage: { getItem: () => null, setItem() {} }, scrollX: 0, scrollY: 0, scrollTo(x, y) { context.scrollX = x; context.scrollY = y; },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
-    MutationObserver: Observer, ResizeObserver: Observer, AbortController, Event, CustomEvent,
+    MutationObserver: Observer, ResizeObserver: Observer, IntersectionObserver: Observer, AbortController, Event, CustomEvent,
     setTimeout: schedule('timeout'), setInterval: schedule('interval'), requestAnimationFrame: schedule('frame'),
     clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
     cancelAnimationFrame: id => timers.delete(id), queueMicrotask,
@@ -210,7 +211,7 @@ function dashboard() {
     frames: [...timers.values()].filter(t => t.type === 'frame').length,
     sizes: collections.map(c => c.size),
   });
-  return { context, document, replies, counts, run, timers };
+  return { context, document, replies, counts, run, timers, observations };
 }
 
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
@@ -280,7 +281,7 @@ test('repeated dashboard tab visits retain DOM, suspend work and release expired
       }
       if (tab === 'storage') {
         assert.equal(root.querySelectorAll('.st-row').length, 2);
-        assert.equal(counts().observers, 1, 'only the canvas is observed');
+        assert.equal(counts().observers, 3, 'only the canvas is observed, besides the two nav observers');
         assert.ok(counts().intervals > baseline.intervals);
         checkRetained(1, root.querySelector('.bin'));
         checkRetained(2, root.querySelector('#stCanvas'));
@@ -1586,4 +1587,23 @@ test('reopening Vitals after a suspend re-adds its listeners', async () => {
   document.dispatchEvent({ type: 'visibilitychange' });
   await settle();
   assert.equal(polls, 1, 'visibilitychange listener is back');
+});
+
+test('the tab pill follows setTab and the header compacts once the sentinel scrolls away', () => {
+  const { document, run, observations } = dashboard();
+  const tabs = document.querySelectorAll('#tabs [role="tab"]');
+  tabs.forEach((tab, i) => Object.assign(tab, { offsetLeft: i * 50, offsetWidth: 40 + i }));
+  const indicator = document.getElementById('tabIndicator');
+  run("setTab('home'); setTab('containers')");
+  assert.equal(indicator.style.transform, 'translateX(150px)');
+  assert.equal(indicator.style.width, '43px');
+  assert.equal(tabs[3].getAttribute('aria-selected'), 'true');
+  assert.ok(indicator.classList.contains('placed'));
+
+  const header = document.getElementById('dashboardHeader');
+  const sentinel = [...observations].find(o => o.targets?.has(document.getElementById('navSentinel')));
+  sentinel.callback([{ isIntersecting: false }]);
+  assert.ok(header.classList.contains('is-scrolled'));
+  sentinel.callback([{ isIntersecting: true }]);
+  assert.ok(!header.classList.contains('is-scrolled'));
 });

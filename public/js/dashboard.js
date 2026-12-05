@@ -1303,6 +1303,25 @@
     // A view registers window.DevDockViews[id] = { render() } and reads
     // DevDock.sourceData[id], filled from the server's "source" messages.
     const TABS = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage'];
+    const tabList = $('tabs');
+    const tabButtons = [...tabList.querySelectorAll('[role="tab"]')];
+    const tabIndicator = $('tabIndicator');
+    let selectedTab;
+
+    function positionTabIndicator() {
+      if (!selectedTab) return;
+      const left = selectedTab.offsetLeft;
+      const width = selectedTab.offsetWidth;
+      tabIndicator.style.width = width + 'px';
+      tabIndicator.style.transform = `translateX(${left}px)`;
+    }
+    // Observe content boxes. Compact mode changes vertical padding only.
+    const tabResize = new ResizeObserver(positionTabIndicator);
+    tabButtons.forEach(button => tabResize.observe(button));
+    const header = $('dashboardHeader');
+    new IntersectionObserver(([entry]) => {
+      header.classList.toggle('is-scrolled', !entry.isIntersecting);
+    }).observe($('navSentinel'));
     const SEARCH_HINTS = {
       servers: 'Search ports, PIDs, processes, paths\u2026',
       sessions: 'Search sessions, folders, branches, agents\u2026',
@@ -1354,6 +1373,19 @@
     let revealTimer;
     function setTab(next, active = document.activeElement) {
       if (!TABS.includes(next)) return;
+      const button = tabButtons.find(b => b.dataset.tab === next);
+      if (selectedTab !== button) {
+        // Measure before changing the view or any of the tab styles.
+        const hadSelection = !!selectedTab;
+        selectedTab = button;
+        positionTabIndicator();
+        if (hadSelection) tabIndicator.classList.add('placed');
+        for (const tab of tabButtons) {
+          tab.setAttribute('aria-selected', tab === button);
+          tab.tabIndex = tab === button ? 0 : -1;
+        }
+        if (tabList.contains(document.activeElement)) button.focus();
+      }
       const previous = DevDock.tab;
       if (previous !== next) {
         const now = Date.now(), state = tabState[previous];
@@ -1380,7 +1412,6 @@
         tabState[next].header = null;
       }
       document.body.dataset.tab = next;
-      $('tabs').querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === next));
       viewElements.forEach(el => { el.hidden = !el.dataset.view.split(' ').includes(next); });
       searchInput.placeholder = `${SEARCH_HINTS[next]}  \u2318F`;
       closeAllMenus();
@@ -1456,11 +1487,26 @@
     }
     // Pointer navigation moves focus to the tab button before its click fires.
     let beforeTabClick;
-    $('tabs').addEventListener('pointerdown', () => { beforeTabClick = document.activeElement && new WeakRef(document.activeElement); });
-    $('tabs').addEventListener('click', e => {
+    tabList.addEventListener('pointerdown', () => { beforeTabClick = document.activeElement && new WeakRef(document.activeElement); });
+    tabList.addEventListener('click', e => {
       const button = e.target.closest('[data-tab]');
       if (button) setTab(button.dataset.tab, e.detail ? beforeTabClick?.deref() : undefined);
       beforeTabClick = null;
+    });
+    tabList.addEventListener('keydown', e => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const index = tabButtons.indexOf(e.target);
+      if (index < 0) return;
+      let next;
+      switch (e.key) {
+        case 'ArrowLeft': next = (index + tabButtons.length - 1) % tabButtons.length; break;
+        case 'ArrowRight': next = (index + 1) % tabButtons.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabButtons.length - 1; break;
+        default: return;
+      }
+      e.preventDefault();
+      setTab(tabButtons[next].dataset.tab);
     });
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
     async function sourceAction(source, action, params, onError) {

@@ -1,5 +1,7 @@
 :root {
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      --titlebar-height: 0px;
+      --page-gutter: clamp(16px, 2.4vw, 40px);
       --bg-deep: #0d1117;
       --bg-card: #141a23;
       --bg-surface: #141a23;
@@ -48,8 +50,9 @@
     }
 
     /* The app window's title bar: dragging it moves the window (data-tauri-drag-region) */
+    html.app { --titlebar-height: 38px; }
     .titlebar {
-      height: 38px;
+      height: var(--titlebar-height);
       position: fixed;
       top: 0;
       left: 0;
@@ -61,7 +64,7 @@
       width: 100%;
       min-height: 100vh;
       background: transparent;
-      padding: 52px 32px 40px;
+      padding: var(--titlebar-height) var(--page-gutter) 40px;
       position: relative;
       z-index: 1;
     }
@@ -69,16 +72,31 @@
     .inner { max-width: 1300px; margin: 0 auto; }
 
     /* ── Header ─────────────────────────────── */
+    #navSentinel { position: absolute; top: 0; width: 1px; height: 1px; pointer-events: none; }
     .card-header {
-      display: flex;
-      justify-content: space-between;
+      --tab-padding-y: 8px;
+      position: sticky;
+      top: var(--titlebar-height);
+      z-index: 10;
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr) auto;
       align-items: center;
-      margin-bottom: 16px;
-      gap: 12px;
-      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin: 0 calc(-1 * var(--page-gutter)) 16px;
+      padding: 12px var(--page-gutter);
+      background: color-mix(in srgb, var(--bg-deep) 88%, transparent);
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid transparent;
+      transition: padding-block 180ms ease, border-color 180ms ease;
     }
-
-    .logo-area { display: flex; align-items: center; gap: 12px; }
+    .card-header.is-scrolled {
+      --tab-padding-y: 5px;
+      padding-block: 6px;
+      border-bottom-color: var(--border);
+    }
+    .card-header .stats-left { grid-column: 3; grid-row: 1; min-width: 0; }
+    .header-actions { grid-column: 4; grid-row: 1; }
 
     .logo {
       width: 36px; height: 36px;
@@ -618,7 +636,7 @@
       .col-user { display: none; }
     }
     @media (max-width: 768px) {
-      .card { padding: 16px 14px; }
+      .card { padding-bottom: 16px; }
       .col-path { display: none; }
       .search-filter-row { flex-direction: column; align-items: stretch; }
       .filter-group { width: 100%; justify-content: space-between; }
@@ -726,7 +744,6 @@
     .badge-update[disabled] { opacity: .6; cursor: default; }
     .badge-offline { color: #fcd34d; border-color: rgba(245,158,11,0.4); }
     .badge-offline .badge-dot { background: #f59e0b; box-shadow: none; animation: pulse 1s infinite; }
-    .logo-area { min-width: 0; flex-wrap: wrap; }
 
     /* ── Tidy pass ───────────────────────────── */
     .health-dot { width: 7px; height: 7px; margin-right: 9px; }
@@ -863,17 +880,6 @@
 
     /* ── Tabs and views ─────────────────────── */
     [hidden] { display: none !important; }
-    .tabs {
-      display: inline-flex; padding: 2px; border-radius: 9px; margin-right: 6px;
-      border: 1px solid var(--border); background: var(--bg-input);
-    }
-    .tabs button {
-      display: grid; place-items: center; width: 34px; height: 28px; padding: 0;
-      border: none; border-radius: 7px; background: transparent; color: var(--text-muted); cursor: pointer;
-    }
-    .tabs button:hover { color: var(--text); }
-    .tabs button[aria-selected="true"] { background: var(--bg-hover); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
-
     .group-wrapper { position: relative; }
     .group-menu { left: 0; right: auto; }
     .group-menu .menu-label { padding: 6px 12px 4px; font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -960,18 +966,52 @@
     .chip-k8s { color: #93c5fd; border-color: rgba(50,108,229,0.45); background: rgba(50,108,229,0.12); font-family: var(--mono); }
     html[data-theme="light"] .chip-k8s { color: #1d4ed8; }
 
-    /* Header icon group: same shell as the tab switcher, so the two ends of the header match */
-    .icon-group, .tabs { height: 36px; align-items: center; }
-    .icon-group {
-      display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--bg-input);
+    /* Both control groups share a recessed track. Only the active tab has a raised face. */
+    .icon-group, .tabs {
+      display: inline-flex; align-items: center; padding: 3px; border-radius: 2rem;
+      border: 1px solid var(--border);
+      background: linear-gradient(155deg, var(--bg-input), var(--bg-deep));
+      box-shadow: inset 0 1px 2px #0001;
     }
+    .tabs { position: relative; isolation: isolate; }
+    .tab-indicator {
+      position: absolute; z-index: -1; inset: 3px auto 3px 0; border-radius: inherit;
+      background: linear-gradient(155deg, var(--bg-surface), var(--bg-hover));
+      box-shadow: inset 0 0 0 1px var(--border), 0 2px 5px #1112;
+      pointer-events: none;
+    }
+    .tab-indicator.placed { transition: transform 180ms cubic-bezier(.2,.8,.2,1); }
     .icon-group .btn-icon, .tabs button {
-      width: 34px; height: 30px; border: none; border-radius: 7px; background: transparent;
-      color: var(--text-muted); display: grid; place-items: center; transition: background 0.12s, color 0.12s;
+      display: inline-flex; justify-content: center; align-items: center;
+      width: auto; min-width: 34px; height: auto; padding: var(--tab-padding-y) 9px;
+      border: 0; border-radius: 2rem; background: transparent; cursor: pointer;
+      color: var(--text-muted); line-height: 16px;
+      transition: padding-block 180ms ease, color 180ms ease, background-color 180ms ease;
     }
-    .icon-group .btn-icon:hover, .tabs button:hover { background: var(--bg-hover); color: var(--text); border: none; }
+    .tabs button { gap: 6px; font-family: inherit; font-size: .8rem; font-weight: 550; }
+    .icon-group .btn-icon:hover, .tabs button:not([aria-selected="true"]):hover { background: var(--bg-hover); color: var(--text); }
+    .tabs button[aria-selected="true"] { color: var(--text); }
+    .tabs button[aria-selected="true"] > svg { color: var(--accent); }
+    .tabs button:focus-visible, .icon-group .btn-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .icon-group .export-wrapper { display: grid; }
+
+    @media (max-width: 1200px) {
+      .card-header .stats-left { grid-column: 1 / -1; grid-row: 2; }
+    }
+    @media (max-width: 960px) {
+      #tabs .tab-label { display: none; }
+      #tabs button > svg { display: block; }
+    }
+    @media (max-width: 560px) {
+      .card-header { grid-template-columns: auto 1fr; }
+      .header-actions { grid-column: 2; justify-content: end; }
+      .tabs { grid-column: 1 / -1; grid-row: 2; }
+      .tabs button { flex: 1; min-width: 0; padding-inline: 0; }
+      .card-header .stats-left { grid-row: 3; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .card-header, .card-header .btn-icon, .tabs button, .tab-indicator.placed { transition: none; }
+    }
 
     /* ── Selection: drag a box, check circles, floating bar ─────────── */
     /* below modals (100) so Settings and the terminal cover them; above the table */
@@ -1458,7 +1498,6 @@
     .ans-a.menu-open { position: relative; z-index: 6; }
     /* Content fills the window like a native app; only the gutter grows with it */
     .inner { max-width: none; }
-    .card { padding-left: clamp(16px, 2.4vw, 40px); padding-right: clamp(16px, 2.4vw, 40px); }
 
     /* ── Claude Code state: working, needs you, idle ─────────────── */
     .ast { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; font-size: .78rem; white-space: nowrap; vertical-align: middle; }
@@ -1865,7 +1904,7 @@
     .tab-label { display: none; }
     html[data-tabs="words"] .tab-label, html[data-tabs="both"] .tab-label { display: inline; }
     html[data-tabs="words"] :is(.tabs, .subtabs) button > svg { display: none; }
-    html[data-tabs="words"] :is(.tabs, .subtabs) button, html[data-tabs="both"] :is(.tabs, .subtabs) button { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font: inherit; font-size: .8rem; font-weight: 550; }
+    html[data-tabs="words"] .subtabs button, html[data-tabs="both"] .subtabs button { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font: inherit; font-size: .8rem; font-weight: 550; }
 
     .mkey { font: 600 15px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; text-align: center; padding: 26px 0 22px; color: var(--text); }
     .mkey.big { font-size: 26px; padding: 22px 0; margin: 6px 0 4px; border-radius: 12px; background: var(--surface-2, rgba(127,127,127,.08)); }

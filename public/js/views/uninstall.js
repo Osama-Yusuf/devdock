@@ -3,7 +3,8 @@
 // leftovers you keep picked go to the Trash, so Put Back undoes it.
 (function () {
   let list = null, loading = false, err = '', sandbox = true, el = null;
-  let visit = 0;
+  let visit = 0, listedAt = 0;
+  const CACHE_MS = 5 * 60_000, MAX_CACHED_ITEMS = 1024; // apps plus their leftovers
   let sort = 'size';
   try { sort = localStorage.getItem('devdock:uninstall-sort') || 'size'; } catch {}
   const DAY = 864e5;
@@ -47,7 +48,7 @@
     const r = await sourceAction('storage', 'apps');
     if (current !== visit) return;
     loading = false;
-    if (r) { list = r.apps; sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
+    if (r) { list = r.apps; listedAt = Date.now(); sandbox = r.sandbox; } else if (!list) err = "Couldn't list your apps";
     paint();
   }
 
@@ -288,13 +289,16 @@
   window.DevDockUninstall = {
     show(host) {
       if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); }
+      if (Date.now() - listedAt > CACHE_MS) list = null;
       list ? (paint(), fdaCheck()) : load();
     },
     unmount() {
+      if (!el) return;
       visit++;
       el?.removeEventListener('click', onClick);
       el?.replaceChildren();
-      el = list = null;
+      el = null;
+      if (loading || (list && list.reduce((n, a) => n + 1 + a.left.length, 0) > MAX_CACHED_ITEMS)) list = null;
       loading = false;
     },
     search() { if (list) paint(); },

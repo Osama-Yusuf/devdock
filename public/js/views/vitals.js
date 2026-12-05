@@ -149,7 +149,7 @@ function vitalsPanel(source) {
     const rows = list.map(p => [p.pid, `<div class="tp-proc"><code>${esc(p.pid)}</code><span class="trunc">${esc(p.name)}</span>
       <em>${m.show(m.of(p))}</em><span>${source ? source.stop(p) : p.mine && g.kind !== 'system' ? `<button onclick="DevDockViews.vitals.kill('${p.pid}',false,${js(p.name)},${p.started ?? 'null'})" title="SIGTERM: ask it to stop">Quit</button><button class="danger" onclick="DevDockViews.vitals.kill('${p.pid}',true,${js(p.name)},${p.started ?? 'null'})" title="SIGKILL: stop it now">Force</button>` : ''}</span></div>`]);
     if (g.count > list.length) rows.push(['more', `<div class="tp-more">and ${g.count - list.length} more</div>`]);
-    Live.reconcile(parent, rows, Live.markup, true);
+    Live.reconcile(parent, rows, Live.markup);
   }
 
   function summary() {

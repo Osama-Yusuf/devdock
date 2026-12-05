@@ -518,7 +518,8 @@
     events.on(list, 'mouseleave', () => { hot = null; draw(); });
     events.on(window, 'devdock-bin-change', () => { if (raw) setTree(raw); });
     events.on(window, 'devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
-    events.on(view, 'click', onClick);
+    events.on(view, 'click', e => onAction(e.target.closest('[data-act]')));
+    events.on(document.getElementById('floatingMenu'), 'click', e => onAction(e.target.closest('[data-st-action]')));
     events.on(view, 'change', onPick);
     resize ||= new ResizeObserver(relayout);
     resize.observe(canvas.parentElement);
@@ -543,10 +544,9 @@
     if (box) { box.focus({ preventScroll: true }); if (box.checked) box.classList.add('pop'); }
   }
 
-  function onClick(e) {
-    const b = e.target.closest('[data-act]');
+  function onAction(b) {
     if (!b) return;
-    const { act, v, path } = b.dataset;
+    const { act = b.dataset.stAction, v, path } = b.dataset;
     if (act === 'pane') {
       if (ui.pane === 'apps' && v !== 'apps') window.DevDockUninstall?.unmount();
       if (ui.pane === 'dupes' && v !== 'dupes') window.DevDockDupes?.unmount();
@@ -564,7 +564,10 @@
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
     else if (act === 'copy') copyText(path, 'Path');
-    else if (act === 'bin') { const item = rowBinItem(b); if (item) window.DevDockBin?.add(item); }
+    else if (act === 'bin') {
+      const { name, size, color } = b.dataset;
+      window.DevDockBin?.add({ path, name, size: Number(size), color });
+    }
     else if (act === 'group') { openGroups.has(v) ? openGroups.delete(v) : (openGroups.add(v), opening = v); renderClean(); opening = null; }
     else if (act === 'allg') {
       // only what the search shows: Pick all never picks something you can't see
@@ -669,9 +672,9 @@
       const sub = n.v === 'hidden' ? 'Folders macOS kept DevDock out of, snapshots, other users' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
-        ${n.d && !n.fold && !n.closed ? `<button data-act="open" data-path="${esc(s.path)}">Open</button>` : ''}
-        <button data-act="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-act="copy" data-path="${esc(s.path)}">Copy path</button>
-        <div class="actions-divider"></div><button class="danger" data-act="bin" data-path="${esc(s.path)}">Add to the bin</button></div>` : '<span></span>';
+        ${n.d && !n.fold && !n.closed ? `<button data-st-action="open" data-path="${esc(s.path)}">Open</button>` : ''}
+        <button data-st-action="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
+        <div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}">Add to the bin</button></div>` : '<span></span>';
       return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${can ? `data-path="${esc(s.path)}"` : ''} ${n.d && can && !n.fold && !n.closed ? 'data-act="open"' : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>

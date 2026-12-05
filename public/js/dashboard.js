@@ -920,7 +920,7 @@
     let portLayout = '';
 
     function renderTable() {
-      if (DevDock.tab !== 'servers') return;
+      if (DevDock.tab !== 'servers' || !portsLoaded) return;
       Live.text(countEl, allPorts.length);
       updateTransient();
       updateFilters();
@@ -972,10 +972,9 @@
           entries.push([rowKey(p), p, rankGroup]);
         }
       }
-      // A new sample may change the ranking, but moving the same rows repaints the table.
-      // Regroup or re-rank on membership, pin or sort changes.
+      // Follow live rankings except while the pointer is over a row.
       const layout = JSON.stringify([sortColumn, sortDirection, groupBy]);
-      const keepOrder = layout === portLayout;
+      const keepOrder = layout === portLayout && (!metricSort || tableBody.matches(':hover'));
       portLayout = layout;
 
       Live.reconcile(tableBody, entries, (tr, item, key) => {
@@ -1410,7 +1409,7 @@
     DevDockViews.servers = {
       render: renderTable,
       leave() {
-        tableBody.replaceChildren();
+        if (portsLoaded) tableBody.replaceChildren();
         runtimePills.replaceChildren();
         $('serverPatterns').querySelector('.patterns').replaceChildren();
         patternSig = lastPillsKey = '';

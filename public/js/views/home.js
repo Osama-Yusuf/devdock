@@ -346,7 +346,7 @@
       const entries = items.filter(it => it.severity === severity && ICON[it.type]).map(it => [it.id, it]);
       Live.hidden(section, !entries.length);
       const list = section.lastElementChild;
-      if (entries.length || list.firstElementChild) Live.reconcile(list, entries, updateCard, true);
+      if (entries.length || list.firstElementChild) Live.reconcile(list, entries, updateCard);
     }
     const foot = view.querySelector('.hfoot');
     Live.hidden(foot, !snoozedCount);

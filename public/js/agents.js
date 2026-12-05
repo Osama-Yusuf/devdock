@@ -35,6 +35,8 @@
   const allSteps = new Set();    // run ids with the earlier steps unfolded
   const states = new Map();      // run id -> last seen state, to announce finishes
   const unseen = new Set();      // finished while minimized
+  const misses = new Map();      // consecutive snapshots missing a previously seen run
+  const MAX_MISSES = 3;
   let tick = null;
 
   const runs = () => DevDock.sourceData.agents?.runs || [];
@@ -237,8 +239,6 @@
     if (!run) { if (!win.hidden) hideWin(); return; }
     if (mounted !== run.id) { mount(run); force = true; }
     const turns = turnsOf(run);
-    const pend = outbox[run.id];
-    if (pend && turns.length > pend.turns) delete outbox[run.id]; // the runner took it
     const sending = !!outbox[run.id];
     const done = doneOf(run);
     const sig = JSON.stringify([run.id, run.state, run.alive, run.resumed, (run.events || []).length, [...expanded], [...allSteps], sending, replyRO[run.id]]);
@@ -425,13 +425,18 @@
     if (pending && runs().some(r => r.id === pending.id)) pending = null;
     const live = new Set(runs().map(r => r.id));
     for (const id of states.keys()) {
-      if (live.has(id) || id === pending?.id) continue;
+      if (live.has(id) || id === pending?.id || outbox[id]) continue;
+      const missed = (misses.get(id) || 0) + 1;
+      if (missed < MAX_MISSES) { misses.set(id, missed); continue; }
+      misses.delete(id);
       states.delete(id);
       unseen.delete(id);
       delete replyRO[id];
-      delete outbox[id];
     }
     for (const r of runs()) {
+      misses.delete(r.id);
+      const reply = outbox[r.id];
+      if (reply && turnsOf(r).length > reply.turns) delete outbox[r.id];
       const was = states.get(r.id);
       states.set(r.id, r.state);
       if (was === 'running' && r.state !== 'running' && (r.id !== openId || document.hidden)) {

@@ -106,6 +106,7 @@
   }
 
   // ── Worktrees: what agents (and you) left in git worktrees, and what removing each would lose ──
+  const MAX_CACHED_ITEMS = 256; // worktrees plus their listed ignored paths
   let wt = null, wtAt = 0, wtBusy = false, visit = 0;
   async function loadWt(fresh) {
     if (wtBusy || DevDock.tab !== 'coding') return;
@@ -246,7 +247,11 @@
 
   DevDockViews.coding = {
     render, jump, openHere,
-    leave() { visit++; wtBusy = false; wt = null; },
+    leave() {
+      visit++;
+      if (wtBusy || (wt && wt.reduce((n, w) => n + 1 + (w.keep?.length || 0), 0) > MAX_CACHED_ITEMS)) wt = null;
+      wtBusy = false;
+    },
     canOpenHere: pid => canOpenHere(byPid(String(pid))),
     canJump: pid => { const a = byPid(String(pid)) || byPid(+pid); return !!a && canJump(a); },
     sort(k, num) {

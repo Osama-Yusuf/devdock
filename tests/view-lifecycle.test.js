@@ -127,6 +127,12 @@ function dashboard() {
       return result;
     }
     querySelector(s) { return this.querySelectorAll(s)[0] || null; }
+    get innerHTML() {
+      return this.children.map(child => {
+        const attrs = Object.entries(child.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+        return `<${child.nodeName.toLowerCase()}${attrs}>${child.innerHTML}</${child.nodeName.toLowerCase()}>`;
+      }).join('');
+    }
     set innerHTML(html) {
       this.replaceChildren();
       const stack = [this.content || this];
@@ -294,6 +300,7 @@ test('Storage pane changes release scan results and ignore late replies after re
   replies.set('/api/sources/storage/freed', { log: [] });
   const root = document.getElementById('storageView');
   const pane = name => root.dispatchEvent({ type: 'click', target: root.querySelector(`[data-v="${name}"]`) });
+  replies.set('/api/sources/storage/fdaNow', { fda: true });
   const app = id => ({ id, name: id, size: 100, left: [] });
   const baseline = counts();
   for (let visit = 0; visit < 3; visit++) {
@@ -303,6 +310,7 @@ test('Storage pane changes release scan results and ignore late replies after re
     let finish;
     replies.set('/api/sources/storage/apps', new Promise(resolve => { finish = resolve; }));
     pane('apps');
+    context.DevDockUninstall.reload();
     await settle();
     pane('map');
     assert.equal(counts().listeners, mounted.listeners);
@@ -368,7 +376,7 @@ test('agent notifications retain current runs as old runs disappear from snapsho
   }
   assert.equal(announcements.length, 64);
   push('0000abcd', 'running');
-  push(null);
+  for (let i = 0; i < 3; i++) push(null);
   assert.deepEqual(counts().sizes, start);
   push('0000abcd', 'done');
   assert.equal(announcements.length, 64);
@@ -629,4 +637,247 @@ test('a Storage row too small for a ring still drags to the bin after switching 
   context.DevDockBin.drag = (_, item) => { dragged = item; };
   list.dispatchEvent({ type: 'mousedown', target, button: 0, preventDefault() {} });
   assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
+});
+
+test('Storage floating menu runs all four actions on the originating path', async () => {
+  const { context, document, replies } = dashboard();
+  context.DevDock.sourceData.storage = { scan: { at: 1 } };
+  replies.set('/api/sources/storage/freed', { log: [] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/tree', { path: '/', s: 10, kids: [{ n: 'folder', s: 10, d: true }] });
+  context.setTab('storage');
+  await settle();
+  const row = document.querySelector('.st-row');
+  const actions = [];
+  context.DevDockBin.add = item => actions.push(['bin', item.path, item.name, item.size]);
+  context.sourceAction = (_, act, { path }) => { actions.push([act, path]); };
+  context.copyText = path => actions.push(['copy', path]);
+  const source = row.querySelector('.actions-menu'), menu = document.getElementById('floatingMenu');
+  for (const act of ['bin', 'reveal', 'copy', 'open']) {
+    context.toggleActionsMenu(source.id.slice(5), row.querySelector('.actions-trigger'));
+    const target = menu.querySelector(`[data-st-action="${act}"], [data-act="${act}"]`);
+    assert.ok(target);
+    menu.dispatchEvent({ type: 'click', target });
+    context.closeAllMenus();
+  }
+  assert.deepEqual(actions, [['bin', '/folder', 'folder', 10], ['reveal', '/folder'], ['copy', '/folder'], ['tree', '/folder']]);
+});
+
+test('Vitals ranks process rows on new samples and holds them under the pointer', async () => {
+  const { context, document, replies } = dashboard();
+  const sample = (a, b) => {
+    const procs = [{ pid: '1', name: 'first', cpu: a }, { pid: '2', name: 'second', cpu: b }].sort((x, y) => y.cpu - x.cpu);
+    replies.set('/api/sources/home/top', { by: 'cpu', groups: [
+      { key: 'demo', kind: 'process', name: 'Demo', cpu: a + b, procs, count: 2, pids: ['1', '2'] },
+    ] });
+  };
+  context.DevDock.sourceData.home = { items: [] };
+  context.setTab('home');
+  sample(8, 2);
+  context.DevDockViews.vitals.show('cpu');
+  await settle();
+  context.DevDockViews.vitals.toggle('demo');
+  const panel = document.querySelector('.hpanel');
+  const rows = () => panel.querySelectorAll('.tp-proc');
+  const first = rows()[0];
+  assert.deepEqual(rows().map(n => n._liveKey), ['1', '2']);
+  sample(2, 8);
+  panel.dispatchEvent({ type: 'pointerenter' });
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.deepEqual(rows().map(n => n._liveKey), ['1', '2']);
+  panel.dispatchEvent({ type: 'pointerleave' });
+  document.dispatchEvent({ type: 'visibilitychange' });
+  await settle();
+  assert.deepEqual(rows().map(n => n._liveKey), ['2', '1']);
+  assert.ok(rows()[1] === first);
+});
+
+for (const metric of ['cpu', 'memMB']) {
+  test(`Ports follows ${metric} rank changes and holds hovered rows`, () => {
+    const { context, document, run } = dashboard();
+    const body = document.getElementById('tableBody');
+    let hover = false;
+    const matches = body.matches.bind(body);
+    body.matches = selector => selector === ':hover' ? hover : matches(selector);
+    run(`sortColumn = '${metric}'; sortDirection = 'desc'; runtimeFilter.value = 'all'`);
+    const push = (a, b) => context.handlePortsData({ ports: [a, b].map((v, i) => ({
+      pid: String(i + 1), port: 3000 + i, runtime: 'node', runtimeName: 'Node', command: 'node', [metric]: v,
+    })) });
+    push(8, 2);
+    const first = body.firstChild;
+    hover = true;
+    push(2, 8);
+    assert.equal(body.firstChild.dataset.key, '1:3000');
+    hover = false;
+    push(1, 9);
+    assert.equal(body.firstChild.dataset.key, '2:3001');
+    assert.ok(body.lastChild === first);
+  });
+}
+
+const appFixture = pid => ({ pid, name: 'App ' + pid, kind: 'app', processes: [], ports: [], cpu: 1, memMB: 1 });
+
+test('Apps pattern bulk actions target only the current page', async () => {
+  const { context, document } = dashboard();
+  context.DevDock.sourceData.apps = { apps: Array.from({ length: 15 }, (_, i) => ({ ...appFixture(String(i)), electron: i < 14 })) };
+  context.setTab('apps');
+  const calls = [];
+  context.confirmDialog = async () => true;
+  context.showToast = () => {};
+  context.sourceAction = (_, action, { pid }) => { calls.push([action, pid]); return true; };
+  const dock = document.getElementById('selDock');
+  const visible = () => document.querySelector('.apps-table').tBodies[0].rows.map(row => row.dataset.key.slice(2));
+  for (const [i, action] of ['quit', 'forceQuit'].entries()) {
+    context.DevDockPatterns.toggle('apps', 'electron');
+    const pids = visible();
+    assert.equal(pids.length, 12);
+    dock.dispatchEvent({ type: 'click', target: dock.querySelector(`[data-act="${i}"]`) });
+    await settle();
+    assert.deepEqual(calls.splice(0), pids.map(pid => [action, pid]));
+    context.DevDockPatterns.toggle('apps', 'electron');
+  }
+  context.DevDockPatterns.toggle('apps', 'electron');
+  context.DevDockViews.apps.page(1);
+  assert.equal(visible().length, 2);
+  assert.deepEqual([...context.DevDockSelection.items()], []);
+});
+
+test('Agent finishes survive a missing snapshot and notify once', () => {
+  const { context, document } = dashboard();
+  const notices = [];
+  context.notify = title => notices.push(title);
+  const push = state => context.handleSourceData({ id: 'agents', data: { agents: [], runs: state ? [
+    { id: 'abcd1234', state, label: 'Demo', request: 'Example' },
+  ] : [] } });
+  push('running');
+  push(null);
+  push('done');
+  assert.deepEqual(notices, ['Demo finished']);
+  push(null);
+  push('done');
+  assert.equal(document.querySelectorAll('.ad-pill.unseen').length, 1);
+  assert.equal(notices.length, 1);
+});
+
+test('Agent pending replies and access survive repeated missing snapshots', async () => {
+  const { context, document } = dashboard();
+  const id = 'abcd1234';
+  const agent = { id, state: 'done', label: 'Demo', request: 'Example', events: [{ t: 'session' }] };
+  const push = runs => context.handleSourceData({ id: 'agents', data: { agents: [], runs } });
+  push([agent]);
+  context.DevDockAgents.show(id);
+  const win = document.querySelector('.agent-win');
+  const click = action => win.dispatchEvent({ type: 'click', target: win.querySelector(`[data-do="${action}"]`) });
+  click('access');
+  win.querySelector('textarea').value = 'Next turn';
+  click('send');
+  await settle();
+  assert.ok(win.querySelector('.bubble.sending'));
+  for (let i = 0; i < 10; i++) push([]);
+  push([agent]);
+  context.DevDockAgents.show(id);
+  assert.ok(win.querySelector('.bubble.sending'));
+  assert.ok(win.querySelector('.aw-acc.ro'));
+  agent.events.push({ t: 'user', text: 'Next turn' });
+  push([agent]);
+  assert.equal(win.querySelector('.bubble.sending'), null);
+});
+
+test('Home follows server ranking with keyed card moves', () => {
+  const { context, document } = dashboard();
+  context.setTab('home');
+  const push = ids => context.handleSourceData({ id: 'home', data: { items: ids.map(id => ({
+    id, severity: 'critical', type: 'crash', value: 2,
+    subject: { kind: 'container', id, name: id, image: 'demo' },
+  })) } });
+  push(['a', 'b']);
+  const [a, b] = document.querySelectorAll('.hcard');
+  const list = a.parentNode, insert = list.insertBefore.bind(list);
+  let moves = 0;
+  list.insertBefore = (...args) => { moves++; return insert(...args); };
+  push(['b', 'a']);
+  assert.ok(list.firstChild === b && list.lastChild === a);
+  push(['b', 'a']);
+  assert.equal(moves, 1);
+});
+
+for (const name of ['Storage Apps', 'Worktrees']) {
+  test(`${name} reuses a completed listing on return`, async () => {
+    const { context, document, replies } = dashboard();
+    const storage = name === 'Storage Apps';
+    const endpoint = storage ? '/api/sources/storage/apps' : '/api/sources/coding/worktrees';
+    replies.set(endpoint, storage ? { apps: [{ id: 'demo', name: 'Demo', size: 1, left: [] }], sandbox: true }
+      : { worktrees: [{ path: '/demo/wt', repo: '/demo', state: 'merged' }] });
+    replies.set('/api/sources/storage/fdaNow', { fda: true });
+    replies.set('/api/sources/storage/freed', { log: [] });
+    let now = Date.now(), scans = 0;
+    context.Date = class extends Date { static now() { return now; } };
+    const fetch = context.fetch;
+    context.fetch = (...args) => { if (args[0] === endpoint) scans++; return fetch(...args); };
+    const tab = storage ? 'storage' : 'coding';
+    const root = document.getElementById(tab + 'View');
+    context.setTab(tab);
+    if (storage) root.dispatchEvent({ type: 'click', target: root.querySelector('[data-v="apps"]') });
+    else context.DevDockViews.coding.setFilter('worktrees');
+    await settle();
+    const selector = storage ? '.un-row' : '[data-path]';
+    assert.ok(root.querySelector(selector));
+    context.setTab('home');
+    assert.equal(root.childElementCount, 0);
+    context.setTab(tab);
+    await settle();
+    assert.ok(root.querySelector(selector));
+    assert.equal(scans, 1);
+    context.setTab('home');
+    now += (storage ? 300_000 : 30_000) + 1;
+    context.setTab(tab);
+    await settle();
+    assert.equal(scans, 2, 'expired listing refreshed');
+
+    const large = storage
+      ? { apps: [{ id: 'large', name: 'Large', size: 1, left: Array(1024).fill({ kind: 'cache', size: 0 }) }], sandbox: true }
+      : { worktrees: [{ path: '/demo/large', repo: '/demo', state: 'merged', keep: Array(256).fill('ignored') }] };
+    replies.set(endpoint, large);
+    if (storage) context.DevDockUninstall.reload(); else context.DevDockViews.coding.wtRefresh();
+    await settle();
+    assert.equal(scans, 3, 'manual refresh');
+    context.setTab('home');
+    context.setTab(tab);
+    await settle();
+    assert.equal(scans, 4, 'oversized listing evicted');
+  });
+}
+
+test('Apps restores expanded rows on return and forgets departed apps', () => {
+  const { context, document } = dashboard();
+  const app = appFixture('42');
+  const push = apps => context.handleSourceData({ id: 'apps', data: { apps } });
+  push([app]);
+  context.setTab('apps');
+  context.DevDockViews.apps.toggle('42');
+  const detail = () => document.querySelector('#appsView .app-detail');
+  assert.ok(detail());
+  context.setTab('home');
+  assert.ok(!detail());
+  context.setTab('apps');
+  assert.ok(detail());
+  context.setTab('home');
+  push([]);
+  push([app]);
+  context.setTab('apps');
+  assert.ok(!detail());
+});
+
+test('Ports keeps a loading skeleton on return before the first payload', () => {
+  const { context, document } = dashboard();
+  const body = document.getElementById('tableBody');
+  assert.ok(body.querySelector('.skeleton-row'));
+  context.DevDockViews.servers.render();
+  context.setTab('home');
+  context.setTab('servers');
+  assert.ok(body.querySelector('.skeleton-row'));
+  context.handlePortsData({ ports: [] });
+  assert.equal(body.childElementCount, 0);
+  assert.ok(document.getElementById('emptyState').firstChild);
 });

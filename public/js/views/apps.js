@@ -31,6 +31,7 @@
   const PAGE_SIZE = 12;
   const pidOf = a => a.pid;
   let pageIndex = 0, order = [], scope = '';
+  const pagePids = () => order.slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE);
   const data = () => DevDock.sourceData.apps || { apps: [] };
   const hit = (q, a) => !q || q.split(/\s+/).every(w => [a.name, a.bundleId, a.path, KIND_LABEL[a.kind], ...a.processes.map(p => p.name + ' ' + p.pid), ...a.ports].join(' ').toLowerCase().includes(w));
   const inFilter = (a, f) => f === 'system' ? a.system : !a.system && (f === 'all' || a.kind === f);
@@ -163,12 +164,16 @@
     });
   }
 
+  document.addEventListener('devdock:source', e => {
+    if (e.detail !== 'apps' || (!open.size && !noIcon.size)) return;
+    const live = new Set(data().apps.map(pidOf));
+    for (const pid of open) if (!live.has(pid)) open.delete(pid);
+    for (const pid of noIcon) if (!live.has(pid)) noIcon.delete(pid);
+  });
+
   function render() {
     if (DevDock.tab !== 'apps') return;
     const d = data();
-    const live = new Set(d.apps.map(a => a.pid));
-    for (const pid of open) if (!live.has(pid)) open.delete(pid);
-    for (const pid of noIcon) if (!live.has(pid)) noIcon.delete(pid);
     const q = searchInput.value.trim().toLowerCase();
     const mine = d.apps.filter(a => !a.system);
     const stats = document.getElementById('viewStats');
@@ -267,8 +272,8 @@
 
   DevDockViews.apps = {
     render, act, killPid,
-    leave() { order = []; noIcon.clear(); open.clear(); },
-    matchingKeys: () => order.map(pid => 'a:' + pid),
+    leave() { order = []; noIcon.clear(); },
+    matchingKeys: () => pagePids().map(pid => 'a:' + pid),
     page(delta) { pageIndex += delta; render(); },
     exportRows(countOnly) {
       if (countOnly) return order.length;
@@ -286,7 +291,8 @@
     noIcon(pid) { if (DevDock.tab === 'apps' && !noIcon.has(pid)) { noIcon.add(pid); render(); } },
     // selection (js/selection.js)
     pick(key) {
-      const a = byPid(key.slice(2));
+      const pid = key.slice(2);
+      const a = pagePids().includes(pid) && byPid(pid);
       return a && { kind: 'app', name: a.name, ref: a.pid, raw: a, facts: {
         'bundle id': a.bundleId, path: a.path, version: a.version, kind: KIND_LABEL[a.kind], pid: a.pid,
         cpu: `${a.cpu.toFixed(1)}%`, memory: formatMem(a.memMB), processes: a.processes.length,

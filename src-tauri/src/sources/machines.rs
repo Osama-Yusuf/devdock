@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod pin;
 mod history;
@@ -233,7 +233,12 @@ struct Live {
 }
 
 #[derive(Default)]
-pub struct Machines { paired: Mutex<Option<Arc<[Value]>>>, master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
+pub struct Machines {
+    paired: Mutex<Option<Arc<[Value]>>>,
+    master: Mutex<Option<Arc<Master>>>,
+    live: Mutex<HashMap<String, Live>>,
+    agent_release: tokio::sync::Mutex<Option<(Instant, Option<String>)>>,
+}
 
 struct Paths { dir: PathBuf, key: PathBuf, cert: PathBuf, file: PathBuf, pics: PathBuf, action_key: PathBuf }
 fn paths(data: &Path) -> Paths {
@@ -448,6 +453,21 @@ impl Machines {
         Ok(None)
     }
 
+    async fn latest_agent_version(&self, c: &Ctx) -> Option<String> {
+        let mut cache = self.agent_release.lock().await;
+        if let Some((expires, version)) = &*cache {
+            if Instant::now() < *expires { return version.clone(); }
+        }
+        let version = async {
+            let response = c.http.get("https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json")
+                .send().await.ok()?.error_for_status().ok()?;
+            response.json::<Value>().await.ok()?["version"].as_str().map(String::from)
+        }.await;
+        let ttl = if version.is_some() { secs(6 * 3600) } else { secs(300) };
+        *cache = Some((Instant::now() + ttl, version.clone()));
+        version
+    }
+
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         if c.demo { return Ok(crate::demo::get("machines")); }
         let master = self.master(c).await?;
@@ -479,7 +499,8 @@ impl Machines {
             }
         }
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
-        Ok(json!({ "masterFp": master.fp, "machines": out }))
+        let latest = if out.iter().any(|m| m["snap"]["version"].is_string()) { self.latest_agent_version(c).await } else { None };
+        Ok(json!({ "masterFp": master.fp, "machines": out, "latestAgentVersion": latest }))
     }
 
     async fn snapshot(client: &reqwest::Client, m: &Value) -> Result<Value, String> {

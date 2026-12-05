@@ -3,17 +3,17 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
 
-function renderSettings(appVersion, agentVersion) {
+function renderSettings(agentVersion, latestAgentVersion) {
   const machine = { id: 'test', status: 'online', snap: { version: agentVersion, uptime: 60 } };
   const elements = {
     machinesView: { contains: () => false },
-    appVersion: { textContent: appVersion },
+    appVersion: { textContent: '9.0.0' },
     viewStats: {},
     viewTools: {},
   };
   const views = {};
   runInNewContext(readFileSync(require.resolve('../public/js/views/machines.js'), 'utf8'), {
-    DevDock: { tab: 'machines', sourceData: { machines: { machines: [machine] } } },
+    DevDock: { tab: 'machines', sourceData: { machines: { machines: [machine], latestAgentVersion } } },
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },
@@ -26,10 +26,23 @@ function renderSettings(appVersion, agentVersion) {
   return elements.machinesView.html;
 }
 
-test('desktop_patch_release_keeps_agent_current', () => {
-  assert.match(renderSettings('1.9.2', '1.9.0'), /<dt>Agent<\/dt><dd>v1\.9\.0<\/dd>/);
+test('a newer desktop release alone does not flag the agent', () => {
+  assert.match(renderSettings('1.9.0', '1.9.0'), /<dt>Agent<\/dt><dd>v1\.9\.0<\/dd>/);
 });
 
-test('newer_desktop_minor_shows_update_available', () => {
-  assert.match(renderSettings('1.10.0', '1.9.0'), /v1\.9\.0 · Update available/);
+test('a published agent patch shows an update', () => {
+  assert.match(renderSettings('1.7.0', '1.7.1'), /v1\.7\.0 · Update available/);
+});
+
+test('all dotted components compare numerically with missing components treated as zero', () => {
+  assert.match(renderSettings('1.7.1.9', 'v1.7.1.10'), /Update available/);
+  assert.doesNotMatch(renderSettings('1.10.0', '1.9.9'), /Update available/);
+  assert.doesNotMatch(renderSettings('1.7', '1.7.0'), /Update available/);
+});
+
+test('unknown release or installed version leaves the update badge hidden', () => {
+  for (const latest of [undefined, null, 'dev', 2]) {
+    assert.match(renderSettings('1.7.0', latest), /<dd>v1\.7\.0<\/dd>/);
+  }
+  assert.match(renderSettings('dev', '1.7.1'), /<dd>vdev<\/dd>/);
 });

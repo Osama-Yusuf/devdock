@@ -858,18 +858,25 @@
   }
 
   const updateRequests = new Map();
+  function compareAgentVersions(installed, latest) {
+    const release = /^v?\d+(?:\.\d+)*$/;
+    if (typeof installed !== 'string' || typeof latest !== 'string' || !release.test(installed) || !release.test(latest)) return null;
+    const parts = v => v.replace(/^v/, '').split('.').map(BigInt);
+    const a = parts(installed), b = parts(latest);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const x = a[i] ?? 0n, y = b[i] ?? 0n;
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
+  }
+
   function agentRow(m) {
     const s = m.snap;
     if (!s?.version) return '';
-    const desktop = document.getElementById('appVersion').textContent.trim();
-    const release = /^v?\d+(?:\.\d+)*$/;
+    const order = compareAgentVersions(s.version, data().latestAgentVersion);
     let status = '';
-    if (release.test(desktop) && release.test(s.version)) {
-      // Desktop patch releases can reuse the same agent.
-      const parts = v => v.replace(/^v/, '').split('.', 2).map(Number);
-      const [appMajor, appMinor = 0] = parts(desktop);
-      const [agentMajor, agentMinor = 0] = parts(s.version);
-      if (agentMajor > appMajor || (agentMajor === appMajor && agentMinor >= appMinor)) updateRequests.delete(m.id);
+    if (order !== null) {
+      if (order >= 0) updateRequests.delete(m.id);
       else if (updateRequests.has(m.id) && Date.now() - updateRequests.get(m.id) < 180000) status = 'Updating…';
       else {
         status = updateRequests.has(m.id) ? "Update didn't finish" : 'Update available';

@@ -297,6 +297,7 @@ test('repeated dashboard tab visits release mounted resources and cached rows', 
 
 test('Storage Apps shares an in-flight scan across pane visits', async () => {
   const { context, document, replies, counts } = dashboard();
+  context.DevDock.sourceData.storage = { demo: false };
   replies.set('/api/sources/storage/freed', { log: [] });
   const root = document.getElementById('storageView');
   const pane = name => root.dispatchEvent({ type: 'click', target: root.querySelector(`[data-v="${name}"]`) });
@@ -664,6 +665,22 @@ test('a Storage row too small for a ring still drags to the bin after switching 
   assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
 });
 
+test('Demo Storage mounts with an empty map and no storage actions or toasts', async () => {
+  const { context, document } = dashboard();
+  const { storage } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
+  const calls = [];
+  context.sourceAction = async (_, action) => { calls.push(action); return null; };
+  context.showToast = message => calls.push(message);
+  context.setTab('storage');
+  context.handleSourceData({ id: 'storage', data: storage });
+  await settle();
+  assert.equal(storage.scan.at, 0);
+  const empty = document.getElementById('stEmpty');
+  assert.equal(empty.dataset.mode, 'idle');
+  assert.equal(empty.hidden, false);
+  assert.deepEqual(calls, []);
+});
+
 test('Hidden storage expands from the map and legend, and thinning requires confirmation', async () => {
   const { context, document, replies } = dashboard();
   const { storage, storageTree } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
@@ -672,6 +689,7 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   const folderBytes = Object.values(hidden.folders).reduce((sum, group) => sum + group.bytes, 0);
   assert.equal(hidden.other + hidden.snapshots.bytes + folderBytes, hidden.total);
   storage.demo = false;
+  storage.scan.at = 1;
   hidden.folders.home.paths = ['/Users/me/<private>'];
   context.DevDock.sourceData.storage = storage;
   replies.set('/api/sources/storage/tree', storageTree);
@@ -687,7 +705,7 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   details.focus = details.scrollIntoView = () => {};
   root.querySelector('#stLegend [data-act="hidden"]').focus = () => {};
   context.confirmDialog = async () => { confirms++; return approved; };
-  context.sourceAction = async (_, action, payload) => { actions.push([action, payload]); return {}; };
+  context.sourceAction = async (_, action, payload) => { actions.push([action, payload]); return action === 'freed' ? { log: [] } : {}; };
   context.showToast = () => {};
   assert.equal(details.hidden, true);
   click('#stLegend [data-act="hidden"]');
@@ -712,12 +730,20 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.equal(actions[1][0], 'thinSnapshots');
   assert.equal(actions[1][1].confirmed, true);
   assert.equal(actions[1][1].bytes, 1e9);
+  assert.equal(actions[2][0], 'freed');
   click('#stList [data-act="hidden"]');
   assert.equal(details.hidden, true);
   // The fixture's hidden slice follows Users and Applications on the first ring.
   const angle = 2 * Math.PI * (247 + 46 + 20) / 392;
   root.querySelector('#stCanvas').dispatchEvent({ type: 'click', clientX: 200 + 80 * Math.sin(angle), clientY: 200 - 80 * Math.cos(angle) });
   assert.equal(details.hidden, false);
+  hidden.total = hidden.snapshots.bytes = 9e9;
+  hidden.folders.home.bytes = hidden.other = 0;
+  context.DevDockViews.storage.render();
+  assert.match(html, /9.0 GB attributed to hidden space/);
+  assert.match(html, /≈ 9.6 GB/);
+  assert.match(html, /0 KB attributed to hidden space/);
+  assert.match(html, /≈ 5.1 GB/);
   storage.demo = true;
   context.DevDockViews.storage.render();
   assert.equal(details.querySelector('[data-act="thinSnapshots"]'), null);
@@ -729,6 +755,25 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /Scan again to list skipped folders/);
   assert.match(html, /snapshot list was unavailable/);
   assert.equal(details.querySelector('[data-act="thinSnapshots"]'), null);
+});
+
+test('Local snapshots with zero hidden bytes have a disclosure without a slice', () => {
+  const { context, document } = dashboard();
+  const { storage } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
+  storage.demo = false;
+  storage.scan.scanned = storage.disk.data;
+  storage.hidden = { total: 0, snapshots: { count: 1, measured: 0, measuredBytes: 0, bytes: 0 }, other: 0 };
+  context.sourceAction = async () => ({ log: [] });
+  context.DevDock.sourceData.storage = storage;
+  context.setTab('storage');
+  assert.equal(document.querySelector('#stGauge [data-act="hidden"]'), null);
+  const details = document.getElementById('stHiddenDetails');
+  details.focus = details.scrollIntoView = () => {};
+  const disclosure = document.querySelector('#stLegend [data-act="hidden"]');
+  assert.ok(disclosure);
+  document.getElementById('storageView').dispatchEvent({ type: 'click', target: disclosure });
+  assert.equal(details.hidden, false);
+  assert.ok(details.querySelector('[data-act="thinSnapshots"]'));
 });
 
 test('Storage floating menu runs all four actions on the originating path', async () => {
@@ -949,6 +994,7 @@ for (const name of ['Storage Apps', 'Worktrees']) {
   test(`${name} reuses a completed listing on return`, async () => {
     const { context, document, replies } = dashboard();
     const storage = name === 'Storage Apps';
+    if (storage) context.DevDock.sourceData.storage = { demo: false };
     const endpoint = storage ? '/api/sources/storage/apps' : '/api/sources/coding/worktrees';
     replies.set(endpoint, storage ? { apps: [{ id: 'demo', name: 'Demo', size: 1, left: [] }], sandbox: true }
       : { worktrees: [{ path: '/demo/wt', repo: '/demo', state: 'merged' }] });

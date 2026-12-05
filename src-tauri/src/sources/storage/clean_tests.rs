@@ -91,6 +91,58 @@ fn entries(c: &Ctx) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn stop_while_waiting_for_snapshots_keeps_previous_scan() {
+    let Some(c) = in_fixture("stop_while_waiting_for_snapshots_keeps_previous_scan") else { return };
+    let storage = &c.sources.storage;
+    let tree = Arc::new(walk::walk(home().to_str().unwrap(), &[], &Progress::default()));
+    {
+        let mut st = storage.st.lock().unwrap();
+        st.at = 123;
+        st.tree = Some(tree.clone());
+        st.running = true;
+    }
+    storage.week.store(true, Ordering::Relaxed);
+    let _thinning = storage.snapshot_lock.lock().await;
+    let mut finishing = std::pin::pin!(storage.finish_scan(Some(Arc::new((*tree).clone())), vec![]));
+    assert!(futures_util::poll!(&mut finishing).is_pending());
+    storage.action(c, "stop", &json!({})).await.unwrap();
+    assert!(!timeout(Duration::from_secs(1), finishing).await.unwrap());
+    let st = storage.st.lock().unwrap();
+    assert!(!st.running && !storage.week.load(Ordering::Relaxed));
+    assert_eq!(st.at, 123);
+    assert!(Arc::ptr_eq(st.tree.as_ref().unwrap(), &tree));
+}
+
+#[tokio::test]
+async fn thinning_history_credits_only_measured_recovery() {
+    let Some(c) = in_fixture("thinning_history_credits_only_measured_recovery") else { return };
+    for (before, after, code, expected) in [
+        (Some(50), Some(70), 0, 20), (Some(70), Some(50), 0, 0),
+        (None, Some(70), 0, 0), (Some(50), None, 0, 0), (Some(50), Some(70), 1, 0),
+    ] {
+        let ran = std::cell::Cell::new(false);
+        let mock = async {
+            ran.set(true);
+            crate::util::Out { code, stdout: String::new(), stderr: String::new() }
+        };
+        let result = run_thinning(c, mock, || if ran.get() { after } else { before }).await;
+        let entry = entries(c).pop().unwrap();
+        assert_eq!(entry["do"], "thinSnapshots");
+        if code == 0 {
+            assert_eq!(result.unwrap()["freed"], expected);
+            assert_eq!(entry["status"], "done");
+            assert_eq!(entry["freed"], expected);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(entry["status"], "failed");
+        }
+    }
+    let history = freed_log(c, 0);
+    let credited: Vec<_> = history["log"].as_array().unwrap().iter().map(|v| v[1].as_u64().unwrap()).collect();
+    assert_eq!(credited, [20, 0, 0, 0]);
+}
+
+#[tokio::test]
 async fn stop_reaps_hanging_tool_and_its_child() {
     let Some(c) = in_fixture("stop_reaps_hanging_tool_and_its_child") else {
         return;

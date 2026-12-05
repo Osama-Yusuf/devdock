@@ -529,7 +529,7 @@
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);
     window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: refreshTree });
-    loadFreed();
+    if (!S().demo) loadFreed();
   }
 
   async function refreshTree() {
@@ -597,7 +597,7 @@
   }
 
   function toggleHidden() {
-    if (!S().hidden?.total) return;
+    if (!S().hidden) return;
     hiddenOpen = !hiddenOpen;
     paintHero();
     renderList();
@@ -614,7 +614,10 @@
     try {
       if (!await confirmDialog('Thin local snapshots?', 'Ask Time Machine to reclaim 1 GB. It may remove local restore points, and the space recovered can vary. Backups on your backup disk are unaffected.', 'Thin local snapshots')) return;
       if (canvas) paintHero();
-      if (await sourceAction('storage', 'thinSnapshots', { confirmed: true, bytes: GB })) showToast('Time Machine finished the thinning request');
+      if (await sourceAction('storage', 'thinSnapshots', { confirmed: true, bytes: GB })) {
+        showToast('Time Machine finished the thinning request');
+        if (canvas) loadFreed();
+      }
     } finally {
       thinning = false;
       if (canvas) paintHero();
@@ -623,12 +626,13 @@
 
   function hiddenRows(s) {
     const h = s.hidden;
+    const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
     const row = (title, size, detail, action = '') => `<div class="st-row st-hidden-part"><div class="st-row-main"><div class="st-row-name">${title}</div><div class="st-row-sub">${detail}</div>${action}</div><b class="st-row-size">${size}</b></div>`;
     const folder = (key, title, detail, action) => {
       const group = h.folders?.[key];
       const paths = (group?.paths || []).map(p => `<code>${esc(tilde(p))}</code>`).join(' · ');
-      const size = group?.measured ? '≈ ' + fmt(group.bytes) : group?.count === 0 ? fmt(0) : 'Unmeasured';
-      const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}. ` : '';
+      const size = group?.measured ? '≈ ' + fmt(group.measuredBytes) : group?.count === 0 ? fmt(0) : 'Unmeasured';
+      const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}.${share(group)} ` : '';
       return row(title, size,
         (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action);
     };
@@ -639,8 +643,8 @@
       : 'Full Disk Access lets DevDock read protected folders. Restart DevDock and scan again after granting access.';
     return folder('home', 'Protected folders in your home', homeNote,
         s.fda === false && h.folders?.home?.count !== 0 && !s.demo ? '<button class="hbtn" data-act="fda">Grant Full Disk Access</button>' : '')
-      + row('Time Machine local snapshots', snap.measured ? '≈ ' + fmt(snap.bytes) : snap.count === 0 ? fmt(0) : 'Unmeasured',
-        snapDetail + ' Time Machine removes older snapshots when space runs low.',
+      + row('Time Machine local snapshots', snap.measured ? '≈ ' + fmt(snap.measuredBytes) : snap.count === 0 ? fmt(0) : 'Unmeasured',
+        snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
         snap.count > 0 && !s.demo ? `<button class="hbtn" data-act="thinSnapshots" ${thinning ? 'disabled' : ''}>${thinning ? 'Thinning…' : 'Thin local snapshots'}</button>` : '')
       + folder('users', 'Other users’ home folders', 'Each account controls access to its files.')
       + folder('system', 'System-only folders', 'macOS restricts access to these folders.')
@@ -670,12 +674,14 @@
     countTo(view.querySelector('#stFree'), d.free, big);
     view.querySelector('#stOf').textContent = `free of ${fmt(d.total, true)}`;
     const disclosure = `data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails"`;
+    const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {
       const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b>`;
       return n === 'Hidden by macOS' && s.hidden ? `<button ${disclosure}>${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
-    }).join('') + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${fmt(d.purgeable)}</b></span>` : '');
+    }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
+      + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${fmt(d.purgeable)}</b></span>` : '');
     const details = view.querySelector('#stHiddenDetails');
-    details.hidden = !hiddenOpen || !hidden || !s.hidden;
+    details.hidden = !hiddenOpen || !s.hidden || !(hidden || snapshotNote);
     details.html = details.hidden ? '' : hiddenRows(s);
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
@@ -988,8 +994,11 @@
       loadedAt = 0;
     },
     render() {
-      if (DevDock.tab !== 'storage') return;
-      if (!canvas) { build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes(); }
+      if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;
+      if (!canvas) {
+        if (S().demo) ui.pane = 'map';
+        build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes();
+      }
       paint();
       paintHero();
       const at = S().scan?.at;

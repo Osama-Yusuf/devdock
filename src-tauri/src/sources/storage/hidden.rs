@@ -39,7 +39,7 @@ impl Folders {
     fn json(&self, remaining: &mut u64) -> Value {
         let bytes = self.estimate.min(*remaining);
         *remaining -= bytes;
-        json!({ "count": self.count, "measured": self.measured, "bytes": bytes,
+        json!({ "count": self.count, "measured": self.measured, "measuredBytes": self.estimate, "bytes": bytes,
             "paths": self.paths.iter().map(|p| &p.0).collect::<Vec<_>>() })
     }
 }
@@ -148,7 +148,7 @@ pub(super) fn breakdown(data: u64, scanned: u64, skipped: Option<&Skipped>, snap
     let folders = skipped.map(|s| json!({ "home": s.home.json(&mut remaining),
         "users": s.users.json(&mut remaining), "system": s.system.json(&mut remaining) }));
     json!({ "total": total, "folders": folders,
-        "snapshots": { "count": snaps.count, "measured": snaps.measured, "bytes": attributed },
+        "snapshots": { "count": snaps.count, "measured": snaps.measured, "measuredBytes": snaps.bytes, "bytes": attributed },
         "other": remaining })
 }
 
@@ -174,6 +174,7 @@ mod tests {
             let b = breakdown(data, scanned, None, Snapshots { bytes, ..Default::default() });
             assert_eq!(b["total"], total);
             assert_eq!(b["other"], other);
+            assert_eq!(b["snapshots"]["measuredBytes"], bytes);
             assert_eq!(b["snapshots"]["bytes"].as_u64().unwrap() + other, total);
         }
     }
@@ -210,6 +211,8 @@ mod tests {
         assert_eq!(s.system.count, 3);
         for total in [0, 15, 42, 100] {
             let b = breakdown(total, 0, Some(&s), Snapshots { bytes: 10, ..Default::default() });
+            assert_eq!(b["folders"]["home"]["measuredBytes"], 15);
+            assert_eq!(b["folders"]["home"]["bytes"], total.saturating_sub(10).min(15));
             let folders: u64 = ["home", "users", "system"].iter().map(|k| b["folders"][k]["bytes"].as_u64().unwrap()).sum();
             assert_eq!(folders + b["snapshots"]["bytes"].as_u64().unwrap() + b["other"].as_u64().unwrap(), total);
             assert_eq!(b["other"], total.saturating_sub(85));

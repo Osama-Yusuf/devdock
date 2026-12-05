@@ -91,6 +91,170 @@ fn entries(c: &Ctx) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn restored_map_and_clean_list_publish_before_snapshots() {
+    let Some(c) = in_fixture("restored_map_and_clean_list_publish_before_snapshots") else { return };
+    tool(c, "fixture-cache", "exit 0");
+    let items = c.sources.storage.st.lock().unwrap().items.clone();
+    let tree = Arc::new(walk::walk(home().to_str().unwrap(), &[], &Progress::default()));
+    let poke = &c.sources.pokes[crate::sources::idx("storage").unwrap()];
+    for replaced in [false, true] {
+        let storage = Storage::default();
+        let lock = storage.snapshot_lock.lock().await;
+        let read_done = tokio::sync::Notify::new();
+        let mock = async {
+            read_done.notified().await;
+            let mut snaps = Snapshots::default();
+            snaps.count = Some(3);
+            snaps
+        };
+        let mut restore = std::pin::pin!(storage.publish_restore(c, tree.clone(), items.clone(), [100, 1, 9], mock));
+        assert!(futures_util::poll!(&mut restore).is_pending());
+        assert!(futures_util::poll!(std::pin::pin!(poke.notified())).is_ready());
+        {
+            let mut st = storage.st.lock().unwrap();
+            assert!(Arc::ptr_eq(st.tree.as_ref().unwrap(), &tree));
+            assert_eq!(st.items, items);
+            assert_eq!(st.snapshots.count, None);
+            if replaced {
+                st.at = 200;
+                st.snapshots.count = Some(5);
+            }
+        }
+        drop(lock);
+        if !replaced {
+            assert!(futures_util::poll!(&mut restore).is_pending());
+            assert_eq!(storage.st.lock().unwrap().snapshots.count, None);
+        }
+        read_done.notify_one();
+        restore.await;
+        assert_eq!(storage.st.lock().unwrap().snapshots.count, Some(if replaced { 5 } else { 3 }));
+        assert_eq!(futures_util::poll!(std::pin::pin!(poke.notified())).is_ready(), !replaced);
+    }
+}
+
+#[test]
+fn scan_uses_saved_estimates_before_restore_publishes() {
+    let Some(c) = in_fixture("scan_uses_saved_estimates_before_restore_publishes") else { return };
+    let h = home();
+    let dir = h.join("Documents");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("fixture"), vec![1; 8192]).unwrap();
+    let path = dir.to_str().unwrap();
+    let previous = walk::walk(h.to_str().unwrap(), &[], &Progress::default());
+    let size = previous.size(path).unwrap();
+    assert!(size > 0);
+    previous.save(&c.data.join(MAP), [100, 1, 0]).unwrap();
+    let storage = &c.sources.storage;
+    {
+        let mut st = storage.st.lock().unwrap();
+        st.restored = true;
+        st.running = true;
+    }
+    let tree = storage.walk(h.to_str().unwrap(), &[path.into()], &c.data);
+    assert_eq!(tree.denied.unwrap(), [walk::Denied { path: path.into(), estimate: size }]);
+    assert!(storage.st.lock().unwrap().tree.is_none());
+}
+
+#[tokio::test]
+async fn stop_while_waiting_for_snapshots_keeps_previous_scan() {
+    let Some(c) = in_fixture("stop_while_waiting_for_snapshots_keeps_previous_scan") else { return };
+    let storage = &c.sources.storage;
+    let tree = Arc::new(walk::walk(home().to_str().unwrap(), &[], &Progress::default()));
+    {
+        let mut st = storage.st.lock().unwrap();
+        st.at = 123;
+        st.tree = Some(tree.clone());
+        st.running = true;
+    }
+    storage.week.store(true, Ordering::Relaxed);
+    let _thinning = storage.snapshot_lock.lock().await;
+    let mut finishing = std::pin::pin!(storage.finish_scan(Some(Arc::new((*tree).clone())), vec![]));
+    assert!(futures_util::poll!(&mut finishing).is_pending());
+    storage.action(c, "stop", &json!({})).await.unwrap();
+    assert!(!timeout(Duration::from_secs(1), finishing).await.unwrap());
+    let st = storage.st.lock().unwrap();
+    assert!(!st.running && !storage.week.load(Ordering::Relaxed));
+    assert_eq!(st.at, 123);
+    assert!(Arc::ptr_eq(st.tree.as_ref().unwrap(), &tree));
+}
+
+#[tokio::test]
+async fn thinning_history_credits_only_measured_recovery() {
+    let Some(c) = in_fixture("thinning_history_credits_only_measured_recovery") else { return };
+    for (before, after, code, expected) in [
+        (Some(50), Some(70), 0, 20), (Some(70), Some(50), 0, 0),
+        (None, Some(70), 0, 0), (Some(50), None, 0, 0), (Some(50), Some(70), 1, 0),
+    ] {
+        let ran = std::cell::Cell::new(false);
+        let mock = async {
+            ran.set(true);
+            crate::util::Out { code, stdout: String::new(), stderr: String::new() }
+        };
+        let result = run_thinning(c, mock, || if ran.get() { after } else { before }).await;
+        let entry = entries(c).pop().unwrap();
+        assert_eq!(entry["do"], "thinSnapshots");
+        if code == 0 {
+            assert_eq!(result.unwrap()["freed"], expected);
+            assert_eq!(entry["status"], "done");
+            assert_eq!(entry["freed"], expected);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(entry["status"], "failed");
+        }
+    }
+    let history = freed_log(c, 0);
+    let credited: Vec<_> = history["log"].as_array().unwrap().iter().map(|v| v[1].as_u64().unwrap()).collect();
+    assert_eq!(credited, [20, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn clean_finishing_during_thinning_keeps_the_only_credit() {
+    let Some(c) = in_fixture("clean_finishing_during_thinning_keeps_the_only_credit") else { return };
+    let storage = &c.sources.storage;
+    tool(c, "fixture-prune", "echo 'Total reclaimed space: 20B'");
+    storage.st.lock().unwrap().items[0].id = "docker:images".into();
+    let mock_tmutil = async {
+        assert_eq!(storage.run(c, "docker:images", "mock").await.unwrap()["freed"], 20);
+        crate::util::Out::default()
+    };
+    let mut samples = [50, 70].into_iter();
+    let result = run_thinning(c, mock_tmutil, || samples.next()).await.unwrap();
+    assert_eq!(result["freed"], 0);
+    let entry = entries(c).pop().unwrap();
+    assert_eq!(entry["do"], "thinSnapshots");
+    assert_eq!(entry["status"], "done");
+    assert_eq!(entry["unattributed"], true);
+    assert_eq!(entry["freed"], 0);
+    let history = freed_log(c, 0);
+    let credits: Vec<_> = history["log"].as_array().unwrap().iter().map(|v| v[1].as_u64().unwrap()).collect();
+    assert_eq!(credits, [20, 0]);
+}
+
+#[tokio::test]
+async fn thinning_inside_clean_window_excludes_disk_delta() {
+    let Some(c) = in_fixture("thinning_inside_clean_window_excludes_disk_delta") else { return };
+    let storage = &c.sources.storage;
+    for overlap in [true, false] {
+        tool(c, "fixture-cache", r#"while [ ! -f "$HOME/resume" ]; do /bin/sleep 0.01; done"#);
+        let mut samples = [100, 10_100].into_iter();
+        let mut clean = std::pin::pin!(storage.clean_item(c, "fixture-cache", "cache", || samples.next()));
+        if overlap {
+            assert!(futures_util::poll!(&mut clean).is_pending());
+            let mock_tmutil = async { crate::util::Out::default() };
+            let thin = run_thinning(c, mock_tmutil, || Some(100)).await.unwrap();
+            assert_eq!(thin["freed"], 0);
+            fs::write(home().join("resume"), "").unwrap();
+        }
+        let expected = if overlap { 0 } else { 10_000 };
+        assert_eq!(clean.await.unwrap()["freed"], expected);
+        let entry = entries(c).pop().unwrap();
+        assert_eq!(entry["unattributed"], overlap);
+        assert_eq!(entry["freed"], expected);
+        assert_eq!(freed_log(c, 0)["log"].as_array().unwrap().last().unwrap()[1], expected);
+    }
+}
+
+#[tokio::test]
 async fn stop_reaps_hanging_tool_and_its_child() {
     let Some(c) = in_fixture("stop_reaps_hanging_tool_and_its_child") else {
         return;
@@ -524,10 +688,10 @@ fn rescan_block_survives_restore_until_a_new_scan() {
             .save(&snapshot, [at, 1, 0]).unwrap();
     };
     let restore = || {
-        let (tree, [at, took, snaps]) = Tree::load(&snapshot).unwrap();
+        let (tree, [at, took, _]) = Tree::load(&snapshot).unwrap();
         let items = findings(&tree, h.to_str().unwrap(), at, &[], |bin| bin == "uv");
         let storage = Storage::default();
-        assert!(storage.restored(&c.data, Arc::new(tree), items, at, took, snaps as usize));
+        assert!(storage.restored(&c.data, Arc::new(tree), items, at, took));
         storage
     };
 

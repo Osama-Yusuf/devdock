@@ -42,7 +42,12 @@ pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: Atom
 
 /// `show` is how paths read: the Data volume's /System/Volumes/Data/Users is plain /Users
 #[derive(Clone)]
-pub struct Tree { pub nodes: Vec<Node>, pub show: String }
+pub struct Tree { pub nodes: Vec<Node>, pub show: String, pub denied: Option<Vec<Denied>> }
+
+/// A permission failure or a folder skipped to avoid prompting. A prior scan may
+/// have measured it before access changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Denied { pub path: String, pub estimate: u64 }
 
 impl Tree {
     pub fn path(&self, mut i: u32) -> String {
@@ -80,7 +85,7 @@ impl Tree {
         let tmp = path.with_extension("tmp");
         let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         let s = |w: &mut std::io::BufWriter<std::fs::File>, t: &str| -> std::io::Result<()> { w.write_all(&(t.len() as u32).to_le_bytes())?; w.write_all(t.as_bytes()) };
-        w.write_all(MAGIC)?;
+        w.write_all(if self.denied.is_some() { b"DDMAP2" } else { MAGIC })?;
         for m in meta { w.write_all(&m.to_le_bytes())?; }
         s(&mut w, &self.show)?;
         w.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
@@ -92,6 +97,10 @@ impl Tree {
             w.write_all(&(n.big.len() as u32).to_le_bytes())?;
             for (name, size) in &n.big { s(&mut w, name)?; w.write_all(&size.to_le_bytes())?; }
         }
+        if let Some(paths) = &self.denied {
+            w.write_all(&(paths.len() as u32).to_le_bytes())?;
+            for d in paths { s(&mut w, &d.path)?; w.write_all(&d.estimate.to_le_bytes())?; }
+        }
         w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         std::fs::rename(tmp, path)
     }
@@ -101,7 +110,7 @@ impl Tree {
         let f = std::fs::File::open(path).ok()?;
         let file_len = f.metadata().ok()?.len() as usize;
         let mut r = Rd { f, left: file_len, b: Vec::new(), at: 0 };
-        if r.take(6)? != MAGIC { return None; }
+        let has_denied = match r.take(6)? { b"DDMAP2" => true, b"DDMAP1" => false, _ => return None };
         let meta = [r.u64()? as i64, r.u64()? as i64, r.u64()? as i64];
         let show = r.str()?;
         let len = r.u32()? as usize;
@@ -119,7 +128,8 @@ impl Tree {
         if n == 0 || nodes[0].parent != 0 { return None; }
         let bad = nodes.iter().enumerate().any(|(i, x)| (i > 0 && x.parent as usize >= i) || x.kids.iter().any(|k| *k >= n || *k == 0 || nodes[*k as usize].parent as usize != i));
         if bad { return None; }
-        Some((Tree { nodes, show }, meta))
+        let denied = if has_denied { Some((0..r.u32()?).map(|_| Some(Denied { path: r.str()?, estimate: r.u64()? })).collect::<Option<Vec<_>>>()?) } else { None };
+        Some((Tree { nodes, show, denied }, meta))
     }
 }
 
@@ -155,6 +165,7 @@ struct Shared {
     wake: Condvar,
     links: Mutex<HashSet<(i32, u64)>>,
     clones: Mutex<HashSet<u64>>,
+    denied: Mutex<Vec<Denied>>,
 }
 
 /// Walk `root`, staying on its volume and leaving out `skip` (absolute paths)
@@ -166,6 +177,7 @@ pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
         wake: Condvar::new(),
         links: Mutex::new(HashSet::new()),
         clones: Mutex::new(HashSet::new()),
+        denied: Mutex::default(),
     };
     let skip: HashSet<&str> = skip.iter().map(|s| s.as_str()).collect();
     // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
@@ -183,7 +195,7 @@ pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
         nodes[p].files += files;
         nodes[p].newest = nodes[p].newest.max(newest);
     }
-    Tree { nodes, show: root.trim_end_matches('/').to_string() }
+    Tree { nodes, show: root.trim_end_matches('/').to_string(), denied: Some(sh.denied.into_inner().unwrap()) }
 }
 
 fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
@@ -219,7 +231,9 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
                     for (name, mtime, open) in d.dirs {
                         let child = nodes.len() as u32;
                         let full = format!("{}/{}", path.trim_end_matches('/'), name);
-                        let closed = !open || skip.contains(full.as_str());
+                        let skipped = open && skip.contains(full.as_str());
+                        if skipped { sh.denied.lock().unwrap().push(Denied { path: full.clone(), estimate: 0 }); }
+                        let closed = !open || skipped;
                         let fold = fold(&name);
                         nodes.push(Node { name: name.into(), parent: id, mtime, closed, folded: fold, ..Default::default() });
                         nodes[id as usize].kids.push(child);
@@ -260,7 +274,12 @@ const SF_DATALESS: u32 = 0x40000000;
 fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) -> Option<Dir> {
     let c = CString::new(path).ok()?;
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-    if fd < 0 { return None; }
+    let record_denial = || {
+        if matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPERM | libc::EACCES)) {
+            sh.denied.lock().unwrap().push(Denied { path: path.to_owned(), estimate: 0 });
+        }
+    };
+    if fd < 0 { record_denial(); return None; }
     // a volume mounted here (a disk image, a VM's share, a network drive) isn't this disk
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_dev != dev { unsafe { libc::close(fd) }; return None; }
@@ -275,7 +294,8 @@ fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) 
         let n = unsafe {
             libc::getattrlistbulk(fd, &mut al as *mut _ as *mut _, buf.as_mut_ptr() as *mut _, buf.len(), libc::FSOPT_ATTR_CMN_EXTENDED as u64)
         };
-        if n <= 0 { break; }
+        if n < 0 { record_denial(); break; }
+        if n == 0 { break; }
         let mut at = 0usize;
         for _ in 0..n {
             let Some(len) = buf.get(at..at + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()) as usize) else { break };
@@ -356,7 +376,14 @@ mod tests {
         fs::write(t.join("skipme/f"), vec![1u8; 1 << 20]).unwrap();
         let root = t.to_string_lossy().into_owned();
         let p = Progress::default();
+        // A denial inside a folded folder still needs its own path, not the fold's path.
+        use std::os::unix::fs::PermissionsExt;
+        let private = t.join("app/node_modules/private");
+        fs::create_dir(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0)).unwrap();
+        let denied = fs::read_dir(&private).is_err();
         let tree = walk(&root, &[format!("{root}/skipme")], &p);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
         let app = tree.find(&format!("{root}/app")).unwrap();
         let nm = tree.find(&format!("{root}/app/node_modules")).unwrap();
         assert!(tree.find(&format!("{root}/app/node_modules/x")).is_none(), "node_modules is one item");
@@ -378,6 +405,15 @@ mod tests {
         tree.save(&f, [7, 8, 9]).unwrap();
         let (back, meta) = Tree::load(&f).unwrap();
         assert_eq!(meta, [7, 8, 9]);
+        let paths: HashSet<_> = back.denied.as_ref().unwrap().iter().map(|d| d.path.as_str()).collect();
+        assert!(paths.contains(format!("{root}/skipme").as_str()));
+        assert_eq!(paths.contains(private.to_str().unwrap()), denied);
+        assert_eq!(back.denied, tree.denied);
+        let mut legacy = tree.clone();
+        legacy.denied = None;
+        let old_file = t.join("legacy.bin");
+        legacy.save(&old_file, meta).unwrap();
+        assert!(Tree::load(&old_file).unwrap().0.denied.is_none());
         assert_eq!((back.show.as_str(), back.nodes.len()), (tree.show.as_str(), tree.nodes.len()));
         for (a, b) in tree.nodes.iter().zip(&back.nodes) {
             assert_eq!((&a.name, a.parent, a.size, a.files, &a.kids, &a.big, a.markers, a.mtime, a.newest, a.closed, a.folded),
@@ -396,7 +432,7 @@ mod tests {
         extra[0] ^= 1;
         fs::write(&f, &extra).unwrap();
         assert!(Tree::load(&f).is_none(), "bad magic");
-        let mut looped = Tree { nodes: back.nodes.clone(), show: back.show.clone() };
+        let mut looped = back.clone();
         let last = looped.nodes.len() - 1;
         looped.nodes[0].kids.push(last as u32 + 1);
         looped.save(&f, [0; 3]).unwrap();

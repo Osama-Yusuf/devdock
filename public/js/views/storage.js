@@ -477,7 +477,7 @@
     canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
     events.on(canvas, 'mousemove', e => {
       // dragging: what's lit is what you picked up, not what you pass over
-      if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } view.querySelector('#stTip').hidden = true; return; }
+      if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true; return; }
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
@@ -499,7 +499,7 @@
     });
     events.on(canvas, 'mouseleave', () => {
       if (document.body.classList.contains('bin-dragging')) return; // on its way to the bin: stays lit
-      hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true;
+      hot = null; draw(); highlight(); const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true;
     });
     events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
@@ -997,7 +997,7 @@
       window.DevDockDupes?.unmount(true);
       window.DevDockUninstall?.unmount(true);
       window.DevDockBin?.unmount();
-      view.querySelector('#stTip').hidden = true;
+      const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true;
       if (hot) { hot = null; highlight(); }
       canvas = ctx = dragSrc = null;
       if (loading) loadedAt = loading = 0; // a cancelled load fetches again on return

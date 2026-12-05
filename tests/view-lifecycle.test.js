@@ -1557,6 +1557,7 @@ test('releasing Storage frees a kept Uninstall listing', async () => {
   const fetch = context.fetch;
   context.fetch = (...args) => { if (args[0] === endpoint) scans++; return fetch(...args); };
   const root = document.getElementById('storageView');
+  context.DevDock.sourceData.storage = { disk: { total: 1000, free: 600, data: 400 }, scan: {} };
   context.setTab('storage');
   root.dispatchEvent({ type: 'click', target: root.querySelector('[data-v="apps"]') });
   await settle();

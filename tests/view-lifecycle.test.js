@@ -1049,3 +1049,50 @@ test('worktree removal off-tab invalidates the cached listing', async () => {
   await settle();
   assert.equal(document.querySelectorAll('#codingView .wt-name').length, 0);
 });
+
+test('perfcheck readiness waits for visible demo content before sampling each scenario', async () => {
+  const seed = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json')));
+  const profile = fs.readFileSync(path.join(__dirname, '../scripts/memgate/profile.js'), 'utf8');
+  const tabs = ['home', 'servers', 'apps', 'storage', 'coding', 'machines', 'sessions', 'containers'];
+  for (const scenario of [...tabs.map(tab => [tab]), tabs]) {
+    const { context, document, replies, run } = dashboard();
+    replies.set('/api/sources/storage/freed', { log: [] });
+    context.setTab(scenario[0]);
+    let clock = 0, samples = 0;
+    context.performance = { now: () => clock };
+    context.setTimeout = (resolve, ms) => { clock += ms; queueMicrotask(resolve); };
+    context.webkit = { messageHandlers: { perfSample: { postMessage(message) {
+      assert.equal(document.hidden, false);
+      if (message === 'sample') samples++;
+    } } } };
+    // This fixture models element nodes; the live WebKit walker includes text and comments too.
+    document.createTreeWalker = root => {
+      function* descendants(node) {
+        for (const child of node.children) { yield child; yield* descendants(child); }
+      }
+      const nodes = descendants(root);
+      return { nextNode: () => nodes.next().value };
+    };
+    context.NodeFilter = { SHOW_ALL: -1 };
+    run(profile);
+    const first = scenario[0];
+    if (scenario.length === 1) {
+      document.hidden = false;
+      await assert.rejects(context.profile(scenario, 0, 0, 2), new RegExp('Timed out waiting for rendered ' + first));
+      assert.equal(samples, 0);
+    }
+    document.hidden = true;
+    Object.assign(context.DevDock.sourceData, seed, {
+      storage: { disk: { total: 1000, free: 600, data: 400 }, scan: {} },
+    });
+    run("runtimeFilter.value = 'all'");
+    context.handlePortsData({ ports: seed.ports }, false);
+    context.setTab(first);
+    await assert.rejects(context.profile(scenario, 0, 0, 2), /Timed out waiting for rendered/);
+    assert.equal(samples, 0, 'a populated but hidden page cannot sample');
+    document.hidden = false;
+    const { nodes } = await context.profile(scenario, 0, 2 * (scenario.length - 1), 2);
+    assert.equal(samples, 2 * scenario.length - 1);
+    console.log((scenario.length === 1 ? first : 'tab-cycle') + ': ' + nodes + ' fixture DOM nodes');
+  }
+});

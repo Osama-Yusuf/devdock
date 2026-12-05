@@ -127,17 +127,18 @@ A Rust backend (axum, reading processes straight from macOS) in a Tauri shell, p
 
 ### Local performance check
 
-On macOS, run `npm run perfcheck` before opening a PR. It compares a release built from your working tree with the merge-base of `HEAD` and your local `origin/main`. Use `--base <ref>` to compare with a specific commit or branch tip. The harness prepares both releases with the CI build steps and caches the base binary by commit and Rust toolchain in `.perfcheck/`.
+On macOS, run `npm run perfcheck` before opening a PR. It compares a release built from your working tree with the merge-base of `HEAD` and your local `origin/main`. Use `--base <ref>` to compare with a specific commit or branch tip. The harness prepares both releases with the CI build steps and caches the base binary by commit, Rust toolchain and build environment (including Cargo target, profile and flags) in `.perfcheck/`.
 
 ```sh
 npm run perfcheck                     # two runs per side, about 36 min
 npm run perfcheck -- --quick           # one run per side, about 12 min
 npm run perfcheck -- --long            # tab cycle only, one run per side, about 30 min
 npm run perfcheck -- --base main --runs 3 --peak 30
-npm run perfcheck -- --self-test       # offline check of parsing and thresholds
+npm run perfcheck -- --self-test       # offline checks, including fixture DOM counts
+npm run perfcheck -- --self-test-live src-tauri/target/release/devdock  # live DOM counts
 ```
 
-Estimates assume eight shared tabs and exclude build time. Each build gets a throwaway first launch. Each measured scenario then opens a fresh demo server and WKWebView with temporary data and settings. Quick and default visit each shared main tab separately, then cycle through them every two seconds. Base and head alternate going first. Long mode profiles only the tab cycle, measuring base and then head once each by default.
+Estimates assume eight shared tabs and exclude build time. Each build gets a throwaway first launch. Each measured scenario then opens a fresh demo server and WKWebView with temporary data and settings. Sampling waits for a visible page and populated content on each tab. Quick and default visit each shared main tab separately, then cycle through them every two seconds. Base and head alternate going first. Long mode profiles only the tab cycle, measuring base and then head once each by default.
 
 The probe discards the first 16 seconds of each quick profile, 24 seconds by default, or 32 seconds with `--long`. It then samples the combined physical footprint and CPU of the server and WebContent once per second. Quick and default hold each tab for another 16 and 32 seconds respectively. The tab cycle runs for at least four full rotations so both end quartiles include a full rotation. Each long run measures 12 minutes after warm-up. The two measured runs and two discarded launches total 26 minutes 16 seconds of scheduled probe time. Allow about 30 minutes with launch and sampling overhead.
 

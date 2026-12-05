@@ -57,7 +57,7 @@
   function paint() {
     if (!el) return;
     if (!list) {
-      el.innerHTML = err ? emptyHero({ title: err, text: 'Try again in a moment.', act: ['Try again', 'DevDockUninstall.reload()'] })
+      el.html = err ? emptyHero({ title: err, text: 'Try again in a moment.', act: ['Try again', 'DevDockUninstall.reload()'] })
         : `<div class="un-loading"><span class="un-spin"></span><b>Sizing your apps…</b><span>Each app and what it keeps in your Library</span></div>`;
       return;
     }
@@ -65,7 +65,7 @@
     const shown = list.filter(a => !q || `${a.name} ${a.bid}`.toLowerCase().includes(q)).sort(SORTS.find(s => s[0] === sort)[2]);
     const total = list.reduce((s, a) => s + a.size, 0), left = list.reduce((s, a) => s + leftSize(a), 0);
     const max = Math.max(1, ...shown.map(a => a.size + leftSize(a)));
-    el.innerHTML = `
+    el.html = `
       <div class="un-head">
         <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
@@ -290,17 +290,18 @@
 
   window.DevDockUninstall = {
     show(host) {
-      if (el !== host) { this.unmount(); el = host; el.addEventListener('click', onClick); }
+      if (el !== host) { if (el) this.unmount(); el = host; el.addEventListener('click', onClick); }
       if (Date.now() - listedAt > CACHE_MS) list = null;
       if (loading) paint();
       else if (list) { paint(); fdaCheck(); }
       else load();
     },
-    unmount() {
+    unmount(keepDOM = false) {
+      if (!keepDOM && !el) { visit++; list = null; return; } // a full unmount after a kept one still frees the listing
       if (!el) return;
       visit++;
       el?.removeEventListener('click', onClick);
-      el?.replaceChildren();
+      if (!keepDOM) el?.replaceChildren();
       el = null;
       if (loading) list = null; else trimCache();
     },

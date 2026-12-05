@@ -37,6 +37,9 @@ function vitalsPanel(source) {
     if (!el) {
       el = document.createElement('section');
       el.className = 'hpanel';
+    }
+    if (suspended || !el.parentNode) {
+      events.clear();
       events.on(el, 'pointerenter', () => { hover = true; });
       events.on(el, 'pointerleave', () => { hover = false; });
       events.on(document, 'keydown', e => { if (e.key === 'Escape' && homeShown() && !document.querySelector('.actions-menu.open, #floatingMenu.open')) close(); });
@@ -290,20 +293,24 @@ function vitalsPanel(source) {
 
   function show(metric) {
     if (open === metric) return;
-    open = metric; data = null; all = false; suspended = false;
+    open = metric; data = null; all = false;
     hist.clear();
     expanded.clear();
-    panelElement().replaceChildren();
+    panelElement().replaceChildren(); // while still suspended, so it re-adds the listeners
+    suspended = false;
     if (source) { source.mount(el); lastSample = source.stamp(); } else DevDockViews.home.render();
     render();
     poll();
   }
   function suspend() {
     generation++; lastSample = undefined;
-    suspended = true; hover = false; data = null; inflight = null;
+    suspended = true; hover = false; inflight = null;
     clearTimeout(timer); clearTimeout(keepT);
     events.clear();
-    el?.remove(); el = null;
+    if (!spaceKids) spaceAt = 0; // retry a disk listing interrupted by leave
+  }
+  function release() {
+    el?.remove(); el = data = null;
     hist.clear(); order = []; expanded.clear();
     spaceKids = null; spaceAt = 0;
   }
@@ -314,6 +321,7 @@ function vitalsPanel(source) {
   }
   function close() {
     suspend();
+    release();
     open = null;
     tiles().forEach(t => t.classList.remove('is-open'));
   }
@@ -329,7 +337,7 @@ function vitalsPanel(source) {
       const stamp = source.stamp();
       if (live() && stamp !== lastSample) { lastSample = stamp; poll(); }
     },
-    show, close, suspend,
+    show, close, suspend, release,
     period(p) {
       if (p === period) return;
       period = p; data = null; all = false; order = [];
@@ -344,8 +352,8 @@ function vitalsPanel(source) {
     mount() {
       const slot = document.getElementById('hpanelSlot');
       if (!slot || !open) return;
-      if (panelElement().parentNode === slot) return;
-      slot.append(el);
+      if (panelElement().parentNode !== slot) slot.append(el);
+      else if (!suspended) return;
       resume();
       lit();
       keep(); // back on Home: recording resumes now, not at the next half-minute poll

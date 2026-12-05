@@ -975,9 +975,10 @@
     render, close, stopPortChecks,
     leave() {
       stopPortChecks(); this.panel?.suspend(); close();
-      muxes = {}; expanded.clear(); ICONS = EMOJI = null;
+      muxes = {}; ICONS = EMOJI = null;
       clearTimeout(updateTimer);
     },
+    release() { this.panel?.release(); expanded.clear(); },
     pinPort(key) {
       const id = openId;
       pinWrites = pinWrites.then(async () => {

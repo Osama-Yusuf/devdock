@@ -14,7 +14,9 @@
   const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView' };
   // where a drag must not start: anything you can click, type in or that floats above the table
   const INTERACTIVE = 'a, button, input, select, textarea, label, [onclick], [contenteditable], .path-link, .pid-copy, .chip-tmux, .actions-menu, .group-header, .modal-overlay, .confirm-overlay, #selDock, .agent-win, .agent-dock, .xterm, .help-panel, header, .toolbar, .tabs, .icon-group';
-  const sel = new Map(); // key -> whether a pattern chip selected it from the current page
+  const saved = {};
+  const cleanup = Live.delayedCleanup();
+  let sel = new Map(); // key -> whether a pattern chip selected it from the current page
   let anchor = null;
 
   const $ = id => document.getElementById(id);
@@ -38,13 +40,27 @@
   }
   // Views redraw on every update, rows and their classes both; put the selection back each time
   const mo = new MutationObserver(() => { if (sel.size) paint(); });
-  Object.values(ROWS).forEach(q => { const el = document.querySelector(q); if (el) mo.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); });
+  function observeRows() {
+    const el = container();
+    if (el) mo.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  observeRows();
+  document.addEventListener('devdock:enter', e => {
+    const savedSelection = saved[e.detail];
+    ({ sel, anchor } = savedSelection || { sel: new Map(), anchor: null });
+    delete saved[e.detail];
+    if (savedSelection) paint();
+    observeRows();
+  });
   document.addEventListener('devdock:leave', e => {
+    cleanup.flush();
     cancelAnimationFrame(drag?.frame);
     drag?.box?.remove();
     drag = null;
     document.body.classList.remove('marquee-on', 'selecting');
-    sel.clear(); anchor = null; composerOpen = false; barSig = ''; actions = [];
+    mo.disconnect();
+    if (sel.size) saved[e.detail] = { sel, anchor };
+    sel = new Map(); anchor = null; composerOpen = false; barSig = ''; actions = [];
     dock.className = ''; dock.replaceChildren();
     for (const [scope, group] of Object.entries(active)) {
       if (group && scope.split(':')[0] === e.detail) active[scope] = { id: group.id, keys: [] };
@@ -113,7 +129,7 @@
     // the mouseup becomes a click on whatever is under it; that click isn't a choice
     const swallow = ev => { ev.stopPropagation(); ev.preventDefault(); };
     addEventListener('click', swallow, { capture: true, once: true });
-    setTimeout(() => removeEventListener('click', swallow, true), 0);
+    cleanup.after(() => removeEventListener('click', swallow, true), 0);
     if (sel.size && !anchor) anchor = [...sel.keys()].at(-1);
     paint();
   });
@@ -148,7 +164,7 @@
 
   function renderBar() {
     const its = items();
-    if (!its.length) { actions = []; if (barSig) { dock.className = ''; barSig = ''; setTimeout(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
+    if (!its.length) { actions = []; if (barSig) { dock.className = ''; barSig = ''; cleanup.after(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
     // every tab can copy what's selected, whatever else it offers
     actions = [...(view()?.bulk?.(its) || []), { label: 'Copy', title: 'Copy their names, one per line',
       icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -178,8 +194,10 @@
     const a = b.dataset.act;
     if (a === 'clear') return clear();
     if (a === 'ask') return composerOpen ? closeComposer() : openComposer();
-    const act = actions[+a];
-    if (act && await act.run() !== false) clear();
+    const act = actions[+a], selected = sel;
+    if (act && await act.run() !== false) {
+      if (selected === sel) clear(); else selected.clear();
+    }
   });
 
   // ── composer: prompt + suggestions ───────────────────────────────
@@ -220,7 +238,7 @@
     if (!composerOpen) return;
     composerOpen = false;
     const c = dock.querySelector('.composer');
-    if (c) { c.classList.add('leave'); setTimeout(() => c.remove(), 160); }
+    if (c) { c.classList.add('leave'); cleanup.after(() => c.remove(), 160); }
     renderBar();
   }
 
@@ -293,25 +311,27 @@
     const c = dock.querySelector('.composer');
     const ta = c?.querySelector('textarea');
     const request = (ta?.value.trim() || '');
-    if (!request) { c?.classList.add('shake'); setTimeout(() => c?.classList.remove('shake'), 400); ta?.focus(); return; }
+    if (!request) { c?.classList.add('shake'); cleanup.after(() => c?.classList.remove('shake'), 400); ta?.focus(); return; }
     if (sending) return;
     sending = true;
     c.classList.add('sending');
-    const its = items();
+    const its = items(), selected = sel, ro = runReadOnly();
     const cwds = [...new Set(its.map(i => i.cwd).filter(Boolean))];
     const agent = currentAgent();
     const res = await sourceAction('agents', 'start', {
-      agent: agent.id, request, readOnly: runReadOnly(), cwd: cwds.length === 1 ? cwds[0] : '',
+      agent: agent.id, request, readOnly: ro, cwd: cwds.length === 1 ? cwds[0] : '',
       k8sContext: its.find(i => i.k8sContext)?.k8sContext || '',
       items: its.map(({ kind, name, ref, mux, facts }) => ({ kind, name, ref, mux, facts })),
     });
     sending = false;
     c.classList.remove('sending');
     if (!res) return;
-    composerOpen = false;
-    dock.querySelector('.composer')?.remove();
-    clear();
-    window.DevDockAgents?.show(res.id, { agent: agent.id, label: agent.label, request, readOnly: runReadOnly() });
+    if (sel === selected) {
+      composerOpen = false;
+      dock.querySelector('.composer')?.remove();
+      clear();
+    } else selected.clear();
+    window.DevDockAgents?.show(res.id, { agent: agent.id, label: agent.label, request, readOnly: ro });
   }
 
   // Agent marks: a colored initial, not a logo

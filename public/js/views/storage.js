@@ -92,14 +92,16 @@
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
   // ── data ──
-  let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
+  let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, loading = false, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
   const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     loadedAt = S().scan?.at;
     loadedScanned = S().scan?.scanned;
     const n = ++loads, path = focus;
+    loading = true;
     const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path, depth: 4 }), sourceAction('storage', 'clean')]);
     if (loads !== n) return;
+    loading = false;
     if (path === focus) {
       if (!t && focus !== '/') { focus = '/'; return load(); }
       setTree(t);
@@ -439,7 +441,7 @@
 
   // ── page ──
   function build() {
-    view.innerHTML = `
+    if (!view.firstElementChild) view.innerHTML = `
       <div class="st-hero">
         <div class="st-gauge"><svg viewBox="0 0 120 120"><defs><linearGradient id="stGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><g id="stGauge"></g></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
         <div class="st-hero-main">
@@ -475,7 +477,7 @@
     canvas = view.querySelector('#stCanvas'); ctx = canvas.getContext('2d');
     events.on(canvas, 'mousemove', e => {
       // dragging: what's lit is what you picked up, not what you pass over
-      if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } view.querySelector('#stTip').hidden = true; return; }
+      if (document.body.classList.contains('bin-dragging')) { if (dragSrc && hot !== dragSrc) { hot = dragSrc; draw(); highlight(); } const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true; return; }
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
@@ -497,7 +499,7 @@
     });
     events.on(canvas, 'mouseleave', () => {
       if (document.body.classList.contains('bin-dragging')) return; // on its way to the bin: stays lit
-      hot = null; draw(); highlight(); view.querySelector('#stTip').hidden = true;
+      hot = null; draw(); highlight(); const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true;
     });
     events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
@@ -724,7 +726,7 @@
     const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
     let acc = '';
     const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
-    view.querySelector('#stCrumbs').innerHTML = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
+    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -740,7 +742,7 @@
     const top = shapes.filter(s => s.depth === 1 && (!q || s.node.n.toLowerCase().includes(q)));
     const index = new Map(tree.kids?.map((n, i) => [n, i]));
     const max = Math.max(1, ...top.map(s => s.node.s));
-    view.querySelector('#stList').innerHTML = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
+    view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       if (n.v === 'hidden' && S().hidden) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
@@ -775,7 +777,7 @@
     }
     box.dataset.mode = '';
     const shown = visible();
-    if (!shown.length) { box.innerHTML = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
+    if (!shown.length) { box.html = items.length ? emptyMatch('items') : emptyHero({ tab: 'storage', tone: 'green', title: 'Nothing worth cleaning', text: 'No stale builds, big caches or leftovers. DevDock looks again on every scan.' }); paint(); return; }
     const regions = Live.regions();
     regions.render(box, `<div class="st-groups">` + Object.keys(GROUPS).map(g => {
       const list = shown.filter(i => i.group === g);
@@ -945,7 +947,7 @@
       }
       delete ov.dataset.running;
       ov.querySelector('#stRvDone').onclick = close;
-      if (!canvas) { picked.clear(); return; } // left the Storage tab meanwhile
+      if (!canvas) { picked.clear(); loadedAt = 0; return; } // left the Storage tab meanwhile: reload on return
       await load(); // a stopped prune may have removed the folder the map was showing
     };
   }
@@ -966,7 +968,7 @@
     el.dataset.v = to;
     cancelAnimationFrame(+el.dataset.raf);
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
-    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); };
+    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); else delete el.dataset.raf; };
     el.dataset.raf = requestAnimationFrame(step);
   }
   function burst(at) {
@@ -977,6 +979,7 @@
   }
 
   let lastQ = '';
+  window.addEventListener('devdock-bin-stale', () => { loadedAt = 0; });
   DevDockViews.storage = {
     leave() {
       loads++;
@@ -986,16 +989,29 @@
       visit++;
       cancelAnimationFrame(layoutFrame);
       cancelAnimationFrame(anim);
-      for (const el of view.querySelectorAll('[data-raf]')) cancelAnimationFrame(+el.dataset.raf);
+      for (const el of view.querySelectorAll('[data-raf]')) {
+        cancelAnimationFrame(+el.dataset.raf);
+        delete el.dataset.raf;
+        delete el.dataset.v; // finish an interrupted count on return
+      }
+      window.DevDockDupes?.unmount(true);
+      window.DevDockUninstall?.unmount(true);
+      window.DevDockBin?.unmount();
+      const tip = view.querySelector('#stTip'); if (tip) tip.hidden = true;
+      if (hot) { hot = null; highlight(); }
+      canvas = ctx = dragSrc = null;
+      if (loading) loadedAt = loading = 0; // a cancelled load fetches again on return
+    },
+    release() {
+      const surface = view.querySelector('#stCanvas');
+      if (surface) surface.width = surface.height = 0;
+      raw = tree = items = freed = null;
+      loadedAt = 0;
       window.DevDockDupes?.unmount();
       window.DevDockUninstall?.unmount();
-      window.DevDockBin?.unmount();
-      if (canvas) canvas.width = canvas.height = 0;
-      canvas = ctx = raw = tree = items = freed = dragSrc = hot = null;
       shapes = [];
       hiddenOpen = false;
       if (!reviewing) picked.clear();
-      loadedAt = 0;
     },
     render() {
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;

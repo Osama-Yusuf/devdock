@@ -16,6 +16,21 @@ const Live = (() => {
     };
   }
 
+  // Finish transient UI cleanup immediately when its view leaves.
+  function delayedCleanup() {
+    const pending = new Map();
+    return {
+      after(fn, delay) {
+        const timer = setTimeout(() => { pending.delete(timer); fn(); }, delay);
+        pending.set(timer, fn);
+      },
+      flush() {
+        for (const [timer, fn] of pending) { clearTimeout(timer); fn(); }
+        pending.clear();
+      },
+    };
+  }
+
   function stableOrder(items, previous, keyOf, compare) {
     const remaining = new Map(items.map(item => [keyOf(item), item]));
     const ordered = [];
@@ -77,7 +92,7 @@ const Live = (() => {
     }
   }
 
-  // Cache the mounted shell only while its children are still attached (tabs tear down on leave).
+  // Cache the mounted shell only while its children are still attached.
   function setHTML(html) {
     if (this.firstChild?._parentHTML === html || (!this.firstChild && !html)) return;
     // SVG fragments need the namespace of the live parent.
@@ -148,6 +163,6 @@ const Live = (() => {
       },
     };
   }
-  return { listeners, stableOrder, page, text, attr, hidden, reconcile, markup, regions };
+  return { listeners, delayedCleanup, stableOrder, page, text, attr, hidden, reconcile, markup, regions };
 })();
 if (typeof module !== 'undefined') module.exports = Live;

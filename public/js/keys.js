@@ -17,13 +17,13 @@
     if (!list?.[n - 1]) return;
     e.preventDefault();
     list[n - 1].click();
-    if (shown) requestAnimationFrame(() => show(shown)); // the view re-rendered: badge the new buttons
+    if (shown) { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => show(shown)); } // the view re-rendered: badge the new buttons
   });
 
   // Badges: up the moment a modifier goes down, gone when it comes up.
   // Only the key to press next: the held modifier is already down.
   const MOD = { Meta: 'meta', Alt: 'alt', Control: 'ctrl' };
-  let shown = null;
+  let shown = null, frame;
   function show(mod) {
     clear();
     shown = mod;
@@ -40,6 +40,8 @@
   }
   function clear() { document.querySelectorAll('.kbd-badge').forEach(b => b.remove()); }
   function hide() {
+    if (!shown) return;
+    cancelAnimationFrame(frame);
     shown = null;
     document.documentElement.classList.remove('kbd-showing');
     clear();
@@ -49,6 +51,10 @@
     if (mod && !e.repeat && shown !== mod && !blocked()) show(mod);
   });
   document.addEventListener('keyup', e => { if (MOD[e.key]) hide(); });
+  // a tab switch with the modifier still down: badge the new tab
+  let resume = null;
+  document.addEventListener('devdock:leave', () => { resume = shown; hide(); });
+  document.addEventListener('devdock:enter', () => { if (resume) show(resume); resume = null; });
   window.addEventListener('blur', hide);
   document.addEventListener('mousedown', hide);
 })();

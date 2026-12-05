@@ -44,7 +44,7 @@ func doctor(fix bool) int {
 			u = serviceUser(cfg.Scope)
 			ok("service user " + u.name + " recreated")
 		} else {
-			fail("service user "+u.name+" is missing", "run `sudo devdock-agent doctor --fix`")
+			fail("service user "+u.name+" is missing", "run `"+p.commandHint("doctor --fix")+"`")
 		}
 	}
 
@@ -56,7 +56,7 @@ func doctor(fix bool) int {
 			return
 		}
 		if !st.Mode().IsRegular() && !st.IsDir() { // never chmod or chown through a link
-			fail(what+" isn't a plain file: "+path, "remove it, then run `sudo devdock-agent pair` again")
+			fail(what+" isn't a plain file: "+path, "remove it, then run `"+p.commandHint("pair")+"` again")
 			return
 		}
 		sys := st.Sys().(*syscall.Stat_t)
@@ -73,7 +73,7 @@ func doctor(fix bool) int {
 			ok(what + " permissions fixed")
 			return
 		}
-		fail(fmt.Sprintf("%s is %o, owner %d", what, st.Mode().Perm(), sys.Uid), "run `sudo devdock-agent doctor --fix`")
+		fail(fmt.Sprintf("%s is %o, owner %d", what, st.Mode().Perm(), sys.Uid), "run `"+p.commandHint("doctor --fix")+"`")
 	}
 	root := 0
 	if os.Getenv("DEVDOCK_AGENT_HOME") != "" {
@@ -97,7 +97,7 @@ func doctor(fix bool) int {
 	case pr.Token != "" && time.Now().Before(pr.Expires):
 		warn("not paired yet; the pairing code is valid until " + pr.Expires.Format("15:04"))
 	default:
-		fail("not paired and the pairing code expired", "run `sudo devdock-agent pair` and paste the code in DevDock")
+		fail("not paired and the pairing code expired", "run `"+p.commandHint("pair")+"` and paste the code in DevDock")
 	}
 
 	if cfg.Networks == "any" {
@@ -115,7 +115,7 @@ func doctor(fix bool) int {
 				ok("service restarted")
 			}
 		} else {
-			fail("service not running", "run `sudo devdock-agent doctor --fix`")
+			fail("service not running", "run `"+p.commandHint("doctor --fix")+"`")
 		}
 	}
 

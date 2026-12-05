@@ -90,6 +90,22 @@ func needRoot() error {
 	return nil
 }
 
+// commandHint formats a copyable command for this installation. Trial homes run unprivileged.
+func (p Paths) commandHint(command string) string {
+	quotePath := func(path string) string {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		} else {
+			path = "./" + path // cwd is unavailable; keep a relative executable off PATH
+		}
+		return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	}
+	if home := os.Getenv("DEVDOCK_AGENT_HOME"); home != "" {
+		return "DEVDOCK_AGENT_HOME=" + quotePath(home) + " " + quotePath(p.Bin) + " " + command
+	}
+	return "sudo " + quotePath(p.Bin) + " " + command
+}
+
 func parseScope(s string) (Scope, error) {
 	if s == "" || s == "recommended" {
 		return RecommendedScope(), nil

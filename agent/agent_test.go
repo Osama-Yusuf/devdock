@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -159,6 +160,40 @@ func TestUpdatesNeedAValidSignature(t *testing.T) {
 	}
 	if !newer("1.10.0", "1.9.3") || newer("1.2.0", "1.2.0") || newer("0.9", "1.0") {
 		t.Fatal("version order is wrong")
+	}
+}
+
+func TestCommandHint(t *testing.T) {
+	t.Setenv("DEVDOCK_AGENT_HOME", "")
+	if got := paths().commandHint("pair"); got != "sudo '/usr/local/bin/devdock-agent' pair" {
+		t.Fatalf("system pairing hint: %s", got)
+	}
+
+	home := filepath.Join(t.TempDir(), "DevDock's $trial")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(cwd, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEVDOCK_AGENT_HOME", rel)
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := paths()
+	script := "#!/bin/sh\nprintf '%s\\n' \"$DEVDOCK_AGENT_HOME\" \"$0\" \"$@\"\n"
+	if err := os.WriteFile(p.Bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hint := p.commandHint("doctor --fix")
+	t.Setenv("DEVDOCK_AGENT_HOME", "")
+	cmd := exec.Command("sh", "-c", hint)
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != home+"\n"+filepath.Join(home, "devdock-agent")+"\ndoctor\n--fix\n" {
+		t.Fatalf("trial doctor hint: %q, %v", out, err)
 	}
 }
 

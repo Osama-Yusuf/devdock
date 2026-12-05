@@ -858,24 +858,33 @@
   }
 
   const updateRequests = new Map();
+  function compareAgentVersions(installed, latest) {
+    const release = /^v?\d+(?:\.\d+)*$/;
+    if (typeof installed !== 'string' || typeof latest !== 'string' || !release.test(installed) || !release.test(latest)) return null;
+    const parts = v => v.replace(/^v/, '').split('.').map(BigInt);
+    const a = parts(installed), b = parts(latest);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const x = a[i] ?? 0n, y = b[i] ?? 0n;
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
+  }
+
   function agentRow(m) {
     const s = m.snap;
     if (!s?.version) return '';
-    const desktop = document.getElementById('appVersion').textContent.trim();
-    const release = /^v?\d+(?:\.\d+)*$/;
+    const order = compareAgentVersions(s.version, data().latestAgentVersion);
+    const targetOrder = compareAgentVersions(s.version, updateRequests.get(m.id)?.targetVersion);
+    if (targetOrder !== null && targetOrder >= 0) updateRequests.delete(m.id);
     let status = '';
-    if (release.test(desktop) && release.test(s.version)) {
-      const parts = v => v.replace(/^v/, '').split('.').map(Number);
-      const app = parts(desktop), agent = parts(s.version);
-      let diff = 0;
-      for (let i = 0; !diff && i < Math.max(app.length, agent.length); i++) diff = (app[i] || 0) - (agent[i] || 0);
-      if (diff <= 0) updateRequests.delete(m.id);
-      else if (updateRequests.has(m.id) && Date.now() - updateRequests.get(m.id) < 180000) status = 'Updating…';
+    if (order === -1) {
+      const request = updateRequests.get(m.id);
+      if (request && Date.now() - request.startedAt < 180000) status = 'Updating…';
       else {
-        status = updateRequests.has(m.id) ? "Update didn't finish" : 'Update available';
-        if (updateRequests.has(m.id) && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
+        status = request ? "Update didn't finish" : 'Update available';
+        if (request && s.host?.os === 'linux') status += ' · <code>journalctl -u devdock-agent-update</code>';
         status += s.updater && canAct(m) ? ' ' + signed(m, 'agent-update', '', '', ICON.update, 'Update agent', 'link-btn')
-          : ' · <code>sudo devdock-agent update</code> ' + copyItem('sudo devdock-agent update', 'command');
+          : ' · <code>sudo /usr/local/bin/devdock-agent update</code> ' + copyItem('sudo /usr/local/bin/devdock-agent update', 'command');
       }
     }
     return `<dt>Agent</dt><dd>v${esc(s.version)}${status ? ' · ' + status : ''}</dd>`;
@@ -899,7 +908,7 @@
         <div class="mlistrow"><span>Address</span><span class="dim mono">${esc(m.host)}:${m.port}</span></div>
         <div class="mlistrow"><span>Paired</span><span class="dim">${m.pairedAt ? new Date(m.pairedAt).toLocaleDateString() : '–'}</span></div>
         <label class="mlistrow"><span>SSH target</span><input class="minline right mono" value="${esc(m.ssh || '')}" placeholder="Automatic" onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()})"></label>
-        <label class="mlistrow"><span>Pair again</span><input name="repair" class="minline right mono" placeholder="code from sudo devdock-agent pair" spellcheck="false"><button class="link-btn" onclick="DevDockViews.machines.repair('${m.id}')">Pair</button></label>
+        <label class="mlistrow"><span>Pair again</span><input name="repair" class="minline right mono" placeholder="code from sudo /usr/local/bin/devdock-agent pair" spellcheck="false"><button class="link-btn" onclick="DevDockViews.machines.repair('${m.id}')">Pair</button></label>
       </div></section>
       <section class="mgroup"><div class="mlist"><button class="mrowbtn danger" onclick="DevDockViews.machines.remove('${m.id}')">${ICON.trash}<b>Remove from DevDock</b></button></div></section>
     </div><div>${securityHTML(m)}</div></div>`;
@@ -916,7 +925,7 @@
         <div class="mpid">${avatar(m, 44)}<div class="mtitle"><b>${esc(m.name)}</b><span>${esc(h?.hostname || m.host)}${h?.distro ? ` · ${esc(h.distro)}` : ''}${s ? ` · up ${dur(s.uptime)}` : ''}</span></div>${statusPill(m)}</div>
         <button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" title="ssh ${esc(m.ssh || m.host)} in DevDock">${ICON.term}Open Shell</button>
       </header>
-      ${m.status === 'untrusted' ? `<div class="malert">${ICON.warn}<div><b>This machine's key changed.</b> DevDock stopped talking to it. If you reinstalled the agent, run <code>sudo devdock-agent pair</code> there and paste the code in Settings. If you didn't, someone may be posing as it.</div></div>` : ''}
+      ${m.status === 'untrusted' ? `<div class="malert">${ICON.warn}<div><b>This machine's key changed.</b> DevDock stopped talking to it. If you reinstalled the agent, run <code>sudo /usr/local/bin/devdock-agent pair</code> there and paste the code in Settings. If you didn't, someone may be posing as it.</div></div>` : ''}
       <nav class="subtabs mtabs" role="tablist">${tabs.map(([k, l], i) => `<button role="tab" aria-selected="${k === mtab}" aria-label="${l}" title="${l}${count[k] ? ` · ${count[k]}` : ''}" onclick="DevDockViews.machines.tab('${k}')">${TAB_ICON[k]()}<span class="tab-label">${l}</span>${count[k] ? `<span class="${k === 'overview' ? 'malertn' : 'mcount'}">${count[k]}</span>` : ''}</button>`).join('')}</nav>
       <div class="mpbody">${tabBody(m, q)}</div>
     </div>`;
@@ -1092,11 +1101,12 @@
     async act(btn) {
       closeAllMenus();
       const { id, a: action, t: target, l: label } = btn.dataset;
+      const targetVersion = action === 'agent-update' ? data().latestAgentVersion : null;
       btn.classList.add('busy');
       const r = await sourceAction('machines', 'act', { id, action, target, label });
       btn.classList.remove('busy');
       if (r && action === 'agent-update') {
-        updateRequests.set(id, Date.now());
+        updateRequests.set(id, { targetVersion, startedAt: Date.now() });
         setTimeout(() => { if (updateRequests.has(id) && DevDock.tab === 'machines' && openId === id) render(); }, 180000);
         if (DevDock.tab === 'machines' && openId === id) render();
       } else if (r) showToast(`Done: ${label}`, 'success');
@@ -1113,7 +1123,7 @@
     },
     async remove(id) {
       const m = byId(id);
-      if (!m || !await confirmDialog(`Remove ${m.name}?`, 'DevDock forgets it and its key. The agent keeps running there until you run sudo devdock-agent uninstall on it.', 'Remove')) return;
+      if (!m || !await confirmDialog(`Remove ${m.name}?`, 'DevDock forgets it and its key. The agent keeps running there until you run sudo /usr/local/bin/devdock-agent uninstall on it.', 'Remove')) return;
       if (await sourceAction('machines', 'remove', { id })) { close(); openId = null; render(); showToast(`Removed ${m.name}`); }
     },
   };

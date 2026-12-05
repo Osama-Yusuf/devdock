@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::webview::cookie::time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub mod pin;
 mod history;
@@ -233,7 +234,43 @@ struct Live {
 }
 
 #[derive(Default)]
-pub struct Machines { paired: Mutex<Option<Arc<[Value]>>>, master: Mutex<Option<Arc<Master>>>, live: Mutex<HashMap<String, Live>> }
+struct AgentReleaseCache {
+    release: Option<(String, i64)>, // version and manifest expiry in Unix milliseconds
+    refresh_at: i64,
+    refreshing: bool,
+}
+
+impl AgentReleaseCache {
+    fn poll(&mut self, now: i64) -> (Option<String>, bool) {
+        if self.release.as_ref().is_some_and(|(_, expires)| now >= *expires) { self.release = None; }
+        let version = self.release.as_ref().map(|(v, _)| v.clone());
+        let refresh = !self.refreshing && now >= self.refresh_at;
+        if refresh { self.refreshing = true; }
+        (version, refresh)
+    }
+
+    fn store(&mut self, manifest: Option<Value>, now: i64) {
+        if let Some((version, expires)) = manifest.and_then(|m| {
+            let date = OffsetDateTime::parse(m["expires"].as_str()?, &Rfc3339).ok()?;
+            let expires = (date.unix_timestamp_nanos() / 1_000_000) as i64;
+            (now < expires).then_some((m["version"].as_str()?.to_owned(), expires))
+        }) {
+            self.release = Some((version, expires));
+            self.refresh_at = expires.min(now + 6 * 3_600_000);
+        } else {
+            self.refresh_at = now + 300_000;
+        }
+        self.refreshing = false;
+    }
+}
+
+#[derive(Default)]
+pub struct Machines {
+    paired: Mutex<Option<Arc<[Value]>>>,
+    master: Mutex<Option<Arc<Master>>>,
+    live: Mutex<HashMap<String, Live>>,
+    agent_release: Arc<Mutex<AgentReleaseCache>>,
+}
 
 struct Paths { dir: PathBuf, key: PathBuf, cert: PathBuf, file: PathBuf, pics: PathBuf, action_key: PathBuf }
 fn paths(data: &Path) -> Paths {
@@ -448,6 +485,22 @@ impl Machines {
         Ok(None)
     }
 
+    fn latest_agent_version(&self, c: &Ctx) -> Option<String> {
+        let (version, refresh) = self.agent_release.lock().unwrap().poll(now_ms());
+        if refresh {
+            let cache = self.agent_release.clone();
+            let http = c.http.clone();
+            tokio::spawn(async move {
+                let manifest = async {
+                    http.get("https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json")
+                        .send().await.ok()?.error_for_status().ok()?.json().await.ok()
+                }.await;
+                cache.lock().unwrap().store(manifest, now_ms());
+            });
+        }
+        version
+    }
+
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         if c.demo { return Ok(crate::demo::get("machines")); }
         let master = self.master(c).await?;
@@ -479,7 +532,8 @@ impl Machines {
             }
         }
         let out: Vec<Value> = list.iter().map(|m| self.entry(c, &master, m, pending.get(m.str_of("id")), now)).collect();
-        Ok(json!({ "masterFp": master.fp, "machines": out }))
+        let latest = if out.iter().any(|m| m["snap"]["version"].is_string()) { self.latest_agent_version(c) } else { None };
+        Ok(json!({ "masterFp": master.fp, "machines": out, "latestAgentVersion": latest }))
     }
 
     async fn snapshot(client: &reqwest::Client, m: &Value) -> Result<Value, String> {
@@ -637,7 +691,7 @@ impl Machines {
                 let id = p.str_of("id");
                 let m = find(&mut list, id)?;
                 let token = p.str_of("token").trim();
-                if !re("^[0-9a-f]{64}$").is_match(token) { return Err(bad("Paste the 64-character code `sudo devdock-agent pair` printed")); }
+                if !re("^[0-9a-f]{64}$").is_match(token) { return Err(bad("Paste the 64-character code `sudo /usr/local/bin/devdock-agent pair` printed")); }
                 let o = m.as_object_mut().unwrap();
                 o.insert("token".into(), json!(token));
                 for k in ["agentFp", "agentCert", "pairedAt"] { o.remove(k); }
@@ -1037,6 +1091,47 @@ mod tests {
         assert_eq!(super::action_label("agent-update-extra"), None);
     }
     use super::*;
+
+    #[test]
+    fn polls_share_one_refresh_and_return_the_cached_version() {
+        let mut cache = AgentReleaseCache::default();
+        assert_eq!(cache.poll(0), (None, true));
+        assert_eq!(cache.poll(3_000), (None, false));
+        cache.store(Some(json!({"version": "1.2", "expires": "1970-01-02T00:00:00Z"})), 0);
+        let six_hours = 6 * 3_600_000;
+        assert_eq!(cache.poll(six_hours - 1), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(six_hours), (Some("1.2".into()), true));
+        assert_eq!(cache.poll(six_hours + 3_000), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(24 * 3_600_000), (None, false));
+    }
+
+    #[test]
+    fn failed_refresh_retries_after_backoff_and_preserves_release_until_expiry() {
+        let mut cache = AgentReleaseCache::default();
+        let six_hours = 6 * 3_600_000;
+        cache.store(Some(json!({"version": "1.2", "expires": "1970-01-01T06:06:00Z"})), 0);
+        assert_eq!(cache.poll(six_hours), (Some("1.2".into()), true));
+        cache.store(None, six_hours);
+        assert_eq!(cache.poll(six_hours + 299_999), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(six_hours + 300_000), (Some("1.2".into()), true));
+        cache.store(Some(json!({"expires": "bad"})), six_hours + 300_000);
+        assert_eq!(cache.poll(six_hours + 359_999), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(six_hours + 360_000), (None, false));
+    }
+
+    #[test]
+    fn manifest_expiry_caps_the_cache_and_invalid_manifests_back_off() {
+        let mut cache = AgentReleaseCache::default();
+        let manifest = json!({"version": "1.2", "expires": "1970-01-01T01:00:01.500+01:00"});
+        cache.store(Some(manifest.clone()), 1_000);
+        assert_eq!(cache.poll(1_499), (Some("1.2".into()), false));
+        assert_eq!(cache.poll(1_500), (None, true));
+        for invalid in [manifest, json!({"version": "1.2"}), json!({"version": "1.2", "expires": "bad"})] {
+            cache.store(Some(invalid), 1_500);
+            assert_eq!(cache.poll(1_501), (None, false));
+            assert_eq!(cache.poll(301_500), (None, true));
+        }
+    }
 
     #[test]
     fn caps_simultaneous_port_checks() {

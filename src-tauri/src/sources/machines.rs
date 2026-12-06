@@ -668,15 +668,7 @@ impl Machines {
                 let host = host.trim_matches(['[', ']']);
                 if name == "portPhone" { return Ok(crate::phone::info(&json!({"port":port,"boundIp":host}))); }
                 let Ok(_slot) = PORT_CHECKS.try_acquire() else { return Ok(json!({"up":null})); };
-                let up = tokio::time::timeout(Duration::from_secs(1), async {
-                    use futures_util::stream::{FuturesUnordered, StreamExt};
-                    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else { return false; };
-                    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
-                    while let Some(result) = attempts.next().await {
-                        if result.is_ok() { return true; }
-                    }
-                    false
-                }).await.unwrap_or(false);
+                let up = connect_any(host, port, Duration::from_secs(1)).await.is_ok();
                 Ok(json!({"up":up}))
             }
             "usage" => self.usage(c, p).await,
@@ -907,32 +899,39 @@ async fn remote_sessions(c: &Ctx, p: &Value) -> ApiResult<Value> {
     Ok(json!({ "sessions": parse_sessions(&r.stdout) }))
 }
 
-/// Can "Open Shell" work? Only a TCP connect to where ssh would go: never a login,
-/// so no key agent, security key or fail2ban ever sees it. None = yes, else why not
+/// Races every address of host:port. Err: "dns", "refused", "unreachable" or "timeout"; each step gets `t`
+async fn connect_any(host: &str, port: u16, t: Duration) -> Result<(), &'static str> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let addrs = tokio::time::timeout(t, tokio::net::lookup_host((host, port))).await.map_err(|_| "dns")?.map_err(|_| "dns")?;
+    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
+    tokio::time::timeout(t, async {
+        let mut why = "unreachable";
+        while let Some(r) = attempts.next().await {
+            match r {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => why = "refused",
+                Err(_) => {}
+            }
+        }
+        Err(why)
+    }).await.unwrap_or(Err("timeout"))
+}
+
+/// Advisory hint for "Open Shell": only a TCP connect to where ssh would go, never a login,
+/// so no key agent, security key or fail2ban ever sees it. null = no known problem
 async fn ssh_check(c: &Ctx, p: &Value) -> ApiResult<Value> {
     if c.demo { return Ok(json!({ "reason": null })); }
     let mut list = load(&c.data);
     let m = find(&mut list, p.str_of("id"))?;
     let g = run("/usr/bin/ssh", &["-G", "--", &ssh_target(m, ssh_config)], secs(3)).await;
-    let Some((host, port)) = ssh_g_dest(&g.stdout) else { return Ok(json!({ "reason": "Not shellable" })) };
-    let r = tokio::time::timeout(secs(4), async {
-        let addrs = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|_| "dns")?;
-        let mut last = "unreachable";
-        for a in addrs {
-            match tokio::net::TcpStream::connect(a).await {
-                Ok(_) => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => last = "refused",
-                Err(_) => {}
-            }
-        }
-        Err(last)
-    }).await.unwrap_or(Err("timeout"));
-    Ok(json!({ "reason": ssh_reason(r.err(), port) }))
+    let Some((host, port)) = (g.code == 0).then(|| ssh_g_dest(&g.stdout)).flatten() else { return Ok(json!({ "reason": null })) };
+    Ok(json!({ "reason": ssh_reason(connect_any(&host, port, secs(4)).await.err(), port) }))
 }
 
-/// hostname and port out of `ssh -G`
+/// hostname and port out of `ssh -G`; None when it goes through a proxy (we can't see past it)
 pub fn ssh_g_dest(out: &str) -> Option<(String, u16)> {
     let field = |k: &str| out.lines().find_map(|l| l.strip_prefix(k).map(str::trim).filter(|v| !v.is_empty()));
+    if ["proxyjump ", "proxycommand "].iter().any(|k| field(k).is_some_and(|v| v != "none")) { return None; }
     Some((field("hostname ")?.to_string(), field("port ")?.parse().ok()?))
 }
 
@@ -1293,6 +1292,9 @@ mod tests {
         assert_eq!(ssh_reason(Some("unreachable"), 22).as_deref(), Some("Host unreachable"));
         assert_eq!(ssh_g_dest("user me\nhostname example.local\nport 2222\n"), Some(("example.local".into(), 2222)));
         assert_eq!(ssh_g_dest("hostname x\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxyjump bastion\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxycommand nc %h %p\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxycommand none\n"), Some(("x".into(), 22)));
     }
 
     #[test]

@@ -42,6 +42,7 @@
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
   let vol = null, vols = [], volsAt = 0;
+  const KIND = { 'disk image': ' (disk image)', network: ' (network disk)' };
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
     if (!v) return s;
@@ -707,7 +708,7 @@
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
     picker.hidden = vols.length < 2;
-    const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${v.kind === 'disk image' ? ' (disk image)' : v.kind === 'network' ? ' (network disk)' : v.removable ? ' (removable)' : ''}</option>`).join('');
+    const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${KIND[v.kind] || (v.removable ? ' (removable)' : '')}</option>`).join('');
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],

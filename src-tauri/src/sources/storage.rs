@@ -200,10 +200,12 @@ impl Storage {
 
     /// The mounted disks, listed at most every 30s and only when the page asks
     async fn volumes(&self, fresh: bool) -> Vec<Value> {
-        let mut cache = self.vols.lock().await;
-        if let Some((t, v)) = cache.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
-        let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
-        *cache = Some((now_ms(), v.clone()));
+        let old = self.vols.lock().await.clone();
+        if let Some((t, v)) = old.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
+        // not under the lock, and capped: a hung network mount must not block every later listing
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(volumes)).await;
+        let Ok(Ok(v)) = got else { return old.map(|(_, v)| v).unwrap_or_default() };
+        *self.vols.lock().await = Some((now_ms(), v.clone()));
         let path = self.vol.lock().unwrap().path.clone();
         if !path.is_empty() && !v.iter().any(|x| x["path"] == path.as_str()) { self.vol_let_go(i64::MAX); } // unmounted
         v
@@ -1304,15 +1306,22 @@ fn volumes() -> Vec<Value> {
         m.f_blocks != 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags })
     }).map(|m| {
         let path = cstr(&m.f_mntonname);
+        let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
+        let name = path.rsplit('/').next().unwrap_or("").to_string();
+        // a network or FUSE mount gets nothing that could block on a stale server: statfs (MNT_NOWAIT) only
+        if m.f_flags & libc::MNT_LOCAL as u32 == 0 {
+            let kind = if matches!(cstr(&m.f_fstypename).as_str(), "nfs" | "smbfs" | "afpfs" | "webdav" | "ftp") { "network" } else { "external" };
+            return json!({ "name": name, "path": path, "total": total, "free": free, "used": total.saturating_sub(free), "kind": kind,
+                "internal": false, "removable": false, "boot": false });
+        }
         let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
         let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
         let name = d.as_ref().and_then(|d| d.objectForKey(keys[0])).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string())
-            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("").to_string());
-        let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
+            .unwrap_or(name);
         // its own share, not its APFS container's (0 where the filesystem can't say)
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
-        let kind = if path == "/" { "startup" } else if m.f_flags & libc::MNT_LOCAL as u32 == 0 { "network" }
-            else if disk_image(&cstr(&m.f_mntfromname)) { "disk image" } else if flag(keys[1]) { "internal" } else { "external" };
+        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
+        let kind = if path == "/" { "startup" } else if m.f_flags & libc::MNT_RDONLY as u32 != 0 && disk_image(&cstr(&m.f_mntfromname)) { "disk image" } else if flag(keys[1]) { "internal" } else { "external" };
         json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()

@@ -49,7 +49,7 @@
   const data = () => DevDock.sourceData.machines || { machines: [] };
   const byId = id => data().machines.find(m => m.id === id);
   let openId = null;     // the machine page
-  let reach = {};      // id -> { at, reason } from a TCP check of the SSH port, a minute at a time
+  let reach = {};      // id -> { reason } from a TCP check of the SSH port, once per page open and target change
   let muxes = {};      // id -> { loading, sessions, error } over SSH
   let adding = null;     // add sheet state: { step, id, command }
 
@@ -122,6 +122,7 @@
     const d = data();
     const list = d.machines;
     for (const id of updateRequests.keys()) if (!byId(id)) updateRequests.delete(id);
+    for (const id in reach) if (!byId(id)) delete reach[id];
     const on = list.filter(m => m.status === 'online').length;
     const m = openId && byId(openId);
     if (openId && !m) { DevDockViews.machines.panel?.close(); openId = null; }
@@ -131,6 +132,7 @@
     document.getElementById('viewTools').html = openId ? '' : `<button class="btn-primary madd-icon" title="Add machine" aria-label="Add machine" onclick="DevDockViews.machines.openAdd()">${ICON.plus}</button>`;
     if (adding) renderAdd();
     if (m) {
+      if (!reach[m.id] && !d.demo) DevDockViews.machines.sshCheck(m.id);
       // typing in a field: don't redraw under the cursor; the next scan catches up
       if (view.contains(document.activeElement) && document.activeElement.matches('input')) return;
       setViewResult(0, 0);
@@ -138,7 +140,6 @@
       syncPortChecks();
       DevDockViews.machines.panel?.refresh();
       if (mtab === 'sessions' && !muxes[m.id]) DevDockViews.machines.sessions(m.id);
-      if (!reach[m.id] || Date.now() - reach[m.id].at > 60000) DevDockViews.machines.sshCheck(m.id);
       return;
     }
     stopPortChecks();
@@ -850,7 +851,7 @@
     return `<section class="mgroup"><h4>Sessions <button class="link-btn" onclick="DevDockViews.machines.sessions('${m.id}')">Refresh</button></h4>
         <div class="mlist">${x.loading ? '<div class="mlistrow hcap">Looking for tmux and zellij sessions…</div>' : x.error ? `<div class="mlistrow hcap">${esc(x.error)}</div>`
           : rows.length ? `<div ${regions.list(rows)}></div>` : (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
-          <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')" title="${shellHint(m).title}"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}${shellHint(m).why}</em><span class="link">Open ›</span></button></div></section>
+          ${(h => `<button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')" title="${h.title}"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}${h.why}</em><span class="link">Open ›</span></button>`)(shellHint(m))}</div></section>
       <section class="mgroup"><h4>Connect as</h4><div class="mlist"><label class="mlistrow"><input name="ssh" class="minline" value="${esc(m.ssh || '')}" placeholder="${esc(m.host)}" spellcheck="false"
         onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}, this).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
         <p class="hcap mnote">Your own SSH from this Mac: user@host or a name from ~/.ssh/config. The agent can't open shells, so it can't be turned into one.</p></section>`;
@@ -1038,7 +1039,7 @@
     },
     showAgent(pid) { agentFilter = 'all'; searchInput.value = ''; revealRow('machines', `g:${pid}`, '', () => this.tab('agents')); },
     sort(k, num) { const st = msort[mtab]; msort[mtab] = { k, dir: st?.k === k ? -st.dir : num ? -1 : 1 }; render(); },
-    open(id) { this.panel?.close(); muxes = {}; expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); },
+    open(id) { this.panel?.close(); muxes = {}; reach = {}; expanded.clear(); agentFilter = 'all'; openId = id; searchInput.value = ''; window.scrollTo(0, 0); render(); },
     back() { this.panel?.close(); openId = null; searchInput.value = ''; render(); },
     tab(k) {
       this.panel?.close(); mtab = k;
@@ -1055,12 +1056,11 @@
       render();
     },
     async sshCheck(id) {
-      if (reach[id]?.loading) return;
-      reach[id] = { ...reach[id], at: Date.now(), loading: true };
-      const pending = reach[id];
+      if (reach[id]) return;
+      const pending = reach[id] = { loading: true };
       const r = await sourceAction('machines', 'sshCheck', { id }, () => {});
       if (reach[id] !== pending) return; // the target changed meanwhile
-      reach[id] = { at: Date.now(), reason: r ? r.reason : null };
+      reach[id] = { reason: r ? r.reason : null };
       if (DevDock.tab === 'machines' && openId === id) render();
     },
     dockerTerm(btn) {

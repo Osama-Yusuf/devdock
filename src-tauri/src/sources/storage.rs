@@ -104,12 +104,12 @@ pub struct Storage {
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
     /// the mounted disks, listed at most every 30s
-    /// (a tokio lock held while listing, so two asks don't both list)
-    vols: tokio::sync::Mutex<Option<(i64, Vec<Value>)>>,
+    /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
+    vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
 }
 
 #[derive(Default)]
-struct VolScan { path: String, running: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
+struct VolScan { path: String, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
 
 #[derive(Default)]
 struct St {
@@ -200,10 +200,24 @@ impl Storage {
 
     /// The mounted disks, listed at most every 30s and only when the page asks
     async fn volumes(&self, fresh: bool) -> Vec<Value> {
-        let mut cache = self.vols.lock().await;
-        if let Some((t, v)) = cache.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
-        let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
-        *cache = Some((now_ms(), v.clone()));
+        let (old, mut rx) = {
+            let mut g = self.vols.lock().await;
+            if let Some((t, v)) = g.0.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
+            let rx = g.1.get_or_insert_with(|| {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                tokio::spawn(async move {
+                    let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
+                    let me = &crate::state::ctx().sources.storage;
+                    *me.vols.lock().await = (Some((now_ms(), v.clone())), None);
+                    let _ = tx.send(Some(v));
+                });
+                rx
+            }).clone();
+            (g.0.clone().map(|(_, v)| v).unwrap_or_default(), rx)
+        };
+        // everyone shares the one listing, waiting at most 5s before taking the last list
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(Option::is_some)).await;
+        let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
         let path = self.vol.lock().unwrap().path.clone();
         if !path.is_empty() && !v.iter().any(|x| x["path"] == path.as_str()) { self.vol_let_go(i64::MAX); } // unmounted
         v
@@ -243,13 +257,20 @@ impl Storage {
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
                 // a fresh look: it may have just been plugged in or out
-                if !self.volumes(true).await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                let check = path.clone();
+                let mounted = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || mounted_at(&check))).await;
+                if !matches!(mounted, Ok(Ok(true))) { return Err(ApiErr::gone("That disk is no longer mounted")); }
                 if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
             }
-            "stop" if !vol_of(p).is_empty() => { self.vprog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
+            "stop" if !vol_of(p).is_empty() => {
+                // the page sees it stopped now, even if the walk is stuck on a network mount
+                self.vprog.stop.store(true, Ordering::Relaxed);
+                self.vol.lock().unwrap().running = false;
+                Ok(json!({}))
+            }
             "scan" => self.start(),
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
@@ -448,9 +469,10 @@ impl Storage {
     fn begin_volume(&self, path: &str) -> Result<bool, &'static str> {
         let mut v = self.vol.lock().unwrap();
         if v.running { return if v.path == path { Ok(false) } else { Err("Another disk's scan is still finishing. Try again in a moment") }; }
+        if v.walking { return Err("The stopped scan is still finishing. Try again in a moment"); }
         // a rescan of the same disk keeps its map until the new one is done
         if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
-        (v.running, v.started, v.used) = (true, now_ms(), now_ms());
+        (v.running, v.walking, v.started, v.used) = (true, true, now_ms(), now_ms());
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
         self.vprog.bytes.store(0, Ordering::Relaxed);
@@ -462,7 +484,7 @@ impl Storage {
         let tree = walk::walk(path, &[], &self.vprog);
         let mounted = Path::new(path).is_dir();
         let mut v = self.vol.lock().unwrap();
-        v.running = false;
+        (v.running, v.walking) = (false, false);
         if !mounted { (v.tree, v.at) = (None, 0); return; } // the disk went away mid-scan
         if self.vprog.stop.load(Ordering::Relaxed) { return; } // stopped: the last map stays
         (v.tree, v.at, v.took, v.used) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started, now_ms());
@@ -1287,12 +1309,12 @@ fn disk_now() -> Value {
 fn vol_of(p: &Value) -> &str { match p.str_of("volume") { "/" => "", v => v } }
 
 /// A mount as getmntinfo lists it
-pub struct Mount { pub path: String, pub fs: String, pub flags: u32, pub image: bool }
+pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
 
-/// Disks a person would browse: the startup disk and other local, visible volumes, never macOS's own
+/// Disks Finder lists as locations: the startup disk and every mount not marked nobrowse, never macOS's own
 pub fn browsable(m: &Mount) -> bool {
-    m.path == "/" || m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & libc::MNT_DONTBROWSE as u32 == 0
-        && !(m.image && m.flags & libc::MNT_RDONLY as u32 != 0) && !m.path.starts_with("/System/Volumes/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
+    m.path == "/" || m.flags & libc::MNT_DONTBROWSE as u32 == 0 && !m.path.starts_with("/System/Volumes/")
+        && !m.path.starts_with("/private/var/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
@@ -1300,25 +1322,36 @@ fn volumes() -> Vec<Value> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
-    let ro = libc::MNT_RDONLY as u32;
     mounts().into_iter().filter(|m| {
-        let mut x = Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags, image: false };
-        if m.f_blocks == 0 || !browsable(&x) { return false; }
-        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
-        x.image = x.path != "/" && m.f_flags & ro != 0 && disk_image(&cstr(&m.f_mntfromname));
-        browsable(&x)
+        m.f_blocks != 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags })
     }).map(|m| {
         let path = cstr(&m.f_mntonname);
+        let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
+        let name = path.rsplit('/').next().unwrap_or("").to_string();
+        // a network or FUSE mount gets nothing that could block on a stale server: statfs (MNT_NOWAIT) only
+        if m.f_flags & libc::MNT_LOCAL as u32 == 0 {
+            let kind = if matches!(cstr(&m.f_fstypename).as_str(), "nfs" | "smbfs" | "afpfs" | "webdav" | "ftp") { "network" } else { "external" };
+            return json!({ "name": name, "path": path, "total": total, "free": free, "used": total.saturating_sub(free), "kind": kind,
+                "internal": false, "removable": false, "boot": false });
+        }
         let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
         let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
         let name = d.as_ref().and_then(|d| d.objectForKey(keys[0])).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string())
-            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("").to_string());
-        let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
+            .unwrap_or(name);
         // its own share, not its APFS container's (0 where the filesystem can't say)
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
-        json!({ "name": name, "path": path, "total": total, "free": free, "used": used,
+        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
+        let kind = if path == "/" { "startup" } else if m.f_flags & libc::MNT_RDONLY as u32 != 0 && disk_image(&cstr(&m.f_mntfromname)) { "disk image" } else if flag(keys[1]) { "internal" } else { "external" };
+        json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()
+}
+
+/// Is a disk still mounted right at `path`? One statfs, nothing that waits on a server
+fn mounted_at(path: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(path) else { return false };
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statfs(c.as_ptr(), &mut s) == 0 && std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes() == path.as_bytes() }
 }
 
 /// Every mount, copied out: getmntinfo's shared buffer isn't thread-safe
@@ -1502,19 +1535,20 @@ mod tests {
     #[test]
     fn volume_list_skips_what_macos_keeps_to_itself() {
         let (local, hide, ro) = (libc::MNT_LOCAL as u32, libc::MNT_DONTBROWSE as u32, libc::MNT_RDONLY as u32);
-        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags, image: false };
-        let img = |path: &str, flags| Mount { image: true, ..m(path, "hfs", flags) };
+        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags };
         let all = [m("/", "apfs", local), m("/System/Volumes/Data", "apfs", local | hide), m("/System/Volumes/VM", "apfs", local | hide),
             m("/System/Volumes/Preboot", "apfs", local), m("/System/Volumes/Update", "apfs", local), m("/Volumes/Recovery", "apfs", local | hide),
             m("/dev", "devfs", local | hide), m("/System/Volumes/Data/home", "autofs", 0), m("/Volumes/Backup", "apfs", local),
-            m("/Volumes/USB", "msdos", local), m("/Volumes/share", "smbfs", 0), img("/Volumes/Install App", local | ro),
-            m("/Volumes/NTFS", "ntfs", local | ro), img("/Volumes/Scratch", local)];
+            m("/Volumes/USB", "msdos", local), m("/Users/me/OrbStack", "nfs", 0), m("/Volumes/Prizm", "apfs", local | ro),
+            m("/Volumes/dmg.AbC123", "apfs", local | ro | hide), m("/private/var/run/com.apple.security.cryptexd/mnt/x", "apfs", local | ro),
+            m("/Library/Developer/CoreSimulator/Volumes/iOS", "apfs", local | ro | hide), m("/Volumes/NTFS", "ntfs", local | ro)];
         assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
-        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Volumes/NTFS", "/Volumes/Scratch"], "read-only images go, read-only drives and writable images stay");
+        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/Prizm", "/Volumes/NTFS"], "read-only images and NFS stay, nobrowse and cryptexes go");
         assert!(!disk_image("/dev/no-such-disk"));
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");
+        assert!(mounted_at("/") && !mounted_at("/usr") && !mounted_at("/no/such/disk"));
     }
 
     #[test]

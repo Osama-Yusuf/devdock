@@ -815,6 +815,10 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.equal(actions[1][1].confirmed, true);
   assert.equal(actions[1][1].bytes, 1e9);
   assert.equal(actions[2][0], 'freed');
+  click('#stHiddenDetails .modal-close');
+  assert.equal(details.hidden, true);
+  click('#stList [data-act="hidden"]');
+  assert.equal(details.hidden, false);
   click('#stList [data-act="hidden"]');
   assert.equal(details.hidden, true);
   // The fixture's hidden slice follows Users and Applications on the first ring.

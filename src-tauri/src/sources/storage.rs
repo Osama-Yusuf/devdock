@@ -257,7 +257,9 @@ impl Storage {
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
                 // a fresh look: it may have just been plugged in or out
-                if !mounted_at(&path) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                let check = path.clone();
+                let mounted = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || mounted_at(&check))).await;
+                if !matches!(mounted, Ok(Ok(true))) { return Err(ApiErr::gone("That disk is no longer mounted")); }
                 if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });

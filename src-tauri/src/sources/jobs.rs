@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const T: Duration = Duration::from_secs(5);
-const KEYS: [&str; 9] = ["Label", "Program", "ProgramArguments", "StandardOutPath", "StandardErrorPath", "StartInterval", "StartCalendarInterval", "RunAtLoad", "KeepAlive"];
+const KEYS: [&str; 10] = ["Label", "WorkingDirectory", "Program", "ProgramArguments", "StandardOutPath", "StandardErrorPath", "StartInterval", "StartCalendarInterval", "RunAtLoad", "KeepAlive"];
 /// plist path -> (mtime, plist as JSON): plutil runs again only when the file changes
 type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 
@@ -31,8 +31,14 @@ pub fn parse_list(out: &str) -> HashMap<String, (Option<i64>, Option<i64>)> {
 pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (Option<i64>, Option<i64>)>) -> Value {
     let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let label = d["Label"].as_str().unwrap_or(&stem).to_string();
-    let program = d["Program"].as_str().map(String::from).or_else(|| d["ProgramArguments"].as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))).unwrap_or_default();
+    let args: Vec<&str> = d["ProgramArguments"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    // Program, when set, is what runs; ProgramArguments[0] is then only argv[0]
+    let program = match d["Program"].as_str() {
+        Some(p) => std::iter::once(p).chain(args.iter().skip(1).copied()).collect::<Vec<_>>().join(" "),
+        None => args.join(" "),
+    };
+    // launchd reads a relative log path from WorkingDirectory, else /
+    let log = |k: &str| d[k].as_str().map(|p| Path::new(d["WorkingDirectory"].as_str().unwrap_or("/")).join(p).to_string_lossy().into_owned());
     let mut schedule = json!({});
     if !d["StartCalendarInterval"].is_null() { schedule["calendar"] = d["StartCalendarInterval"].clone(); }
     if let Some(n) = d["StartInterval"].as_i64().or_else(|| d["StartInterval"].as_str().and_then(|s| s.parse().ok())) { schedule["interval"] = json!(n); }
@@ -46,7 +52,7 @@ pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (O
         "id": short_hash(&format!("launchd:{path}")), "kind": "launchd", "scope": scope, "label": label, "path": path,
         "program": program, "schedule": schedule,
         "loaded": seen.map(|s| s.is_some()), "pid": seen.flatten().and_then(|s| s.0), "lastExit": seen.flatten().and_then(|s| s.1),
-        "stdout": d["StandardOutPath"].as_str(), "stderr": d["StandardErrorPath"].as_str(),
+        "stdout": log("StandardOutPath"), "stderr": log("StandardErrorPath"),
     })
 }
 
@@ -79,7 +85,8 @@ pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64
         paths.sort();
         for p in paths {
             let (key, mtime) = (p.to_string_lossy().into_owned(), std::fs::metadata(&p).and_then(|m| m.modified()).ok());
-            if cache.get(&key).is_none_or(|c| c.0 != mtime) { cache.insert(key.clone(), (mtime, plist_json(&p, &KEYS))); }
+            if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p, &KEYS);
+                cache.insert(key.clone(), (mtime, KEYS.iter().filter(|k| !d[**k].is_null()).map(|k| (k.to_string(), d[*k].clone())).collect())); }
             out.push(launchd_job(&cache[&key].1, &key, scope, list));
             seen.insert(key);
         }
@@ -92,11 +99,20 @@ impl Jobs {
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         let jobs = if c.demo { crate::demo::get("jobs")["jobs"].as_array().cloned().unwrap_or_default() } else {
             let (list, cron) = tokio::join!(run("/bin/launchctl", &["list"], T), run("/usr/bin/crontab", &["-l"], T));
+            let listed = list.code == 0;
             let list = parse_list(&list.stdout);
             let h = home();
             let mut cache = std::mem::take(&mut *self.plists.lock().unwrap());
             let (mut jobs, cache) = tokio::task::spawn_blocking(move || { let j = launchd_jobs(&h, &list, &mut cache); (j, cache) }).await.unwrap_or_default();
             *self.plists.lock().unwrap() = cache;
+            // launchctl failed: keep what the last scan knew rather than calling every job "not loaded"
+            if !listed {
+                let last = self.last.lock().unwrap();
+                for j in jobs.iter_mut().filter(|j| j["scope"] != "daemon") {
+                    let prev = last.iter().find(|x| x["id"] == j["id"]);
+                    for k in ["loaded", "pid", "lastExit"] { j[k] = prev.map(|x| x[k].clone()).unwrap_or(Value::Null); }
+                }
+            }
             if cron.code == 0 { jobs.extend(parse_crontab(&cron.stdout)); }
             jobs
         };
@@ -117,7 +133,7 @@ impl Jobs {
         if out.code != 0 && j["scope"] != "daemon" { out = run("/bin/launchctl", &["print", &format!("user/{uid}/{label}")], T).await; }
         let (o, e) = (j["stdout"].as_str().map(String::from), j["stderr"].as_str().map(String::from));
         // a FIFO or device would block or never end: regular files only
-        let log = |p: Option<String>| p.map(|p| if !std::fs::metadata(&p).is_ok_and(|m| m.is_file()) { format!("{p} is not a regular file") } else { crate::server::tail(&p, 8192).map(|t| t.1).unwrap_or_else(|e| format!("Can't read {p}: {e}")) });
+        let log = |p: Option<String>| p.map(|p| match std::fs::metadata(&p) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Not written yet".to_string(), m if !m.as_ref().is_ok_and(|m| m.is_file()) => format!("{p} is not a regular file"), _ => crate::server::tail(&p, 8192).map(|t| t.1).unwrap_or_else(|e| format!("Can't read {p}: {e}")) });
         let (stdout, stderr) = tokio::task::spawn_blocking(move || (log(o), log(e))).await.unwrap_or_default();
         Ok(json!({
             "print": if out.code == 0 { out.stdout } else { format!("Not loaded ({})", out.stderr.trim()) },
@@ -146,6 +162,8 @@ mod tests {
         assert_eq!(j["program"], "/usr/local/bin/backup --all");
         assert_eq!(j["schedule"], json!({ "calendar": { "Hour": 3, "Minute": 0 }, "runAtLoad": true }));
         assert_eq!((j["loaded"].clone(), j["pid"].clone(), j["stdout"].clone()), (json!(true), json!(77), json!("/tmp/b.log")));
+        let both = launchd_job(&json!({ "Program": "/bin/real", "ProgramArguments": ["argv0", "-x"], "WorkingDirectory": "/w", "StandardOutPath": "o.log" }), "/L/b.plist", "user", &list);
+        assert_eq!((both["program"].clone(), both["stdout"].clone()), (json!("/bin/real -x"), json!("/w/o.log")));
         let raw = launchd_job(&json!({ "RunAtLoad": "true", "KeepAlive": "false" }), "/L/r.plist", "user", &list);
         assert_eq!(raw["schedule"], json!({ "runAtLoad": true }));
         let daemon = launchd_job(&json!({ "Program": "/bin/x", "StartInterval": "300" }), "/L/com.x.plist", "daemon", &list);

@@ -13,9 +13,9 @@
     const h = c.Hour, m = c.Minute;
     const time = h != null ? (m != null ? `at ${pad(h)}:${pad(m)}` : `every minute ${pad(h)}:00\u2013${pad(h)}:59`)
       : m != null ? `hourly at :${pad(m)}` : 'every minute';
-    const wd = c.Weekday != null && (DAYS[c.Weekday] ?? 'day ' + c.Weekday);
-    const days = wd && c.Day != null ? `On day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'the month'} or any ${wd}` // launchd: either matches
-      : wd ? `Every ${wd}`
+    const wd = c.Weekday != null && (DAYS[c.Weekday] ?? 'day ' + c.Weekday), inMonth = c.Month != null ? ` in month ${c.Month}` : '';
+    const days = wd && c.Day != null ? `On day ${c.Day} or any ${wd}${inMonth || ' of the month'}` // launchd: either matches, both within Month
+      : wd ? `Every ${wd}${inMonth}`
       : c.Day != null ? `Day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'every month'}`
       : c.Month != null ? `Every day in month ${c.Month}` : '';
     if (days) return `${days} ${time}`;
@@ -61,6 +61,7 @@
 
   const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
   const SCOPE = { user: 'User', 'system-agent': 'System agent', daemon: 'Daemon' };
+  const data = () => DevDock.sourceData.jobs?.jobs || [];
   const group = j => j.kind === 'cron' ? 'cron' : j.scope;
   let filter = 'all', open = null;
   const details = new Map();
@@ -90,7 +91,7 @@
   }
 
   function rowHTML(j) {
-    return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-id="${esc(j.id)}" onclick="DevDockViews.jobs.toggle(this.dataset.id)">
+    return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-id="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="DevDockViews.jobs.toggle(this.dataset.id)">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[j.scope]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
@@ -125,7 +126,7 @@
     open = open === id ? null : id;
     details.delete(id); // a reopened row reads it fresh
     render();
-    if (!open) return;
+    if (!open || data().find(j => j.id === id)?.kind !== 'launchd') return; // cron has nothing more to fetch
     let error;
     const r = await sourceAction('jobs', 'detail', { id }, e => { error = e; });
     details.set(id, r || { error: `Couldn't read it: ${error}` });

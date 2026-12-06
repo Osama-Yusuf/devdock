@@ -230,7 +230,7 @@ impl Storage {
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
             "volumes" if c.demo => Ok(json!([])),
-            "volumes" => Ok(json!(self.volumes(false).await)),
+            "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
                 let t = crate::demo::get("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
@@ -244,9 +244,9 @@ impl Storage {
                 let path = vol_of(p).to_string();
                 // a fresh look: it may have just been plugged in or out
                 if !self.volumes(true).await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
-                { let v = self.vol.lock().unwrap(); if v.running { return if v.path == path { Ok(json!({})) } else { Err(ApiErr::bad("Another disk's scan is still finishing. Try again in a moment")) }; } }
+                if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
-                tokio::task::spawn_blocking(move || { me.scan_volume(&path); crate::state::ctx().sources.poke("storage"); });
+                tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
             }
             "stop" if !vol_of(p).is_empty() => { self.vprog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
@@ -444,25 +444,32 @@ impl Storage {
     }
 
     /// Walks another disk from its mount path: blocking, a scan already under way wins
-    fn scan_volume(&self, path: &str) {
-        {
-            let mut v = self.vol.lock().unwrap();
-            if v.running { return; }
-            // a rescan of the same disk keeps its map until the new one is done
-            if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
-            (v.running, v.started, v.used) = (true, now_ms(), now_ms());
-        }
+    /// Marks a scan of another disk as started, so a Stop right after counts. Ok(false): that disk is already being scanned
+    fn begin_volume(&self, path: &str) -> Result<bool, &'static str> {
+        let mut v = self.vol.lock().unwrap();
+        if v.running { return if v.path == path { Ok(false) } else { Err("Another disk's scan is still finishing. Try again in a moment") }; }
+        // a rescan of the same disk keeps its map until the new one is done
+        if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
+        (v.running, v.started, v.used) = (true, now_ms(), now_ms());
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
         self.vprog.bytes.store(0, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    /// Walks another disk from its mount path: blocking, after begin_volume
+    fn walk_volume(&self, path: &str) {
         let tree = walk::walk(path, &[], &self.vprog);
         let mounted = Path::new(path).is_dir();
         let mut v = self.vol.lock().unwrap();
         v.running = false;
         if !mounted { (v.tree, v.at) = (None, 0); return; } // the disk went away mid-scan
         if self.vprog.stop.load(Ordering::Relaxed) { return; } // stopped: the last map stays
-        (v.tree, v.at, v.took) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started);
+        (v.tree, v.at, v.took, v.used) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started, now_ms());
     }
+
+    #[cfg(test)]
+    fn scan_volume(&self, path: &str) { if self.begin_volume(path) == Ok(true) { self.walk_volume(path); } }
 
     fn vol_json(&self) -> Value {
         let v = self.vol.lock().unwrap();
@@ -1306,7 +1313,10 @@ fn volumes() -> Vec<Value> {
         let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
         let name = d.as_ref().and_then(|d| d.objectForKey(keys[0])).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string())
             .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("").to_string());
-        json!({ "name": name, "path": path, "total": m.f_blocks * m.f_bsize as u64, "free": m.f_bavail * m.f_bsize as u64,
+        let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
+        // its own share, not its APFS container's (0 where the filesystem can't say)
+        let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
+        json!({ "name": name, "path": path, "total": total, "free": free, "used": used,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()
 }
@@ -1533,6 +1543,16 @@ mod tests {
         assert!(s.vol_map(&root).is_none());
         s.scan_volume(&root);
         assert_eq!(s.vol_json()["scan"]["running"], false);
+        // a scan under way: the same disk is a no-op, another one a clear error, and a Stop right away holds
+        assert_eq!(s.begin_volume(&root), Ok(true));
+        assert_eq!(s.begin_volume(&root), Ok(false));
+        assert!(s.begin_volume("/Volumes/Other").is_err());
+        s.vprog.stop.store(true, Ordering::Relaxed);
+        s.walk_volume(&root);
+        assert!(s.vol_map(&root).is_some(), "a stopped rescan keeps the last map");
+        s.vol.lock().unwrap().used = 0;
+        s.scan_volume(&root);
+        assert!(s.vol.lock().unwrap().used > 0, "a finished scan counts as looked at");
         assert!(s.st.lock().unwrap().tree.is_none(), "the startup disk's map is untouched");
         // the disk goes away mid-scan: no map kept
         fs::remove_dir_all(&t).unwrap();

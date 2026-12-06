@@ -41,11 +41,11 @@
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
-  let vol = null, vols = [], volsAsking = false;
+  let vol = null, vols = [], volsAt = 0;
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
     if (!v) return s;
-    return { demo: s.demo, home: s.home, disk: { total: v.total, free: v.free, data: v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
+    return { demo: s.demo, home: s.home, disk: { total: v.total, free: v.free, data: v.used ?? v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
   };
   const atRoot = p => p === '/' || p === vol;
   const rootName = () => vols.find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
@@ -542,6 +542,7 @@
     events.on(view, 'click', e => onAction(e.target.closest('[data-act]')));
     events.on(document.getElementById('floatingMenu'), 'click', e => onAction(e.target.closest('[data-st-action]')));
     events.on(view, 'change', onPick);
+    events.on(view.querySelector('#stVol'), 'focus', () => askVolumes(true));
     resize ||= new ResizeObserver(relayout);
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);
@@ -556,15 +557,31 @@
     if (t && current === visit && path === focus) setTree(t);
   }
   // another disk: its own map from the top; Clean, Apps and Duplicates are the startup disk's
+  // the disk list: on opening Storage, on opening the picker, else at most every 30s
+  function askVolumes(now) {
+    if (S().demo) { vols = DevDock.sourceData.storage.volumes || []; return; } // the demo's disks come with its data
+    if (!now && Date.now() - volsAt < 30_000) return;
+    volsAt = Date.now();
+    sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
+      if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
+      vols = v;
+      if (raw) setTree(raw); // the root ring is named after its disk
+      DevDockViews.storage.render();
+    });
+  }
+  function clearMap() {
+    raw = tree = null; shapes = []; hot = null;
+    if (canvas) { ctx.clearRect(0, 0, W, H); view.querySelector('#stList').html = ''; view.querySelector('#stCrumbs').html = ''; }
+  }
+  // another disk's scan keeps running in the background when you switch away
   function pickVolume(p) {
-    if (vol && S().scan?.running) sourceAction('storage', 'stop', { volume: vol });
     const was = vol;
     vol = p === '/' ? null : p;
-    focus = '/'; raw = tree = null; shapes = []; hot = null; loadedAt = 0; loadedScanned = undefined; loads++; visit++; // late replies from the old disk are dropped
+    focus = '/'; loadedAt = 0; loadedScanned = undefined; loads++; visit++; // late replies from the old disk are dropped
+    clearMap();
     if (vol && !was) bootPane = ui.pane;
     if (vol && ui.pane !== 'map') onAction({ dataset: { act: 'pane', v: 'map' } });
     if (!vol && was && bootPane !== ui.pane) onAction({ dataset: { act: 'pane', v: bootPane } });
-    if (canvas) { ctx.clearRect(0, 0, W, H); view.querySelector('#stList').html = ''; view.querySelector('#stCrumbs').html = ''; }
     DevDockViews.storage.render();
   }
 
@@ -1046,15 +1063,7 @@
     render() {
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;
       // the picked disk was unmounted: back to the startup disk
-      // the disk list is asked for only while Storage is on screen (the backend keeps it 30s)
-      if (S().demo) vols = DevDock.sourceData.storage.volumes || []; // the demo's disks come with its data
-      else if (!volsAsking) {
-        volsAsking = true;
-        sourceAction('storage', 'volumes', {}, () => {}).then(v => {
-          volsAsking = false;
-          if (Array.isArray(v) && JSON.stringify(v) !== JSON.stringify(vols)) { vols = v; DevDockViews.storage.render(); }
-        });
-      }
+      askVolumes(!canvas);
       if (vol && !vols.some(v => v.path === vol)) return pickVolume('/');
       if (!canvas) {
         if (S().demo) ui.pane = 'map';
@@ -1063,6 +1072,7 @@
       paint();
       paintHero();
       const { at, scanned } = S().scan || {};
+      if (vol && !at && raw) clearMap(); // the backend let that disk's map go
       if (raw?.path === '/' && raw.s === scanned && S().hidden && S().hidden.total !== mapHidden) setTree(raw);
       if (at && (at !== loadedAt || scanned !== loadedScanned)) load();
       else if (!items || S().scan?.running || view.querySelector('#stClean')?.dataset.mode === 'scan') renderClean();

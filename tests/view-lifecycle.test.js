@@ -1647,6 +1647,9 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   replies.set('/api/sources/storage/volumes', [boot, ext]);
   context.DevDockViews.storage.render();
   await settle();
+  assert.equal(picker.hidden, true, 'a render alone does not ask for the disks again');
+  picker.dispatchEvent({ type: 'focus' }); // opening the picker does
+  await settle();
   assert.equal(picker.hidden, false);
   const asked = [];
   const real = context.sourceAction;
@@ -1656,7 +1659,7 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
     if (action === 'tree' && payload.path === '/first') return new Promise(r => { late = r; }); // the startup disk's zoom, still in flight
     return real(id, action, payload);
   };
-  storage.vol = { path: ext.path, scan: { at: 2, scanned: 7 } };
+  storage.vol = { path: ext.path, scan: { at: 2, scanned: 7, running: true } };
   root.querySelector('#stCrumbs [data-act="crumb"]').dataset.path = '/first';
   root.dispatchEvent({ type: 'click', target: root.querySelector('#stCrumbs [data-act="crumb"]') });
   replies.set('/api/sources/storage/tree', { path: ext.path, s: 7, kids: [{ n: 'Photos', s: 7, d: 1 }] });
@@ -1684,12 +1687,16 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   document.getElementById('floatingMenu').dispatchEvent({ type: 'click', target: list.querySelector('[data-st-action="reveal"]') });
   assert.ok(asked.some(([a, v]) => a === 'reveal' && v === ext.path), 'Show in Finder names the disk');
   assert.doesNotMatch(list.firstChild._parentHTML, /Add to the bin/);
-  replies.set('/api/sources/storage/volumes', [boot]); // unmounted
+  storage.vol.scan = { at: 0 }; // the backend let the map go
   context.DevDockViews.storage.render();
+  assert.doesNotMatch(list.firstChild?._parentHTML || '', /Photos/, 'no stale rings');
+  replies.set('/api/sources/storage/volumes', [boot]); // unmounted
+  picker.dispatchEvent({ type: 'focus' });
   await settle(); await settle();
+  assert.ok(!asked.some(([a]) => a === 'stop'), 'switching disks does not stop the other scan');
   assert.equal(picker.hidden, true);
   assert.deepEqual(['clean', 'apps', 'dupes'].map(v => pane(v).hidden), [false, false, false]);
   assert.equal(pane('clean').getAttribute('aria-checked'), 'true', 'back to the pane you left');
   assert.ok(!saved.includes('map'), 'switching disks never saves the pane');
-  assert.ok(asked.at(-1)[1] == null, 'back on the startup disk');
+  assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'back on the startup disk');
 });

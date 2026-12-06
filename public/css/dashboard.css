@@ -905,6 +905,14 @@
     .sessions-table th:nth-child(6) { width: 90px; }
     .sessions-table th:nth-child(7) { width: 90px; }
     .sessions-table th:nth-child(8) { width: 56px; }
+    .jobs-table th:nth-child(1) { width: 260px; }
+    .jobs-table th:nth-child(2) { width: 110px; }
+    .jobs-table th:nth-child(3) { width: 220px; }
+    .jobs-table th:nth-child(4) { width: 100px; }
+    .job-row { cursor: pointer; }
+    .job-pre { margin-top: 8px; }
+    .job-pre span { color: var(--text-dim); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; }
+    .job-pre pre { margin-top: 4px; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border-row); font: .7rem/1.45 var(--mono); color: var(--text-muted); white-space: pre-wrap; word-break: break-word; }
     .ctr-table th:nth-child(2) { width: auto; }
     .ctr-table th:nth-child(1) { width: 240px; }
     .ctr-table th:nth-child(3) { width: 90px; }

@@ -12,6 +12,7 @@
     { key: '1', cmd: 'tab-home' },
     { key: '7', cmd: 'tab-machines' },
     { key: '8', cmd: 'tab-storage' },
+    { key: '9', cmd: 'tab-jobs' },
     { key: 'g', shift: true, cmd: 'group-menu' },
     { key: 'y', cmd: 'history' },
     { key: '[', cmd: 'back' },

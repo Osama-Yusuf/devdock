@@ -138,6 +138,7 @@
       syncPortChecks();
       DevDockViews.machines.panel?.refresh();
       if (mtab === 'sessions' && !muxes[m.id]) DevDockViews.machines.sessions(m.id);
+      if (!reach[m.id] || Date.now() - reach[m.id].at > 60000) DevDockViews.machines.sshCheck(m.id);
       return;
     }
     stopPortChecks();
@@ -849,7 +850,7 @@
     return `<section class="mgroup"><h4>Sessions <button class="link-btn" onclick="DevDockViews.machines.sessions('${m.id}')">Refresh</button></h4>
         <div class="mlist">${x.loading ? '<div class="mlistrow hcap">Looking for tmux and zellij sessions…</div>' : x.error ? `<div class="mlistrow hcap">${esc(x.error)}</div>`
           : rows.length ? `<div ${regions.list(rows)}></div>` : (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
-          <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}</em><span class="link">Open ›</span></button></div></section>
+          <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')" ${shellWhy(m) !== '' ? 'disabled' : ''}><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}</em><span class="link">${shellWhy(m) === undefined ? 'Checking…' : shellWhy(m) ? esc(shellWhy(m)) : 'Open ›'}</span></button></div></section>
       <section class="mgroup"><h4>Connect as</h4><div class="mlist"><label class="mlistrow"><input name="ssh" class="minline" value="${esc(m.ssh || '')}" placeholder="${esc(m.host)}" spellcheck="false"
         onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}, this).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
         <p class="hcap mnote">Your own SSH from this Mac: user@host or a name from ~/.ssh/config. The agent can't open shells, so it can't be turned into one.</p></section>`;
@@ -932,11 +933,11 @@
     </div><div>${securityHTML(m)}</div></div>`;
   }
 
+  // why a shell can't open: '' = it can, undefined = still checking
+  function shellWhy(m) { const r = reach[m.id]; return r && 'reason' in r ? r.reason || '' : undefined; }
   function shellBtn(m) {
-    const r = reach[m.id];
-    if (!r || Date.now() - r.at > 60000) DevDockViews.machines.sshCheck(m.id);
-    const why = r?.reason;
-    return `<button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" ${why ? 'disabled' : ''} title="${why ? `${esc(why)}: ssh ${esc(m.ssh || m.host)} won't connect` : `ssh ${esc(m.ssh || m.host)} in DevDock`}">${ICON.term}${why ? esc(why) : 'Open Shell'}</button>`;
+    const why = shellWhy(m), off = why !== '';
+    return `<button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" ${off ? 'disabled' : ''} title="${why ? `${esc(why)}: ssh ${esc(m.ssh || m.host)} won't connect` : `ssh ${esc(m.ssh || m.host)} in DevDock`}">${ICON.term}${why === undefined ? 'Checking…' : why ? esc(why) : 'Open Shell'}</button>`;
   }
 
   function page(m, regions) {
@@ -1053,7 +1054,9 @@
     async sshCheck(id) {
       if (reach[id]?.loading) return;
       reach[id] = { ...reach[id], at: Date.now(), loading: true };
-      const r = await sourceAction('machines', 'sshCheck', { id });
+      const pending = reach[id];
+      const r = await sourceAction('machines', 'sshCheck', { id }, () => {});
+      if (reach[id] !== pending) return; // the target changed meanwhile
       reach[id] = { at: Date.now(), reason: r ? r.reason : null };
       if (DevDock.tab === 'machines' && openId === id) render();
     },
@@ -1157,7 +1160,7 @@
     },
     async customize(id, patch, input) {
       const submitted = input?.value;
-      if (await sourceAction('machines', 'customize', { id, ...patch })) Object.assign(byId(id), patch);
+      if (await sourceAction('machines', 'customize', { id, ...patch })) { Object.assign(byId(id), patch); if ('ssh' in patch) delete reach[id]; }
       else if (input && input.value === submitted) input.value = input.getAttribute('value');
       render();
     },

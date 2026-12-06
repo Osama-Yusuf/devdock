@@ -104,12 +104,12 @@ pub struct Storage {
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
     /// the mounted disks, listed at most every 30s
-    /// (a tokio lock held while listing, so two asks don't both list)
-    vols: tokio::sync::Mutex<Option<(i64, Vec<Value>)>>,
+    /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
+    vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
 }
 
 #[derive(Default)]
-struct VolScan { path: String, running: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
+struct VolScan { path: String, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
 
 #[derive(Default)]
 struct St {
@@ -200,12 +200,24 @@ impl Storage {
 
     /// The mounted disks, listed at most every 30s and only when the page asks
     async fn volumes(&self, fresh: bool) -> Vec<Value> {
-        let old = self.vols.lock().await.clone();
-        if let Some((t, v)) = old.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
-        // not under the lock, and capped: a hung network mount must not block every later listing
-        let got = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(volumes)).await;
-        let Ok(Ok(v)) = got else { return old.map(|(_, v)| v).unwrap_or_default() };
-        *self.vols.lock().await = Some((now_ms(), v.clone()));
+        let (old, mut rx) = {
+            let mut g = self.vols.lock().await;
+            if let Some((t, v)) = g.0.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
+            let rx = g.1.get_or_insert_with(|| {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                tokio::spawn(async move {
+                    let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
+                    let me = &crate::state::ctx().sources.storage;
+                    *me.vols.lock().await = (Some((now_ms(), v.clone())), None);
+                    let _ = tx.send(Some(v));
+                });
+                rx
+            }).clone();
+            (g.0.clone().map(|(_, v)| v).unwrap_or_default(), rx)
+        };
+        // everyone shares the one listing, waiting at most 5s before taking the last list
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(Option::is_some)).await;
+        let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
         let path = self.vol.lock().unwrap().path.clone();
         if !path.is_empty() && !v.iter().any(|x| x["path"] == path.as_str()) { self.vol_let_go(i64::MAX); } // unmounted
         v
@@ -245,13 +257,18 @@ impl Storage {
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
                 // a fresh look: it may have just been plugged in or out
-                if !self.volumes(true).await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                if !mounted_at(&path) { return Err(ApiErr::gone("That disk is no longer mounted")); }
                 if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
             }
-            "stop" if !vol_of(p).is_empty() => { self.vprog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
+            "stop" if !vol_of(p).is_empty() => {
+                // the page sees it stopped now, even if the walk is stuck on a network mount
+                self.vprog.stop.store(true, Ordering::Relaxed);
+                self.vol.lock().unwrap().running = false;
+                Ok(json!({}))
+            }
             "scan" => self.start(),
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
@@ -450,9 +467,10 @@ impl Storage {
     fn begin_volume(&self, path: &str) -> Result<bool, &'static str> {
         let mut v = self.vol.lock().unwrap();
         if v.running { return if v.path == path { Ok(false) } else { Err("Another disk's scan is still finishing. Try again in a moment") }; }
+        if v.walking { return Err("The stopped scan is still finishing. Try again in a moment"); }
         // a rescan of the same disk keeps its map until the new one is done
         if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
-        (v.running, v.started, v.used) = (true, now_ms(), now_ms());
+        (v.running, v.walking, v.started, v.used) = (true, true, now_ms(), now_ms());
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
         self.vprog.bytes.store(0, Ordering::Relaxed);
@@ -464,7 +482,7 @@ impl Storage {
         let tree = walk::walk(path, &[], &self.vprog);
         let mounted = Path::new(path).is_dir();
         let mut v = self.vol.lock().unwrap();
-        v.running = false;
+        (v.running, v.walking) = (false, false);
         if !mounted { (v.tree, v.at) = (None, 0); return; } // the disk went away mid-scan
         if self.vprog.stop.load(Ordering::Relaxed) { return; } // stopped: the last map stays
         (v.tree, v.at, v.took, v.used) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started, now_ms());
@@ -1327,6 +1345,13 @@ fn volumes() -> Vec<Value> {
     }).collect()
 }
 
+/// Is a disk still mounted right at `path`? One statfs, nothing that waits on a server
+fn mounted_at(path: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(path) else { return false };
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statfs(c.as_ptr(), &mut s) == 0 && std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes() == path.as_bytes() }
+}
+
 /// Every mount, copied out: getmntinfo's shared buffer isn't thread-safe
 fn mounts() -> Vec<libc::statfs> {
     let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
@@ -1521,6 +1546,7 @@ mod tests {
         assert!(!disk_image("/dev/no-such-disk"));
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");
+        assert!(mounted_at("/") && !mounted_at("/usr") && !mounted_at("/no/such/disk"));
     }
 
     #[test]

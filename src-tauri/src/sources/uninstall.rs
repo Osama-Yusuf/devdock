@@ -57,10 +57,11 @@ pub fn plist_json(plist: &Path, keys: &[&str]) -> Value {
     let d = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(plist).output().ok()
         .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
     if !d.is_null() { return d; }
-    let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(plist).output().ok()
-        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    // `-extract k json` handles arrays, dicts and bools too, as long as that key holds no date or data
+    let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "json", "-o", "-"]).arg(plist).output().ok()
+        .filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
     let mut d = json!({});
-    for k in keys { if let Some(v) = key(k) { d[*k] = json!(v); } }
+    for k in keys { if let Some(v) = key(k) { d[*k] = v; } }
     d
 }
 

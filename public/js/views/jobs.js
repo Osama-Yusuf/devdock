@@ -10,12 +10,14 @@
 
   // one StartCalendarInterval dict: launchd treats a missing key as "every"
   function calendar(c) {
-    const at = c.Hour != null ? ` at ${pad(c.Hour)}:${pad(c.Minute ?? 0)}` : c.Minute != null ? ` at :${pad(c.Minute)}` : '';
-    const unit = c.Hour != null ? '' : c.Minute != null ? 'Hourly' : 'Every minute';
-    if (c.Weekday != null) return `${unit ? unit + ' on ' : 'Every '}${DAYS[c.Weekday] ?? 'day ' + c.Weekday}${at}`;
-    if (c.Day != null) return `${unit ? unit + ' on ' : ''}Day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'every month'}${at}`;
-    if (c.Month != null) return `Every day in month ${c.Month}${at}`;
-    return (unit || 'Daily') + at;
+    const h = c.Hour, m = c.Minute;
+    const time = h != null ? (m != null ? `at ${pad(h)}:${pad(m)}` : `every minute ${pad(h)}:00\u2013${pad(h)}:59`)
+      : m != null ? `hourly at :${pad(m)}` : 'every minute';
+    const days = c.Weekday != null ? `Every ${DAYS[c.Weekday] ?? 'day ' + c.Weekday}`
+      : c.Day != null ? `Day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'every month'}`
+      : c.Month != null ? `Every day in month ${c.Month}` : '';
+    if (days) return `${days} ${time}`;
+    return time.startsWith('at ') ? `Daily ${time}` : time[0].toUpperCase() + time.slice(1);
   }
 
   const CRON_AT = { '@reboot': 'At startup', '@hourly': 'Hourly', '@daily': 'Daily', '@midnight': 'Daily', '@weekly': 'Weekly', '@monthly': 'Monthly', '@yearly': 'Yearly', '@annually': 'Yearly' };
@@ -58,9 +60,13 @@
   const details = new Map();
   try { filter = localStorage.getItem('devdock:jobs-filter') || 'all'; } catch {}
 
+  // a non-zero exit while not running; negative is a signal (launchd stopping it), not a failure
+  const failed = j => !j.pid && j.lastExit > 0;
+
   function status(j) {
     if (j.pid) return `<span class="chip chip-live" title="PID ${j.pid}">running</span>`;
-    if (j.lastExit) return `<span class="chip chip-dup" title="It last exited with status ${j.lastExit}">exit ${esc(String(j.lastExit))}</span>`;
+    if (failed(j)) return `<span class="chip chip-dup" title="It last exited with status ${j.lastExit}">exit ${esc(String(j.lastExit))}</span>`;
+    if (j.lastExit < 0) return `<span class="code" title="Last stopped by signal ${-j.lastExit}">stopped</span>`;
     if (j.loaded === false) return '<span class="chip chip-idle" title="Not in launchctl list">not loaded</span>';
     if (j.loaded == null) return '<span class="code" title="Daemons run as root: only their plist can be read">—</span>';
     return '<span class="code">loaded</span>';
@@ -70,10 +76,10 @@
     const d = details.get(j.id);
     const fact = (k, v) => v ? `<div><span>${k}</span><code title="${esc(v)}">${esc(v)}</code></div>` : '';
     const pre = (title, text) => `<div class="job-pre"><span>${title}</span><pre>${esc(text || '')}</pre></div>`;
-    const log = (k, title) => j.kind === 'launchd' ? pre(title, j[k] ? (d ? d[k] || '(empty)' : 'Loading…') : 'No log configured') : '';
+    const log = (k, title) => j.kind === 'launchd' ? pre(title, j[k] ? (d ? d.error || d[k] || '(empty)' : 'Loading…') : 'No log configured') : '';
     return `<tr class="app-detail"><td colspan="5">
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
-      ${j.kind === 'launchd' ? pre('launchctl print', d ? d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
+      ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
     </td></tr>`;
   }
 
@@ -96,7 +102,7 @@
     document.getElementById('viewStats').html = all ? `
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
       <div class="stat"><span class="stat-value">${all.filter(j => j.pid).length}</span><span class="stat-label">running</span></div>
-      <div class="stat"><span class="stat-value">${all.filter(j => j.lastExit).length}</span><span class="stat-label">failed</span></div>` : '';
+      <div class="stat"><span class="stat-value">${all.filter(failed).length}</span><span class="stat-label">failed</span></div>` : '';
     document.getElementById('viewTools').html = '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${FILTERS.map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div></div>`;
@@ -113,8 +119,10 @@
     open = open === id ? null : id;
     render();
     if (!open) return;
-    const r = await sourceAction('jobs', 'detail', { id });
-    if (r) { details.set(id, r); render(); }
+    let error;
+    const r = await sourceAction('jobs', 'detail', { id }, e => { error = e; });
+    details.set(id, r || { error: `Couldn't read it: ${error}` });
+    render();
   }
 
   const api = { render, toggle, schedule, leave() { details.clear(); }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };

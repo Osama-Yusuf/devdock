@@ -6,6 +6,9 @@ test('launchd schedules read as plain English', () => {
   assert.equal(schedule({ calendar: { Hour: 3, Minute: 0 } }), 'Daily at 03:00');
   assert.equal(schedule({ calendar: { Weekday: 1, Hour: 9, Minute: 30 } }), 'Every Monday at 09:30');
   assert.equal(schedule({ calendar: { Minute: 15 } }), 'Hourly at :15');
+  assert.equal(schedule({ calendar: { Hour: 3 } }), 'Every minute 03:00\u201303:59');
+  assert.equal(schedule({ calendar: {} }), 'Every minute');
+  assert.equal(schedule({ calendar: { Weekday: 0 } }), 'Every Sunday every minute');
   assert.equal(schedule({ calendar: { Day: 1, Hour: 0, Minute: 5 } }), 'Day 1 of every month at 00:05');
   assert.equal(schedule({ interval: 900 }), 'Every 15 minutes');
   assert.equal(schedule({ interval: 3600 }), 'Every hour');

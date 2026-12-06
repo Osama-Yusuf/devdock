@@ -40,7 +40,15 @@
   if (typeof module !== 'undefined' && module.exports) { module.exports = CleanProgress; return; }
 
   const view = document.getElementById('storageView');
-  const S = () => DevDock.sourceData.storage || {};
+  // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
+  let vol = null;
+  const S = () => {
+    const s = DevDock.sourceData.storage || {}, v = vol && s.volumes?.find(x => x.path === vol);
+    if (!v) return s;
+    return { demo: s.demo, home: s.home, volumes: s.volumes, disk: { total: v.total, free: v.free, data: v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
+  };
+  const atRoot = p => p === '/' || p === vol;
+  const rootName = () => (DevDock.sourceData.storage?.volumes || []).find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
@@ -99,13 +107,14 @@
     loadedScanned = S().scan?.scanned;
     const n = ++loads, path = focus;
     loading = true;
-    const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path, depth: 4 }), sourceAction('storage', 'clean')]);
+    const [t, c] = await Promise.all([sourceAction('storage', 'tree', { path, depth: 4, volume: vol }), vol ? null : sourceAction('storage', 'clean')]);
     if (loads !== n) return;
     loading = false;
     if (path === focus) {
       if (!t && focus !== '/') { focus = '/'; return load(); }
       setTree(t);
     }
+    if (vol) return;
     items = c?.items || [];
     // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
     picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
@@ -156,6 +165,7 @@
 
   // the root gets what a scan can't see as slices of its own, so the rings add up to the disk
   function withVirtual(t) {
+    if (vol && t) return atRoot(t.path) ? { ...t, n: rootName() } : t;
     if (!t || t.path !== '/') return t;
     const d = S().disk || {}, scanned = t.s;
     mapHidden = scanned === S().scan?.scanned && S().hidden ? S().hidden.total : Math.max(0, (d.data || 0) - scanned);
@@ -164,7 +174,7 @@
       { n: 'macOS', s: d.system || 0, v: 'system' },
       { n: 'Swap', s: d.swap || 0, v: 'swap' },
     ].filter(x => x.s > (d.total || 1) / 400);
-    return { ...t, n: 'Macintosh HD', s: scanned + extra.reduce((a, x) => a + x.s, 0), kids: [...t.kids, ...extra].sort((a, b) => b.s - a.s) };
+    return { ...t, n: rootName(), s: scanned + extra.reduce((a, x) => a + x.s, 0), kids: [...t.kids, ...extra].sort((a, b) => b.s - a.s) };
   }
 
   // ── colors: a hue per top-level slice, lighter outwards ──
@@ -308,7 +318,7 @@
       ctx.textAlign = 'center'; ctx.font = `500 ${Math.max(10, Math.round(r * .13))}px ${FONT}`;
       const label = n.rest != null ? `${n.rest} smaller items` : n.n;
       ctx.fillText(label.length > 20 ? label.slice(0, 19) + '…' : label, cx, cy + r * .36);
-      if (!hot && tree.path !== '/') { ctx.font = `500 ${Math.max(9, Math.round(r * .11))}px ${FONT}`; ctx.fillStyle = css('--accent'); ctx.fillText('↑ back', cx, cy + r * .6); }
+      if (!hot && !atRoot(tree.path)) { ctx.font = `500 ${Math.max(9, Math.round(r * .11))}px ${FONT}`; ctx.fillStyle = css('--accent'); ctx.fillText('↑ back', cx, cy + r * .6); }
     } else {
       for (const s of shapes) {
         let { x, y, w, h } = s;
@@ -379,7 +389,7 @@
   }
   async function zoomTo(path, from) {
     const current = visit;
-    const next = sourceAction('storage', 'tree', { path, depth: 4 });
+    const next = sourceAction('storage', 'tree', { path, depth: 4, volume: vol });
     if (from && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
       await new Promise(res => {
         if (ui.mode === 'sun') {
@@ -437,7 +447,7 @@
     renderCrumbs();
     renderList();
   }
-  const parentOf = p => p === '/' ? null : (p.slice(0, p.lastIndexOf('/')) || '/');
+  const parentOf = p => atRoot(p) ? null : (p.slice(0, p.lastIndexOf('/')) || '/');
 
   // ── page ──
   function build() {
@@ -445,6 +455,7 @@
       <div class="st-hero">
         <div class="st-gauge"><svg viewBox="0 0 120 120"><defs><linearGradient id="stGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><g id="stGauge"></g></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
         <div class="st-hero-main">
+          <select class="filter-select st-vol" id="stVol" aria-label="Disk" hidden></select>
           <div class="st-legend" id="stLegend"></div>
           <div class="st-scanline" id="stScan"></div>
           <div class="st-notes" id="stNotes"></div>
@@ -481,7 +492,7 @@
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
-      canvas.style.cursor = s === 'center' && tree?.path !== '/' || h?.node?.v === 'hidden' && S().hidden?.total || h?.node?.d && h.path ? 'pointer' : 'default';
+      canvas.style.cursor = s === 'center' && tree && !atRoot(tree.path) || h?.node?.v === 'hidden' && S().hidden?.total || h?.node?.d && h.path ? 'pointer' : 'default';
       if (h !== hot) { hot = h; draw(); highlight(); }
       const tip = view.querySelector('#stTip');
       if (h && ui.mode === 'tree') {
@@ -492,7 +503,7 @@
     // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
     events.on(canvas, 'mousedown', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
-      if (!s || s === 'center' || !s.path || s.node.v) return;
+      if (vol || !s || s === 'center' || !s.path || s.node.v) return; // the bin is the startup disk's
       e.preventDefault(); // no text selection while it's dragged
       dragSrc = s;
       window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
@@ -517,7 +528,7 @@
       if (shape && hot !== shape && !document.body.classList.contains('bin-dragging')) { hot = shape; draw(); }
     });
     events.on(list, 'mousedown', e => {
-      if (e.target.closest('.actions-trigger, .actions-menu')) return;
+      if (vol || e.target.closest('.actions-trigger, .actions-menu')) return;
       const item = rowBinItem(e.target);
       if (!item) return;
       e.preventDefault();
@@ -539,11 +550,21 @@
   async function refreshTree() {
     if (!canvas) return;
     const current = visit, path = focus;
-    const t = await sourceAction('storage', 'tree', { path, depth: 4 });
+    const t = await sourceAction('storage', 'tree', { path, depth: 4, volume: vol });
     if (t && current === visit && path === focus) setTree(t);
+  }
+  // another disk: its own map from the top; Clean, Apps and Duplicates are the startup disk's
+  function pickVolume(p) {
+    if (vol && S().scan?.running) sourceAction('storage', 'stop', { volume: vol });
+    vol = p === '/' ? null : p;
+    focus = '/'; raw = tree = null; shapes = []; hot = null; loadedAt = 0; loadedScanned = undefined; loads++;
+    if (vol && ui.pane !== 'map') onAction({ dataset: { act: 'pane', v: 'map' } });
+    if (canvas) { ctx.clearRect(0, 0, W, H); view.querySelector('#stList').html = ''; view.querySelector('#stCrumbs').html = ''; }
+    DevDockViews.storage.render();
   }
 
   function onPick(e) {
+    if (e.target.id === 'stVol') return pickVolume(e.target.value);
     const id = e.target.dataset.pick;
     if (id == null) return;
     if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
@@ -567,7 +588,7 @@
     }
     else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
-    else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan');
+    else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan', { volume: vol });
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
@@ -593,7 +614,7 @@
   const showApps = () => window.DevDockUninstall?.show(view.querySelector('#stApps'));
   const showDupes = () => window.DevDockDupes?.show(view.querySelector('#stDupes'));
   function paint() {
-    view.querySelectorAll('#stPanes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.pane));
+    view.querySelectorAll('#stPanes button').forEach(b => { b.setAttribute('aria-checked', b.dataset.v === ui.pane); b.hidden = !!vol && b.dataset.v !== 'map'; });
     view.querySelectorAll('#stModes button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === ui.mode));
     view.querySelectorAll('.st-pane').forEach(p => { p.hidden = p.dataset.pane !== ui.pane; });
     view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
@@ -661,10 +682,14 @@
     const s = S(), d = s.disk;
     if (!d?.total) return;
     const scanned = s.scan?.scanned;
-    const files = scanned ?? d.data, hidden = s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
+    const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
+    const vols = DevDock.sourceData.storage?.volumes || [], picker = view.querySelector('#stVol');
+    picker.hidden = vols.length < 2;
+    const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${v.removable ? ' (removable)' : ''}</option>`).join('');
+    if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],
-      ['Your files', files, 'url(#stGrad)'],
+      [vol ? 'Used' : 'Your files', files, 'url(#stGrad)'],
       ['Hidden by macOS', hidden, 'var(--st-hidden)'],
       ['Swap', d.swap, 'var(--st-swap)'],
       ['Free', d.free, 'var(--st-free)'],
@@ -672,7 +697,7 @@
     const C = 2 * Math.PI * 50;
     let off = 0;
     view.querySelector('#stGauge').html = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
-      const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" ${n === 'Hidden by macOS' && s.hidden ? 'data-act="hidden"' : ''} class="${n === 'Your files' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
+      const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" ${n === 'Hidden by macOS' && s.hidden ? 'data-act="hidden"' : ''} class="${c === 'url(#stGrad)' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
       off += v / d.total * C; return el;
     }).join('');
     countTo(view.querySelector('#stFree'), d.free, big);
@@ -723,10 +748,10 @@
 
   function renderCrumbs() {
     if (!tree) return;
-    const parts = tree.path === '/' ? [] : tree.path.split('/').filter(Boolean);
-    let acc = '';
+    const parts = atRoot(tree.path) ? [] : tree.path.slice(vol && tree.path.startsWith(vol + '/') ? vol.length : 0).split('/').filter(Boolean);
+    let acc = vol || '';
     const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
-    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="/">Macintosh HD</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc('/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
+    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="/">${esc(rootName())}</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc((vol || '') + '/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -752,7 +777,7 @@
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-st-action="open" data-path="${esc(s.path)}">Open</button>` : ''}
         <button data-st-action="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
-        <div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}">Add to the bin</button></div>` : '<span></span>';
+        ${vol ? '' : `<div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}">Add to the bin</button>`}</div>` : '<span></span>';
       return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${can ? `data-path="${esc(s.path)}"` : ''} ${n.d && can && !n.fold && !n.closed ? 'data-act="open"' : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
@@ -1015,6 +1040,8 @@
     },
     render() {
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;
+      // the picked disk was unmounted: back to the startup disk
+      if (vol && !DevDock.sourceData.storage.volumes?.some(v => v.path === vol)) return pickVolume('/');
       if (!canvas) {
         if (S().demo) ui.pane = 'map';
         build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes();

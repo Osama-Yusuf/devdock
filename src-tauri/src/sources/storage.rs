@@ -100,7 +100,13 @@ pub struct Storage {
     holds: std::sync::atomic::AtomicUsize,
     /// an automatic check is still running (a clean command can take minutes)
     auto_busy: AtomicBool,
+    /// another mounted disk's map: in memory only, one disk at a time
+    vol: Mutex<VolScan>,
+    vprog: Arc<Progress>,
 }
+
+#[derive(Default)]
+struct VolScan { path: String, running: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>> }
 
 #[derive(Default)]
 struct St {
@@ -170,6 +176,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let disk = self.disk().await;
+        let volumes = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
         let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
@@ -182,6 +189,8 @@ impl Storage {
             "snapshots": st.snapshots.count,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
+            "volumes": volumes,
+            "vol": self.vol_json(),
         }))
     }
 
@@ -190,11 +199,21 @@ impl Storage {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
+            "tree" if c.demo && !vol_of(p).is_empty() => Err(ApiErr::gone("No demo scan for that disk")),
             "tree" if c.demo => {
                 let t = crate::demo::get("storageTree");
                 if matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that folder")) }
             }
             "thinSnapshots" => self.thin_snapshots(c, p).await,
+            "scan" if !vol_of(p).is_empty() => {
+                let path = vol_of(p).to_string();
+                if !volumes().iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                let me = &crate::state::ctx().sources.storage;
+                tokio::task::spawn_blocking(move || { me.scan_volume(&path); crate::state::ctx().sources.poke("storage"); });
+                Ok(json!({}))
+            }
+            "stop" if !vol_of(p).is_empty() => { self.vprog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
+            "tree" if !vol_of(p).is_empty() => self.vol_tree(vol_of(p), p.str_of("path"), p["depth"].as_u64().unwrap_or(4).min(6) as usize),
             "scan" => self.start(),
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
@@ -385,6 +404,37 @@ impl Storage {
         }).await.map_err(|e| ApiErr::new(500, e.to_string()))??;
         if !keep { self.apps.lock().unwrap().0.retain(|a| a.path != path); }
         Ok(out)
+    }
+
+    /// Walks another disk from its mount path: blocking, a scan already under way wins
+    fn scan_volume(&self, path: &str) {
+        {
+            let mut v = self.vol.lock().unwrap();
+            if v.running { return; }
+            *v = VolScan { path: path.into(), running: true, started: now_ms(), ..Default::default() };
+        }
+        self.vprog.stop.store(false, Ordering::Relaxed);
+        self.vprog.files.store(0, Ordering::Relaxed);
+        self.vprog.bytes.store(0, Ordering::Relaxed);
+        let tree = walk::walk(path, &[], &self.vprog);
+        let mut v = self.vol.lock().unwrap();
+        v.running = false;
+        // stopped, or the disk went away mid-scan: no half a map
+        if self.vprog.stop.load(Ordering::Relaxed) || !Path::new(path).is_dir() { return; }
+        (v.tree, v.at, v.took) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started);
+    }
+
+    fn vol_tree(&self, vol: &str, path: &str, depth: usize) -> ApiResult<Value> {
+        let t = { let v = self.vol.lock().unwrap(); v.tree.clone().filter(|_| v.path == vol) }.ok_or_else(|| ApiErr::gone("Scan first"))?;
+        let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
+        Ok(view(&t, i, depth))
+    }
+
+    fn vol_json(&self) -> Value {
+        let v = self.vol.lock().unwrap();
+        let (files, bytes) = (self.vprog.files.load(Ordering::Relaxed), self.vprog.bytes.load(Ordering::Relaxed));
+        json!({ "path": v.path, "scan": { "running": v.running, "files": files, "bytes": bytes, "started": v.started, "took": v.took, "at": v.at,
+            "scanned": v.tree.as_ref().map(|t| t.nodes[0].size) } })
     }
 
     fn start(&self) -> ApiResult<Value> {
@@ -1194,6 +1244,37 @@ fn disk_now() -> Value {
     json!({ "total": total, "free": free, "purgeable": purgeable(free), "data": data, "system": system, "swap": swap })
 }
 
+/// The disk a scan or tree asks for: empty or "/" is the startup disk
+fn vol_of(p: &Value) -> &str { match p.str_of("volume") { "/" => "", v => v } }
+
+/// A mount as getmntinfo lists it
+pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
+
+/// Disks a person would browse: the startup disk and other local, visible volumes, never macOS's own
+pub fn browsable(m: &Mount) -> bool {
+    m.path == "/" || m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 == 0
+        && !m.path.starts_with("/System/Volumes/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
+}
+
+/// Every mounted disk worth a map: name, mount path, size, free, internal or removable
+fn volumes() -> Vec<Value> {
+    use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
+    let mut p: *mut libc::statfs = std::ptr::null_mut();
+    let n = unsafe { libc::getmntinfo(&mut p, libc::MNT_NOWAIT) };
+    let mounts = if n > 0 { unsafe { std::slice::from_raw_parts(p, n as usize) } } else { &[] };
+    let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
+    mounts.iter().filter(|m| browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags }) && m.f_blocks > 0).map(|m| {
+        let path = cstr(&m.f_mntonname);
+        let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
+        let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
+        let name = d.as_ref().and_then(|d| d.objectForKey(keys[0])).and_then(|v| v.downcast::<NSString>().ok()).map(|s| s.to_string())
+            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("").to_string());
+        json!({ "name": name, "path": path, "total": m.f_blocks * m.f_bsize as u64, "free": m.f_bavail * m.f_bsize as u64,
+                "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
+    }).collect()
+}
+
 /// A volume's own share of its container: statfs only knows the container's total
 fn volume_used(mount: &str) -> u64 {
     let Ok(c) = std::ffi::CString::new(mount) else { return 0 };
@@ -1325,6 +1406,45 @@ mod tests {
         assert_eq!(low_now(16.0, 15.0, true), None, "not on a wobble over the line");
         assert_eq!(low_now(19.0, 15.0, true), Some(false));
         assert_eq!(low_now(20.0, 15.0, false), None);
+    }
+
+    #[test]
+    fn volume_list_skips_what_macos_keeps_to_itself() {
+        let (local, hide, ro) = (libc::MNT_LOCAL as u32, libc::MNT_DONTBROWSE as u32, libc::MNT_RDONLY as u32);
+        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags };
+        let all = [m("/", "apfs", local), m("/System/Volumes/Data", "apfs", local | hide), m("/System/Volumes/VM", "apfs", local | hide),
+            m("/System/Volumes/Preboot", "apfs", local), m("/System/Volumes/Update", "apfs", local), m("/Volumes/Recovery", "apfs", local | hide),
+            m("/dev", "devfs", local | hide), m("/System/Volumes/Data/home", "autofs", 0), m("/Volumes/Backup", "apfs", local),
+            m("/Volumes/USB", "msdos", local), m("/Volumes/share", "smbfs", 0), m("/Volumes/Install App", "hfs", local | ro)];
+        assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
+        let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
+        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB"]);
+        assert_eq!(vol_of(&json!({ "volume": "/" })), "");
+        assert_eq!(vol_of(&json!({})), "");
+    }
+
+    #[test]
+    fn another_disk_maps_from_its_mount_path_only() {
+        let t = std::env::temp_dir().join(format!("devdock-vol-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("Photos/2024")).unwrap();
+        fs::write(t.join("Photos/2024/a.jpg"), vec![1u8; 1 << 20]).unwrap();
+        let root = t.canonicalize().unwrap().to_string_lossy().into_owned();
+        let s = Storage::default();
+        assert!(s.vol_tree(&root, "/", 4).is_err(), "nothing before a scan");
+        s.scan_volume(&root);
+        let v = s.vol_tree(&root, "/", 4).unwrap();
+        assert_eq!(v["path"], root.as_str());
+        assert_eq!(v["kids"][0]["n"], "Photos");
+        assert!(v["s"].as_u64().unwrap() >= 1 << 20);
+        assert_eq!(s.vol_tree(&root, &format!("{root}/Photos"), 2).unwrap()["kids"][0]["n"], "2024");
+        assert!(s.vol_tree("/Volumes/Other", "/", 4).is_err(), "another disk's map is never served for this one");
+        assert_eq!(s.vol_json()["scan"]["running"], false);
+        assert!(s.st.lock().unwrap().tree.is_none(), "the startup disk's map is untouched");
+        // the disk goes away mid-scan: no map kept
+        fs::remove_dir_all(&t).unwrap();
+        s.scan_volume(&root);
+        assert!(s.vol_tree(&root, "/", 4).is_err());
     }
 
     #[test]

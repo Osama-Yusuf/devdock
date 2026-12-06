@@ -1,0 +1,164 @@
+//! Scheduled jobs: launchd agents and daemons (their plists, plus `launchctl list` for what's loaded)
+//! and the user's crontab. Read-only: nothing here loads, unloads, starts or edits a job.
+//! Schedules go out raw; the page words them (js/views/jobs.js).
+use super::uninstall::{plist_json, short_hash};
+use crate::state::Ctx;
+use crate::util::{home, run, ApiResult};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+const T: Duration = Duration::from_secs(5);
+const KEYS: [&str; 5] = ["Label", "Program", "StandardOutPath", "StandardErrorPath", "StartInterval"];
+
+#[derive(Default)]
+pub struct Jobs { last: Mutex<Vec<Value>> }
+
+/// `launchctl list`: label -> (pid, last exit status)
+pub fn parse_list(out: &str) -> HashMap<String, (Option<i64>, Option<i64>)> {
+    out.lines().skip(1).filter_map(|l| {
+        let mut f = l.split('\t');
+        let (pid, st, label) = (f.next()?, f.next()?, f.next()?);
+        Some((label.to_string(), (pid.parse().ok(), st.parse().ok())))
+    }).collect()
+}
+
+/// One launchd plist (as JSON) as a row
+pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (Option<i64>, Option<i64>)>) -> Value {
+    let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let label = d["Label"].as_str().unwrap_or(&stem).to_string();
+    let program = d["Program"].as_str().map(String::from).or_else(|| d["ProgramArguments"].as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))).unwrap_or_default();
+    let mut schedule = json!({});
+    if !d["StartCalendarInterval"].is_null() { schedule["calendar"] = d["StartCalendarInterval"].clone(); }
+    if let Some(n) = d["StartInterval"].as_i64().or_else(|| d["StartInterval"].as_str().and_then(|s| s.parse().ok())) { schedule["interval"] = json!(n); }
+    if d["RunAtLoad"] == json!(true) { schedule["runAtLoad"] = json!(true); }
+    if !d["KeepAlive"].is_null() && d["KeepAlive"] != json!(false) { schedule["keepAlive"] = d["KeepAlive"].clone(); }
+    // `launchctl list` only sees the user's domain: daemons stay unknown
+    let seen = (scope != "daemon").then(|| list.get(&label));
+    json!({
+        "id": short_hash(&format!("launchd:{path}")), "kind": "launchd", "scope": scope, "label": label, "path": path,
+        "program": program, "schedule": schedule,
+        "loaded": seen.map(|s| s.is_some()), "pid": seen.flatten().and_then(|s| s.0), "lastExit": seen.flatten().and_then(|s| s.1),
+        "stdout": d["StandardOutPath"].as_str(), "stderr": d["StandardErrorPath"].as_str(),
+    })
+}
+
+/// `crontab -l`: one row per job line; comments, blanks and VAR=value lines are skipped
+pub fn parse_crontab(text: &str) -> Vec<Value> {
+    text.lines().enumerate().filter_map(|(i, l)| {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') { return None; }
+        let n = if l.starts_with('@') { 1 } else { 5 };
+        let f: Vec<&str> = l.splitn(n + 1, char::is_whitespace).filter(|s| !s.is_empty()).collect();
+        if f.len() <= n || f[0].contains('=') { return None; }
+        let (when, cmd) = (f[..n].join(" "), l[l.find(f[n]).unwrap_or(0)..].trim().to_string());
+        Some(json!({
+            "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "path": null,
+            "program": cmd, "schedule": { "cron": when }, "loaded": true, "pid": null, "lastExit": null, "stdout": null, "stderr": null,
+        }))
+    }).collect()
+}
+
+/// Every plist in the three launchd folders. `home` is passed in so tests can point it elsewhere
+pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64>)>) -> Vec<Value> {
+    let dirs = [(home.join("Library/LaunchAgents"), "user"), ("/Library/LaunchAgents".into(), "system-agent"), ("/Library/LaunchDaemons".into(), "daemon")];
+    let mut out = vec![];
+    for (dir, scope) in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "plist")).collect();
+        paths.sort();
+        for p in paths { out.push(launchd_job(&plist_json(&p, &KEYS), &p.to_string_lossy(), scope, list)); }
+    }
+    out
+}
+
+/// The last `n` bytes of a log, from a whole line on
+fn tail(path: &str, n: u64) -> String {
+    let Ok(mut f) = std::fs::File::open(path) else { return format!("Can't read {path}") };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(n)));
+    let mut b = vec![];
+    let _ = f.read_to_end(&mut b);
+    let s = String::from_utf8_lossy(&b).into_owned();
+    if len > n { s.split_once('\n').map(|x| x.1.to_string()).unwrap_or(s) } else { s }
+}
+
+impl Jobs {
+    pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
+        let jobs = if c.demo { crate::demo::get("jobs")["jobs"].as_array().cloned().unwrap_or_default() } else {
+            let (list, cron) = tokio::join!(run("/bin/launchctl", &["list"], T), run("/usr/bin/crontab", &["-l"], T));
+            let list = parse_list(&list.stdout);
+            let h = home();
+            let mut jobs = tokio::task::spawn_blocking(move || launchd_jobs(&h, &list)).await.unwrap_or_default();
+            if cron.code == 0 { jobs.extend(parse_crontab(&cron.stdout)); }
+            jobs
+        };
+        *self.last.lock().unwrap() = jobs.clone();
+        Ok(json!({ "jobs": jobs }))
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        if name != "detail" { return Err(super::unknown()); }
+        let id = p["id"].as_str().unwrap_or("");
+        let j = self.last.lock().unwrap().iter().find(|j| j["id"] == id).cloned().ok_or_else(|| super::gone("That job is gone"))?;
+        if j["kind"] != "launchd" { return Ok(json!({})); }
+        if c.demo { return Ok(json!({ "print": format!("{} = {{\n\tstate = not running\n\t(demo: the real launchctl print shows here)\n}}", j["label"].as_str().unwrap_or("")), "stdout": "", "stderr": "" })); }
+        let label = j["label"].as_str().unwrap_or("");
+        let target = if j["scope"] == "daemon" { format!("system/{label}") } else { format!("gui/{}/{label}", unsafe { libc::getuid() }) };
+        let out = run("/bin/launchctl", &["print", &target], T).await;
+        let log = |k: &str| j[k].as_str().map(|p| tail(p, 8192));
+        Ok(json!({
+            "print": if out.code == 0 { out.stdout } else { format!("Not loaded ({})", out.stderr.trim()) },
+            "stdout": log("stdout"), "stderr": log("stderr"),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launchctl_list_maps_labels_to_pid_and_exit() {
+        let m = parse_list("PID\tStatus\tLabel\n-\t0\tcom.example.idle\n412\t-9\tcom.example.up\n");
+        assert_eq!(m["com.example.idle"], (None, Some(0)));
+        assert_eq!(m["com.example.up"], (Some(412), Some(-9)));
+    }
+
+    #[test]
+    fn a_plist_becomes_a_row_with_its_schedule() {
+        let list = parse_list("PID\tStatus\tLabel\n77\t0\tcom.example.backup\n");
+        let d: Value = serde_json::from_str(r#"{"Label":"com.example.backup","ProgramArguments":["/usr/local/bin/backup","--all"],
+            "StartCalendarInterval":{"Hour":3,"Minute":0},"RunAtLoad":true,"KeepAlive":false,"StandardOutPath":"/tmp/b.log"}"#).unwrap();
+        let j = launchd_job(&d, "/x/com.example.backup.plist", "user", &list);
+        assert_eq!(j["program"], "/usr/local/bin/backup --all");
+        assert_eq!(j["schedule"], json!({ "calendar": { "Hour": 3, "Minute": 0 }, "runAtLoad": true }));
+        assert_eq!((j["loaded"].clone(), j["pid"].clone(), j["stdout"].clone()), (json!(true), json!(77), json!("/tmp/b.log")));
+        let daemon = launchd_job(&json!({ "Program": "/bin/x", "StartInterval": "300" }), "/L/com.x.plist", "daemon", &list);
+        assert_eq!((daemon["label"].clone(), daemon["loaded"].clone(), daemon["schedule"].clone()), (json!("com.x"), Value::Null, json!({ "interval": 300 })));
+    }
+
+    #[test]
+    fn crontab_lines_become_rows() {
+        let rows = parse_crontab("# m h dom mon dow cmd\nMAILTO=\"\"\n\n*/5 * * * *  /usr/bin/true  --flag\n@daily ~/bin/clean.sh\n");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0]["schedule"]["cron"].clone(), rows[0]["program"].clone()), (json!("*/5 * * * *"), json!("/usr/bin/true  --flag")));
+        assert_eq!(rows[1]["schedule"]["cron"], "@daily");
+    }
+
+    #[test]
+    fn launchd_jobs_reads_the_users_folder() {
+        let home = std::env::temp_dir().join(format!("jobs-{}", std::process::id()));
+        let dir = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("com.t.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.t</string><key>StartInterval</key><integer>60</integer></dict></plist>"#).unwrap();
+        let jobs = launchd_jobs(&home, &HashMap::new());
+        let j = jobs.iter().find(|j| j["scope"] == "user").unwrap();
+        assert_eq!((j["label"].clone(), j["schedule"]["interval"].clone(), j["loaded"].clone()), (json!("com.t"), json!(60), json!(false)));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}

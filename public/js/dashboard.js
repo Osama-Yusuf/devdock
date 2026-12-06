@@ -1302,7 +1302,7 @@
     // ── Tabs: Servers (this file), Sessions and Containers (js/views/) ──
     // A view registers window.DevDockViews[id] = { render() } and reads
     // DevDock.sourceData[id], filled from the server's "source" messages.
-    const TABS = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage'];
+    const TABS = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage', 'jobs'];
     const tabList = $('tabs');
     const tabButtons = [...tabList.querySelectorAll('[role="tab"]')];
     const tabIndicator = $('tabIndicator');
@@ -1340,6 +1340,7 @@
       home: 'Search what needs attention\u2026',
       machines: 'Search machines, hosts, systems\u2026',
       storage: 'Search folders and what can go\u2026',
+      jobs: 'Search jobs, programs, schedules\u2026',
     };
     window.DevDockViews = {};
     window.DevDock = { sourceData: {}, tab: 'servers' };
@@ -1730,7 +1731,7 @@ $('settingsBtn').addEventListener('click', openSettings);
       switch (cmd) {
         case 'settings': openSettings(); break;
         case 'find': searchInput.focus(); searchInput.select(); break;
-        case 'tab-servers': case 'tab-sessions': case 'tab-containers': case 'tab-apps': case 'tab-coding': case 'tab-home': case 'tab-machines': case 'tab-storage': setTab(cmd.slice(4)); break;
+        case 'tab-servers': case 'tab-sessions': case 'tab-containers': case 'tab-apps': case 'tab-coding': case 'tab-home': case 'tab-machines': case 'tab-storage': case 'tab-jobs': setTab(cmd.slice(4)); break;
         case 'group-menu': setTab('servers'); setGroupBy(GROUP_MODES[(GROUP_MODES.indexOf(groupBy) + 1) % GROUP_MODES.length]); break;
         case 'history': window.location.href = '/history'; break;
         case 'export': if ($('exportBtn').offsetParent) $('exportBtn').click(); else showToast('Turn on the export button in Settings', 'info'); break;

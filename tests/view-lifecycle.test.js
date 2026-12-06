@@ -198,7 +198,7 @@ function dashboard() {
     };
   }
   for (const file of ['runtime-icons', 'live', 'tooltip', 'dashboard', 'selection', ...[
-    'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage',
+    'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
   }
@@ -216,7 +216,7 @@ function dashboard() {
 
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
   const { context, document, replies, counts, run } = dashboard();
-  const tabs = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage'];
+  const tabs = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage', 'jobs'];
   const source = context.DevDock.sourceData;
   source.home = { items: [] };
   source.sessions = { muxes: [], sessions: [{ key: 'demo', name: 'demo', mux: 'tmux', agents: [], ports: [] }] };
@@ -228,6 +228,7 @@ test('repeated dashboard tab visits retain DOM, suspend work and release expired
     reclaimable: Object.fromEntries(['containers', 'images', 'volumes', 'build', 'dangling'].map(k => [k, { size: 0, count: 0 }])),
   };
   source.storage = { scan: { at: 1 } };
+  source.jobs = { jobs: [{ id: 'j', kind: 'cron', scope: 'user', label: 'demo', program: 'demo', schedule: { cron: '@daily' } }] };
   replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'first', s: 4 }, { n: 'second', s: 5 }] });
   replies.set('/api/sources/storage/clean', { items: [] });
   replies.set('/api/sources/storage/freed', { log: [] });

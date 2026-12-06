@@ -47,23 +47,26 @@ pub fn bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-fn short_hash(s: &str) -> String {
+pub fn short_hash(s: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
+/// A plist as JSON via plutil. One holding dates or data won't convert: then just the string `keys`, one by one
+pub fn plist_json(plist: &Path, keys: &[&str]) -> Value {
+    let d = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(plist).output().ok()
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
+    if !d.is_null() { return d; }
+    let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(plist).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let mut d = json!({});
+    for k in keys { if let Some(v) = key(k) { d[*k] = json!(v); } }
+    d
+}
+
 /// Name, bundle id, version and icon from Info.plist
 pub fn info(p: &Path) -> Option<App> {
-    let plist = p.join("Contents/Info.plist");
-    let out = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(&plist).output().ok()?;
-    let mut d: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    if d.is_null() {
-        // a plist holding dates or data won't convert to JSON: read the keys one by one
-        let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(&plist).output().ok()
-            .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        d = json!({});
-        for k in ["CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleIconFile"] { if let Some(v) = key(k) { d[k] = json!(v); } }
-    }
+    let d = plist_json(&p.join("Contents/Info.plist"), &["CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleIconFile"]);
     let s = |k: &str| d[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
     let bid = s("CFBundleIdentifier")?;
     let stem = p.file_stem()?.to_string_lossy().into_owned();

@@ -34,6 +34,7 @@
           <button role="tab" data-kbd="⌘6" data-tab="coding" aria-label="Agents" title="Coding agents  ⌘6"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span class="tab-label">Agents</span></button>
           <button role="tab" data-kbd="⌘7" data-tab="machines" aria-label="Machines" title="Machines  ⌘7"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg><span class="tab-label">Machines</span></button>
           <button role="tab" data-kbd="⌘8" data-tab="storage" aria-label="Storage" title="Storage: what fills your disk  ⌘8"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg><span class="tab-label">Storage</span></button>
+          <button role="tab" data-kbd="⌘9" data-tab="jobs" aria-label="Jobs" title="Scheduled jobs: launchd and cron  ⌘9"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg><span class="tab-label">Jobs</span></button>
         </nav>
         <div class="stats-left" data-view="servers">
           <div class="stat">
@@ -45,7 +46,7 @@
           <button class="idle-btn" id="idleBtn" style="display:none;" title="Project servers with no real CPU activity past the idle threshold. Click to kill them."></button>
           <button class="orphan-btn" id="orphanBtn" style="display:none;" title="Dev servers whose terminal or agent session is gone. Click to kill them."></button>
         </div>
-        <div class="stats-left" id="viewStats" data-view="sessions containers apps coding machines"></div>
+        <div class="stats-left" id="viewStats" data-view="sessions containers apps coding machines jobs"></div>
         <div class="header-actions">
           <button class="badge badge-update" id="updateBadge" style="display:none;" title="The update is downloaded and verified. DevDock restarts in a second."></button>
           <div class="badge badge-offline" id="offlineBadge" style="display:none;" title="Lost connection to the DevDock server. Retrying every 2s."><span class="badge-dot"></span> Reconnecting…</div>
@@ -101,7 +102,7 @@
           </span>
           <input type="text" class="search-input" id="searchInput" data-kbd="⌘F" placeholder="Search ports, PIDs, processes, paths…  ⌘F" />
         </div>
-        <div class="view-tools" id="viewTools" data-view="sessions containers apps coding machines"></div>
+        <div class="view-tools" id="viewTools" data-view="sessions containers apps coding machines jobs"></div>
         <div class="filter-group" data-view="servers">
           <select class="filter-select" id="runtimeFilter"><option value="all">All Runtimes</option></select>
         </div>
@@ -152,6 +153,7 @@
       <section data-view="home" id="homeView" hidden></section>
       <section data-view="storage" id="storageView" hidden></section>
       <section data-view="machines" id="machinesView" hidden></section>
+      <section data-view="jobs" id="jobsView" hidden></section>
 
       <div class="tips-hint">Press <kbd>?</kbd> for shortcuts and tips</div>
     </div>
@@ -462,6 +464,7 @@
   <script src="/js/views/dupes.js"></script>
   <script src="/js/views/bin.js"></script>
   <script src="/js/views/storage.js"></script>
+  <script src="/js/views/jobs.js"></script>
   <script src="/js/suggest.js"></script>
   <script src="/js/selection.js"></script>
   <script src="/js/keys.js"></script>

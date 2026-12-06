@@ -1,0 +1,24 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { schedule } = require('../public/js/views/jobs.js');
+
+test('launchd schedules read as plain English', () => {
+  assert.equal(schedule({ calendar: { Hour: 3, Minute: 0 } }), 'Daily at 03:00');
+  assert.equal(schedule({ calendar: { Weekday: 1, Hour: 9, Minute: 30 } }), 'Every Monday at 09:30');
+  assert.equal(schedule({ calendar: { Minute: 15 } }), 'Hourly at :15');
+  assert.equal(schedule({ calendar: { Day: 1, Hour: 0, Minute: 5 } }), 'Day 1 of every month at 00:05');
+  assert.equal(schedule({ interval: 900 }), 'Every 15 minutes');
+  assert.equal(schedule({ interval: 3600 }), 'Every hour');
+  assert.equal(schedule({ interval: 45 }), 'Every 45 seconds');
+  assert.equal(schedule({ runAtLoad: true, keepAlive: true }), 'Always running · At login');
+  assert.equal(schedule({ runAtLoad: true }, 'daemon'), 'At boot');
+  assert.equal(schedule({}), 'On demand');
+});
+
+test('cron lines read as plain English', () => {
+  assert.equal(schedule({ cron: '@daily' }), 'Daily');
+  assert.equal(schedule({ cron: '*/5 * * * *' }), 'Every 5 minutes');
+  assert.equal(schedule({ cron: '30 9 * * 1-5' }), 'Weekdays at 09:30');
+  assert.equal(schedule({ cron: '0 18 * * 5' }), 'Every Friday at 18:00');
+  assert.equal(schedule({ cron: '0 0 1,15 * *' }), 'cron 0 0 1,15 * *');
+});

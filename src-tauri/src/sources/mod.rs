@@ -15,6 +15,7 @@ pub mod coding;
 mod focus;
 pub mod containers;
 pub mod home;
+pub mod jobs;
 pub mod limits;
 pub mod machines;
 pub mod sessions;
@@ -23,7 +24,7 @@ pub mod dupes;
 pub mod uninstall;
 pub mod worktrees;
 
-pub const IDS: [&str; 9] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage"];
+pub const IDS: [&str; 10] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage", "jobs"];
 
 /// A command to run in DevDock's terminal (or Terminal.app)
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -49,8 +50,9 @@ pub struct Sources {
     pub home: home::Home,
     pub machines: machines::Machines,
     pub storage: storage::Storage,
+    pub jobs: jobs::Jobs,
     latest: Mutex<HashMap<&'static str, Arc<str>>>,
-    pokes: [Notify; 9],
+    pokes: [Notify; 10],
 }
 
 fn idx(id: &str) -> Option<usize> { IDS.iter().position(|x| *x == id) }
@@ -67,6 +69,7 @@ impl Sources {
             "home" => self.home.scan(c).await,
             "machines" => self.machines.scan(c).await,
             "storage" => self.storage.scan(c).await,
+            "jobs" => self.jobs.scan(c).await,
             _ => Err(ApiErr::gone("Unknown source")),
         }
     }
@@ -81,10 +84,11 @@ impl Sources {
             "home" => self.home.action(c, name, p).await,
             "machines" => self.machines.action(c, name, p).await,
             "storage" => self.storage.action(c, name, p).await,
+            "jobs" => self.jobs.action(c, name, p).await,
             _ => Err(ApiErr::gone("Unknown action")),
         };
         // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees") { self.poke(id); }
+        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs") { self.poke(id); }
         r
     }
 
@@ -105,6 +109,7 @@ impl Sources {
             "containers" | "home" => 5000,
             "agents" => if self.agents.any_running() { 1000 } else { 5000 },
             "limits" => 5 * 60_000,
+            "jobs" => 10_000,
             "storage" => if self.storage.running() { 500 } else { 10_000 },
             _ => 5000,
         })

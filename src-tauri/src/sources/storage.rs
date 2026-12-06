@@ -104,11 +104,12 @@ pub struct Storage {
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
     /// the mounted disks, listed at most every 30s
-    vols: Mutex<Option<(i64, Vec<Value>)>>,
+    /// (a tokio lock held while listing, so two asks don't both list)
+    vols: tokio::sync::Mutex<Option<(i64, Vec<Value>)>>,
 }
 
 #[derive(Default)]
-struct VolScan { path: String, running: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>> }
+struct VolScan { path: String, running: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
 
 #[derive(Default)]
 struct St {
@@ -178,7 +179,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let disk = self.disk().await;
-        let volumes = self.volumes().await;
+        self.vol_let_go(now_ms() - 5 * 60_000);
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
         let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
@@ -191,23 +192,45 @@ impl Storage {
             "snapshots": st.snapshots.count,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
-            "volumes": volumes,
             "vol": self.vol_json(),
         }))
     }
 
     pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running }
 
-    async fn volumes(&self) -> Vec<Value> {
-        if let Some((t, v)) = self.vols.lock().unwrap().clone() { if now_ms() - t < 30_000 { return v; } }
+    /// The mounted disks, listed at most every 30s and only when the page asks
+    async fn volumes(&self, fresh: bool) -> Vec<Value> {
+        let mut cache = self.vols.lock().await;
+        if let Some((t, v)) = cache.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
         let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
-        *self.vols.lock().unwrap() = Some((now_ms(), v.clone()));
+        *cache = Some((now_ms(), v.clone()));
+        let path = self.vol.lock().unwrap().path.clone();
+        if !path.is_empty() && !v.iter().any(|x| x["path"] == path.as_str()) { self.vol_let_go(i64::MAX); } // unmounted
         v
+    }
+
+    /// Another disk's map that nobody looked at since `before` goes
+    fn vol_let_go(&self, before: i64) {
+        let mut v = self.vol.lock().unwrap();
+        if !v.running && v.used < before { v.tree = None; v.at = 0; }
+    }
+
+    /// The map a tree or reveal reads: the startup disk's, or the picked disk's
+    async fn map_for(&self, c: &Ctx, p: &Value) -> Option<Arc<Tree>> {
+        if vol_of(p).is_empty() { self.tree(c).await } else { self.vol_map(vol_of(p)) }
+    }
+
+    fn vol_map(&self, vol: &str) -> Option<Arc<Tree>> {
+        let mut v = self.vol.lock().unwrap();
+        v.used = now_ms();
+        v.tree.clone().filter(|_| v.path == vol)
     }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
+            "volumes" if c.demo => Ok(json!([])),
+            "volumes" => Ok(json!(self.volumes(false).await)),
             "tree" if c.demo && !vol_of(p).is_empty() => {
                 let t = crate::demo::get("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
@@ -219,15 +242,14 @@ impl Storage {
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
-                *self.vols.lock().unwrap() = None; // a fresh look: it may have just been plugged in or out
-                if !self.volumes().await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
-                if self.vol.lock().unwrap().running { return Err(ApiErr::bad("Another disk's scan is still finishing. Try again in a moment")); }
+                // a fresh look: it may have just been plugged in or out
+                if !self.volumes(true).await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                { let v = self.vol.lock().unwrap(); if v.running { return if v.path == path { Ok(json!({})) } else { Err(ApiErr::bad("Another disk's scan is still finishing. Try again in a moment")) }; } }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.scan_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
             }
             "stop" if !vol_of(p).is_empty() => { self.vprog.stop.store(true, Ordering::Relaxed); Ok(json!({})) }
-            "tree" if !vol_of(p).is_empty() => self.vol_tree(vol_of(p), p.str_of("path"), p["depth"].as_u64().unwrap_or(4).min(6) as usize),
             "scan" => self.start(),
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
@@ -236,7 +258,7 @@ impl Storage {
                 Ok(json!({}))
             }
             "tree" => {
-                let t = self.tree(c).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
+                let t = self.map_for(c, p).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
                 let path = p.str_of("path");
                 let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
                 Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))
@@ -261,8 +283,8 @@ impl Storage {
             }
             "trash" | "reveal" => {
                 let path = p.str_of("path").to_string();
-                let known = if vol_of(p).is_empty() { self.tree(c).await.is_some_and(|t| t.size(&path).is_some()) }
-                    else { name == "reveal" && self.vol_tree(vol_of(p), &path, 0).is_ok() };
+                if name == "trash" && !vol_of(p).is_empty() { return Err(ApiErr::bad("Only on the startup disk")); }
+                let known = self.map_for(c, p).await.is_some_and(|t| t.size(&path).is_some());
                 if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
                 if name == "reveal" {
                     if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
@@ -426,23 +448,20 @@ impl Storage {
         {
             let mut v = self.vol.lock().unwrap();
             if v.running { return; }
-            *v = VolScan { path: path.into(), running: true, started: now_ms(), ..Default::default() };
+            // a rescan of the same disk keeps its map until the new one is done
+            if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
+            (v.running, v.started, v.used) = (true, now_ms(), now_ms());
         }
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
         self.vprog.bytes.store(0, Ordering::Relaxed);
         let tree = walk::walk(path, &[], &self.vprog);
+        let mounted = Path::new(path).is_dir();
         let mut v = self.vol.lock().unwrap();
         v.running = false;
-        // stopped, or the disk went away mid-scan: no half a map
-        if self.vprog.stop.load(Ordering::Relaxed) || !Path::new(path).is_dir() { return; }
+        if !mounted { (v.tree, v.at) = (None, 0); return; } // the disk went away mid-scan
+        if self.vprog.stop.load(Ordering::Relaxed) { return; } // stopped: the last map stays
         (v.tree, v.at, v.took) = (Some(Arc::new(tree)), now_ms(), now_ms() - v.started);
-    }
-
-    fn vol_tree(&self, vol: &str, path: &str, depth: usize) -> ApiResult<Value> {
-        let t = { let v = self.vol.lock().unwrap(); v.tree.clone().filter(|_| v.path == vol) }.ok_or_else(|| ApiErr::gone("Scan first"))?;
-        let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
-        Ok(view(&t, i, depth))
     }
 
     fn vol_json(&self) -> Value {
@@ -1275,8 +1294,13 @@ fn volumes() -> Vec<Value> {
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
     let ro = libc::MNT_RDONLY as u32;
-    mounts().into_iter().filter(|m| m.f_blocks > 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags,
-        image: m.f_flags & ro != 0 && disk_image(&cstr(&m.f_mntfromname)) })).map(|m| {
+    mounts().into_iter().filter(|m| {
+        let mut x = Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags, image: false };
+        if m.f_blocks == 0 || !browsable(&x) { return false; }
+        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
+        x.image = x.path != "/" && m.f_flags & ro != 0 && disk_image(&cstr(&m.f_mntfromname));
+        browsable(&x)
+    }).map(|m| {
         let path = cstr(&m.f_mntonname);
         let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
         let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
@@ -1491,20 +1515,29 @@ mod tests {
         fs::write(t.join("Photos/2024/a.jpg"), vec![1u8; 1 << 20]).unwrap();
         let root = t.canonicalize().unwrap().to_string_lossy().into_owned();
         let s = Storage::default();
-        assert!(s.vol_tree(&root, "/", 4).is_err(), "nothing before a scan");
+        fs::write(t.join("big.iso"), vec![1u8; 1 << 20]).unwrap();
+        let tree = |vol: &str, at: &str, depth| s.vol_map(vol).map(|t| view(&t, if at == "/" { 0 } else { t.find(at).unwrap() }, depth));
+        assert!(s.vol_map(&root).is_none(), "nothing before a scan");
         s.scan_volume(&root);
-        let v = s.vol_tree(&root, "/", 4).unwrap();
+        let v = tree(&root, "/", 4).unwrap();
         assert_eq!(v["path"], root.as_str());
-        assert_eq!(v["kids"][0]["n"], "Photos");
+        assert!(v["kids"].as_array().unwrap().iter().any(|k| k["n"] == "Photos"));
+        assert!(s.vol_map(&root).unwrap().size(&format!("{root}/big.iso")).is_some(), "a big file can be revealed, not just folders");
         assert!(v["s"].as_u64().unwrap() >= 1 << 20);
-        assert_eq!(s.vol_tree(&root, &format!("{root}/Photos"), 2).unwrap()["kids"][0]["n"], "2024");
-        assert!(s.vol_tree("/Volumes/Other", "/", 4).is_err(), "another disk's map is never served for this one");
+        assert_eq!(tree(&root, &format!("{root}/Photos"), 2).unwrap()["kids"][0]["n"], "2024");
+        assert!(s.vol_map("/Volumes/Other").is_none(), "another disk's map is never served for this one");
+        s.scan_volume(&root); // a rescan replaces the map with the new one
+        assert!(s.vol_map(&root).is_some());
+        // unused for a while: let go
+        s.vol_let_go(now_ms() + 1);
+        assert!(s.vol_map(&root).is_none());
+        s.scan_volume(&root);
         assert_eq!(s.vol_json()["scan"]["running"], false);
         assert!(s.st.lock().unwrap().tree.is_none(), "the startup disk's map is untouched");
         // the disk goes away mid-scan: no map kept
         fs::remove_dir_all(&t).unwrap();
         s.scan_volume(&root);
-        assert!(s.vol_tree(&root, "/", 4).is_err());
+        assert!(s.vol_map(&root).is_none());
     }
 
     #[test]

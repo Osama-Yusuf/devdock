@@ -41,14 +41,14 @@
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
-  let vol = null;
+  let vol = null, vols = [], volsAsking = false;
   const S = () => {
-    const s = DevDock.sourceData.storage || {}, v = vol && s.volumes?.find(x => x.path === vol);
+    const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
     if (!v) return s;
-    return { demo: s.demo, home: s.home, volumes: s.volumes, disk: { total: v.total, free: v.free, data: v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
+    return { demo: s.demo, home: s.home, disk: { total: v.total, free: v.free, data: v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
   };
   const atRoot = p => p === '/' || p === vol;
-  const rootName = () => (DevDock.sourceData.storage?.volumes || []).find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
+  const rootName = () => vols.find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
@@ -688,7 +688,7 @@
     if (!d?.total) return;
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
-    const vols = DevDock.sourceData.storage?.volumes || [], picker = view.querySelector('#stVol');
+    const picker = view.querySelector('#stVol');
     picker.hidden = vols.length < 2;
     const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${v.removable ? ' (removable)' : ''}</option>`).join('');
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
@@ -756,7 +756,7 @@
     const parts = atRoot(tree.path) ? [] : tree.path.slice(vol && tree.path.startsWith(vol + '/') ? vol.length : 0).split('/').filter(Boolean);
     let acc = vol || '';
     const crumbs = parts.map(p => { acc += '/' + p; return `<span>›</span><button data-act="crumb" data-path="${esc(acc)}">${esc(p)}</button>`; });
-    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="/">${esc(rootName())}</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc((vol || '') + '/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
+    view.querySelector('#stCrumbs').html = `<button data-act="crumb" data-path="${esc(vol || '/')}">${esc(rootName())}</button>` + (crumbs.length > 3 ? `<span>›</span><button class="st-more" data-act="crumb" data-path="${esc((vol || '') + '/' + parts.slice(0, -3).join('/'))}" title="${esc(parts.slice(0, -3).join(' › '))}">…</button>` + crumbs.slice(-3).join('') : crumbs.join(''));
   }
 
   // the list beside the map: this level's items, biggest first
@@ -1046,7 +1046,16 @@
     render() {
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;
       // the picked disk was unmounted: back to the startup disk
-      if (vol && !DevDock.sourceData.storage.volumes?.some(v => v.path === vol)) return pickVolume('/');
+      // the disk list is asked for only while Storage is on screen (the backend keeps it 30s)
+      if (S().demo) vols = DevDock.sourceData.storage.volumes || []; // the demo's disks come with its data
+      else if (!volsAsking) {
+        volsAsking = true;
+        sourceAction('storage', 'volumes', {}, () => {}).then(v => {
+          volsAsking = false;
+          if (Array.isArray(v) && JSON.stringify(v) !== JSON.stringify(vols)) { vols = v; DevDockViews.storage.render(); }
+        });
+      }
+      if (vol && !vols.some(v => v.path === vol)) return pickVolume('/');
       if (!canvas) {
         if (S().demo) ui.pane = 'map';
         build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes();

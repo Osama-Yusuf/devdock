@@ -28,6 +28,7 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
     esc: String,
     timeAgo: String,
     setViewResult() {},
+    sourceAction: async () => null,
     setTimeout, clearTimeout,
     ...globals,
   });

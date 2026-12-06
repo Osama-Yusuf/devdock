@@ -49,6 +49,7 @@
   const data = () => DevDock.sourceData.machines || { machines: [] };
   const byId = id => data().machines.find(m => m.id === id);
   let openId = null;     // the machine page
+  let reach = {};      // id -> { at, reason } from a keys-only ssh, a minute at a time
   let muxes = {};      // id -> { loading, sessions, error } over SSH
   let adding = null;     // add sheet state: { step, id, command }
 
@@ -931,6 +932,13 @@
     </div><div>${securityHTML(m)}</div></div>`;
   }
 
+  function shellBtn(m) {
+    const r = reach[m.id];
+    if (!r || Date.now() - r.at > 60000) DevDockViews.machines.sshCheck(m.id);
+    const why = r?.reason;
+    return `<button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" ${why ? 'disabled' : ''} title="${why ? `${esc(why)}: ssh ${esc(m.ssh || m.host)} won't connect` : `ssh ${esc(m.ssh || m.host)} in DevDock`}">${ICON.term}${why ? esc(why) : 'Open Shell'}</button>`;
+  }
+
   function page(m, regions) {
     const s = m.snap, h = s?.host, q = searchInput.value.trim().toLowerCase();
     const tabs = tabsOf(m);
@@ -940,7 +948,7 @@
       <header class="mphead">
         <button class="mback" onclick="DevDockViews.machines.back()" title="All machines  Esc">${ICON.back}Machines</button>
         <div class="mpid">${avatar(m, 44)}<div class="mtitle"><b>${esc(m.name)}</b><span>${esc(h?.hostname || m.host)}${h?.distro ? ` · ${esc(h.distro)}` : ''}${s ? ` · up ${dur(s.uptime)}` : ''}</span></div>${statusPill(m)}</div>
-        <button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" title="ssh ${esc(m.ssh || m.host)} in DevDock">${ICON.term}Open Shell</button>
+        ${shellBtn(m)}
       </header>
       ${m.status === 'untrusted' ? `<div class="malert">${ICON.warn}<div><b>This machine's key changed.</b> DevDock stopped talking to it. If you reinstalled the agent, run <code>sudo /usr/local/bin/devdock-agent pair</code> there and paste the code in Settings. If you didn't, someone may be posing as it.</div></div>` : ''}
       <nav class="subtabs mtabs" role="tablist">${tabs.map(([k, l], i) => `<button role="tab" aria-selected="${k === mtab}" aria-label="${l}" title="${l}${count[k] ? ` · ${count[k]}` : ''}" onclick="DevDockViews.machines.tab('${k}')">${TAB_ICON[k]()}<span class="tab-label">${l}</span>${count[k] ? `<span class="${k === 'overview' ? 'malertn' : 'mcount'}">${count[k]}</span>` : ''}</button>`).join('')}</nav>
@@ -1041,6 +1049,13 @@
       if (muxes[id] !== pending) return;
       muxes[id] = r ? { sessions: r.sessions, error: r.error } : { error: 'Couldn\'t list sessions' };
       render();
+    },
+    async sshCheck(id) {
+      if (reach[id]?.loading) return;
+      reach[id] = { ...reach[id], at: Date.now(), loading: true };
+      const r = await sourceAction('machines', 'sshCheck', { id });
+      reach[id] = { at: Date.now(), reason: r ? r.reason : null };
+      if (DevDock.tab === 'machines' && openId === id) render();
     },
     dockerTerm(btn) {
       closeAllMenus();

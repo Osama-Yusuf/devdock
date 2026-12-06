@@ -684,6 +684,7 @@ impl Machines {
             "add" => self.add(c, p).await,
             "act" => self.act(c, p).await,
             "sessions" => remote_sessions(c, p).await,
+            "sshCheck" => ssh_check(c, p).await,
             "customize" => customize(c, p),
             "picture" => picture(c, p),
             "repair" => {
@@ -904,6 +905,30 @@ async fn remote_sessions(c: &Ctx, p: &Value) -> ApiResult<Value> {
         return Ok(json!({ "error": msg }));
     }
     Ok(json!({ "sessions": parse_sessions(&r.stdout) }))
+}
+
+/// Can "Open Shell" work? A keys-only `ssh true`; None = yes, else why not
+async fn ssh_check(c: &Ctx, p: &Value) -> ApiResult<Value> {
+    if c.demo { return Ok(json!({ "reason": null })); }
+    let mut list = load(&c.data);
+    let m = find(&mut list, p.str_of("id"))?;
+    if m.str_of("ssh").is_empty() && m.str_of("host").is_empty() { return Ok(json!({ "reason": "No SSH target set" })); }
+    let r = run("/usr/bin/ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh_target(m, ssh_config), "true"], secs(8)).await;
+    Ok(json!({ "reason": ssh_reason(r.code, &r.stderr) }))
+}
+
+/// Only ssh's own failures (255) say the shell can't open; an unknown host key or a
+/// password prompt still works in a real terminal, so those count as shellable
+pub fn ssh_reason(code: i32, stderr: &str) -> Option<&'static str> {
+    if code != 255 { return None; }
+    if re("(?i)host key|known_hosts").is_match(stderr) { return None; }
+    if re("(?i)connection refused").is_match(stderr) { return Some("Port 22 closed"); }
+    if re("(?i)timed out|no route|unreachable|could not resolve|nodename nor servname").is_match(stderr) { return Some("Host unreachable"); }
+    if re("(?i)permission denied").is_match(stderr) {
+        // a password or keyboard prompt still lets a person in
+        return if re("(?i)password|keyboard-interactive").is_match(stderr) { None } else { Some("Auth refused") };
+    }
+    Some("Not shellable")
 }
 
 pub fn parse_sessions(out: &str) -> Vec<Value> {
@@ -1244,6 +1269,19 @@ mod tests {
         assert!(!pair_proof_ok("tok", "aa", "bb", &proof[..10]));
         assert!(!pair_proof_ok("tok", "aa", "bb", "zz"));
         assert_eq!(key_code("abcdef0123456789ffff"), "ABCD EF01 2345 6789");
+    }
+
+    #[test]
+    fn ssh_reasons() {
+        assert_eq!(ssh_reason(0, ""), None);
+        assert_eq!(ssh_reason(1, "anything"), None);
+        assert_eq!(ssh_reason(255, "ssh: connect to host h port 22: Connection refused"), Some("Port 22 closed"));
+        assert_eq!(ssh_reason(255, "ssh: connect to host h port 22: Operation timed out"), Some("Host unreachable"));
+        assert_eq!(ssh_reason(255, "ssh: Could not resolve hostname h: nodename nor servname provided"), Some("Host unreachable"));
+        assert_eq!(ssh_reason(255, "u@h: Permission denied (publickey)."), Some("Auth refused"));
+        assert_eq!(ssh_reason(255, "u@h: Permission denied (publickey,password)."), None);
+        assert_eq!(ssh_reason(255, "Host key verification failed."), None);
+        assert_eq!(ssh_reason(255, "kex_exchange_identification: read: Connection reset"), Some("Not shellable"));
     }
 
     #[test]

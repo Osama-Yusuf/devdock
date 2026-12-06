@@ -49,7 +49,7 @@
   const data = () => DevDock.sourceData.machines || { machines: [] };
   const byId = id => data().machines.find(m => m.id === id);
   let openId = null;     // the machine page
-  let reach = {};      // id -> { at, reason } from a keys-only ssh, a minute at a time
+  let reach = {};      // id -> { at, reason } from a TCP check of the SSH port, a minute at a time
   let muxes = {};      // id -> { loading, sessions, error } over SSH
   let adding = null;     // add sheet state: { step, id, command }
 
@@ -850,7 +850,7 @@
     return `<section class="mgroup"><h4>Sessions <button class="link-btn" onclick="DevDockViews.machines.sessions('${m.id}')">Refresh</button></h4>
         <div class="mlist">${x.loading ? '<div class="mlistrow hcap">Looking for tmux and zellij sessions…</div>' : x.error ? `<div class="mlistrow hcap">${esc(x.error)}</div>`
           : rows.length ? `<div ${regions.list(rows)}></div>` : (x.sessions ? '<div class="mlistrow hcap">No tmux or zellij sessions</div>' : '')}
-          <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')" ${shellWhy(m) !== '' ? 'disabled' : ''}><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}</em><span class="link">${shellWhy(m) === undefined ? 'Checking…' : shellWhy(m) ? esc(shellWhy(m)) : 'Open ›'}</span></button></div></section>
+          <button class="mrowbtn" onclick="DevDockViews.machines.shell('${m.id}')" title="${shellHint(m).title}"><span class="mmux">ssh</span><b>New shell</b><em>${esc(m.ssh || m.host)}${shellHint(m).why}</em><span class="link">Open ›</span></button></div></section>
       <section class="mgroup"><h4>Connect as</h4><div class="mlist"><label class="mlistrow"><input name="ssh" class="minline" value="${esc(m.ssh || '')}" placeholder="${esc(m.host)}" spellcheck="false"
         onchange="DevDockViews.machines.customize('${m.id}', {ssh: this.value.trim()}, this).then(() => DevDockViews.machines.sessions('${m.id}'))"></label></div>
         <p class="hcap mnote">Your own SSH from this Mac: user@host or a name from ~/.ssh/config. The agent can't open shells, so it can't be turned into one.</p></section>`;
@@ -933,11 +933,14 @@
     </div><div>${securityHTML(m)}</div></div>`;
   }
 
-  // why a shell can't open: '' = it can, undefined = still checking
-  function shellWhy(m) { const r = reach[m.id]; return r && 'reason' in r ? r.reason || '' : undefined; }
+  // advisory only: the button always works, a known problem just shows next to it
+  function shellHint(m) {
+    const why = reach[m.id]?.reason, ssh = `ssh ${esc(m.ssh || m.host)}`;
+    return { why: why ? ` · ${esc(why)}` : '', title: why ? `${esc(why)}: ${ssh} may not connect` : `${ssh} in DevDock` };
+  }
   function shellBtn(m) {
-    const why = shellWhy(m), off = why !== '';
-    return `<button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" ${off ? 'disabled' : ''} title="${why ? `${esc(why)}: ssh ${esc(m.ssh || m.host)} won't connect` : `ssh ${esc(m.ssh || m.host)} in DevDock`}">${ICON.term}${why === undefined ? 'Checking…' : why ? esc(why) : 'Open Shell'}</button>`;
+    const h = shellHint(m);
+    return `<button class="btn-primary mshell" onclick="DevDockViews.machines.shell('${m.id}')" title="${h.title}">${ICON.term}Open Shell${h.why}</button>`;
   }
 
   function page(m, regions) {
@@ -1143,6 +1146,7 @@
       if (ssh !== (m.ssh || '')) {
         if (!await sourceAction('machines', 'customize', { id, ssh })) return;
         m.ssh = ssh;
+        delete reach[id];
       }
       if (adding === f) openSession({ id }, `Install on ${m.name}`, 'machines');
     },

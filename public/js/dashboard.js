@@ -1321,10 +1321,13 @@
     const header = $('dashboardHeader');
     // Sticky offsets (thead, scroll-padding) sit below the nav.
     let navHeight;
-    new ResizeObserver(([entry]) => {
-      const h = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? header.offsetHeight);
+    function setNavHeight() {
+      if (header.getAnimations?.().length) return; // mid-transition: transitionend measures the final height
+      const h = Math.round(header.offsetHeight);
       if (h !== navHeight) document.documentElement.style.setProperty('--nav-height', (navHeight = h) + 'px');
-    }).observe(header, { box: 'border-box' });
+    }
+    new ResizeObserver(setNavHeight).observe(header, { box: 'border-box' });
+    header.addEventListener('transitionend', e => { if (e.target === header) setNavHeight(); });
     new IntersectionObserver(([entry]) => {
       header.classList.toggle('is-scrolled', !entry.isIntersecting);
     }).observe($('navSentinel'));
@@ -1385,6 +1388,7 @@
         const hadSelection = !!selectedTab;
         selectedTab = button;
         positionTabIndicator();
+        button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         if (hadSelection) tabIndicator.classList.add('placed');
         for (const tab of tabButtons) {
           tab.setAttribute('aria-selected', tab === button);

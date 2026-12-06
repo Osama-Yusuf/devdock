@@ -113,8 +113,10 @@
   // Near the window's top or bottom edge the page scrolls, faster the closer you get
   function autoScroll() {
     if (!drag?.active) return;
-    const edge = 48, y = drag.cy;
-    const v = y < edge ? -(edge - y) / 3 : y > innerHeight - edge ? (y - innerHeight + edge) / 3 : 0;
+    // The top band starts below the titlebar and sticky nav.
+    const css = getComputedStyle(document.documentElement);
+    const edge = 48, y = drag.cy, top = (parseFloat(css.getPropertyValue('--titlebar-height')) || 0) + (parseFloat(css.getPropertyValue('--nav-height')) || 0) + edge;
+    const v = y < top ? -(top - y) / 3 : y > innerHeight - edge ? (y - innerHeight + edge) / 3 : 0;
     if (v) { scrollBy(0, v); updateDrag(); }
     drag.frame = requestAnimationFrame(autoScroll);
   }

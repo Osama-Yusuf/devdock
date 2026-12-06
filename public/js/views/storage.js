@@ -541,6 +541,7 @@
     events.on(window, 'devdock-bin-change', () => { if (raw) setTree(raw); });
     events.on(window, 'devdock-bin-end', () => { dragSrc = null; hot = null; draw(); highlight(); });
     events.on(view, 'click', e => onAction(e.target.closest('[data-act]')));
+    events.on(view, 'keydown', e => { if (e.key === 'Escape' && hiddenOpen && e.target.closest?.('#stHiddenDetails')) { e.stopPropagation(); toggleHidden(); } });
     events.on(document.getElementById('floatingMenu'), 'click', e => onAction(e.target.closest('[data-st-action]')));
     events.on(view, 'change', onPick);
     events.on(view.querySelector('#stVol'), 'focus', () => askVolumes(true));
@@ -689,7 +690,8 @@
       (snap.count > snap.measured ? ` macOS reported private sizes for ${snap.measured} of ${snap.count}.` : '');
     const homeNote = s.fda ? 'These folders were inaccessible during the scan. Scan again after a permission change.'
       : 'Full Disk Access lets DevDock read protected folders. Restart DevDock and scan again after granting access.';
-    return folder('home', 'Protected folders in your home', homeNote,
+    return `<div class="st-hidden-head"><b>Hidden by macOS</b><button class="st-hidden-x" data-act="hidden" aria-label="Close" title="Close (Esc)">✕</button></div>`
+      + folder('home', 'Protected folders in your home', homeNote,
         s.fda === false && h.folders?.home?.count !== 0 && !s.demo ? '<button class="hbtn" data-act="fda">Grant Full Disk Access</button>' : '')
       + row('Time Machine local snapshots', snap.measured ? '≈ ' + fmt(snap.measuredBytes) : snap.count === 0 ? fmt(0) : 'Unmeasured',
         snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',

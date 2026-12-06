@@ -710,6 +710,7 @@ test('Machine Settings restores a rejected SSH target without reparsing the shel
   const { context, document, run } = dashboard();
   const view = openMachine(context, { ssh: 'saved' });
   view.tab('settings');
+  await settle(); // the SSH reachability check lands first
   const input = document.querySelector('input[placeholder="Automatic"]');
   input.value = 'rejected';
   context.fetch = async () => ({ ok: false, json: async () => ({ error: 'Invalid target' }) });

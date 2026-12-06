@@ -502,7 +502,7 @@ impl Machines {
     }
 
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
-        if c.demo { return Ok(crate::demo::get("machines")); }
+        if c.demo { let mut d = crate::demo::get("machines"); d["demo"] = json!(true); return Ok(d); }
         let master = self.master(c).await?;
         let mut list = load(&c.data);
         let now = now_ms();
@@ -668,15 +668,7 @@ impl Machines {
                 let host = host.trim_matches(['[', ']']);
                 if name == "portPhone" { return Ok(crate::phone::info(&json!({"port":port,"boundIp":host}))); }
                 let Ok(_slot) = PORT_CHECKS.try_acquire() else { return Ok(json!({"up":null})); };
-                let up = tokio::time::timeout(Duration::from_secs(1), async {
-                    use futures_util::stream::{FuturesUnordered, StreamExt};
-                    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else { return false; };
-                    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
-                    while let Some(result) = attempts.next().await {
-                        if result.is_ok() { return true; }
-                    }
-                    false
-                }).await.unwrap_or(false);
+                let up = tokio::time::timeout(Duration::from_secs(1), connect_any(host, port, Duration::from_secs(1))).await.is_ok_and(|r| r.is_ok());
                 Ok(json!({"up":up}))
             }
             "usage" => self.usage(c, p).await,
@@ -684,6 +676,7 @@ impl Machines {
             "add" => self.add(c, p).await,
             "act" => self.act(c, p).await,
             "sessions" => remote_sessions(c, p).await,
+            "sshCheck" => ssh_check(c, p).await,
             "customize" => customize(c, p),
             "picture" => picture(c, p),
             "repair" => {
@@ -904,6 +897,52 @@ async fn remote_sessions(c: &Ctx, p: &Value) -> ApiResult<Value> {
         return Ok(json!({ "error": msg }));
     }
     Ok(json!({ "sessions": parse_sessions(&r.stdout) }))
+}
+
+/// Races every address of host:port. Err: "dns", "refused", "unreachable" or "timeout"; each step gets `t`,
+/// and a refusal or unreachable seen before the time runs out beats "timeout"
+async fn connect_any(host: &str, port: u16, t: Duration) -> Result<(), &'static str> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let addrs = tokio::time::timeout(t, tokio::net::lookup_host((host, port))).await.map_err(|_| "timeout")?.map_err(|_| "dns")?;
+    let mut attempts: FuturesUnordered<_> = addrs.map(tokio::net::TcpStream::connect).collect();
+    let mut why = "timeout";
+    let up = tokio::time::timeout(t, async {
+        while let Some(r) = attempts.next().await {
+            match r {
+                Ok(_) => return true,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => why = "refused",
+                Err(_) => if why == "timeout" { why = "unreachable" },
+            }
+        }
+        false
+    }).await;
+    if up == Ok(true) { Ok(()) } else { Err(why) }
+}
+
+/// Advisory hint for "Open Shell": a TCP connect to where ssh would go, never a login.
+/// `ssh -G` still evaluates Match exec, so the page runs this once per open and per target change
+async fn ssh_check(c: &Ctx, p: &Value) -> ApiResult<Value> {
+    let mut list = load(&c.data);
+    let m = find(&mut list, p.str_of("id"))?;
+    let g = run("/usr/bin/ssh", &["-G", "--", &ssh_target(m, ssh_config)], secs(3)).await;
+    let Some((host, port)) = (g.code == 0).then(|| ssh_g_dest(&g.stdout)).flatten() else { return Ok(json!({ "reason": null })) };
+    Ok(json!({ "reason": ssh_reason(connect_any(&host, port, secs(4)).await.err(), port) }))
+}
+
+/// hostname and port out of `ssh -G`; None when it goes through a proxy (we can't see past it)
+pub fn ssh_g_dest(out: &str) -> Option<(String, u16)> {
+    let field = |k: &str| out.lines().find_map(|l| l.strip_prefix(k).map(str::trim).filter(|v| !v.is_empty()));
+    if ["proxyjump ", "proxycommand "].iter().any(|k| field(k).is_some_and(|v| v != "none")) { return None; }
+    Some((field("hostname ")?.to_string(), field("port ")?.parse().ok()?))
+}
+
+pub fn ssh_reason(failure: Option<&str>, port: u16) -> Option<String> {
+    Some(match failure? {
+        "refused" => format!("SSH port {port} closed"),
+        "dns" => "Unknown host".into(),
+        "unreachable" => "Host unreachable".into(),
+        _ => format!("SSH port {port} not answering"),
+    })
 }
 
 pub fn parse_sessions(out: &str) -> Vec<Value> {
@@ -1244,6 +1283,20 @@ mod tests {
         assert!(!pair_proof_ok("tok", "aa", "bb", &proof[..10]));
         assert!(!pair_proof_ok("tok", "aa", "bb", "zz"));
         assert_eq!(key_code("abcdef0123456789ffff"), "ABCD EF01 2345 6789");
+    }
+
+    #[test]
+    fn ssh_reasons() {
+        assert_eq!(ssh_reason(None, 22), None);
+        assert_eq!(ssh_reason(Some("refused"), 2222).as_deref(), Some("SSH port 2222 closed"));
+        assert_eq!(ssh_reason(Some("dns"), 22).as_deref(), Some("Unknown host"));
+        assert_eq!(ssh_reason(Some("timeout"), 22).as_deref(), Some("SSH port 22 not answering"));
+        assert_eq!(ssh_reason(Some("unreachable"), 22).as_deref(), Some("Host unreachable"));
+        assert_eq!(ssh_g_dest("user me\nhostname example.local\nport 2222\n"), Some(("example.local".into(), 2222)));
+        assert_eq!(ssh_g_dest("hostname x\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxyjump bastion\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxycommand nc %h %p\n"), None);
+        assert_eq!(ssh_g_dest("hostname x\nport 22\nproxycommand none\n"), Some(("x".into(), 22)));
     }
 
     #[test]

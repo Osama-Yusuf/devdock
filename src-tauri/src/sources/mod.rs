@@ -109,7 +109,7 @@ impl Sources {
             "containers" | "home" => 5000,
             "agents" => if self.agents.any_running() { 1000 } else { 5000 },
             "limits" => 5 * 60_000,
-            "jobs" => 10_000,
+            "jobs" => 60_000, // the server can't tell which tab a page shows
             "storage" => if self.storage.running() { 500 } else { 10_000 },
             _ => 5000,
         })

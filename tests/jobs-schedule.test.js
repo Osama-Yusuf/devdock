@@ -8,6 +8,7 @@ test('launchd schedules read as plain English', () => {
   assert.equal(schedule({ calendar: { Minute: 15 } }), 'Hourly at :15');
   assert.equal(schedule({ calendar: { Hour: 3 } }), 'Every minute 03:00\u201303:59');
   assert.equal(schedule({ calendar: {} }), 'Every minute');
+  assert.equal(schedule({ calendar: { Day: 1, Weekday: 1, Hour: 8, Minute: 0 } }), 'On day 1 of the month or any Monday at 08:00');
   assert.equal(schedule({ calendar: { Weekday: 0 } }), 'Every Sunday every minute');
   assert.equal(schedule({ calendar: { Day: 1, Hour: 0, Minute: 5 } }), 'Day 1 of every month at 00:05');
   assert.equal(schedule({ interval: 900 }), 'Every 15 minutes');
@@ -20,6 +21,7 @@ test('launchd schedules read as plain English', () => {
 
 test('cron lines read as plain English', () => {
   assert.equal(schedule({ cron: '@daily' }), 'Daily');
+  assert.equal(schedule({ cron: '*/7 * * * *' }), 'Hourly at minutes 0, 7, 14, 21, 28, 35, 42, 49, 56');
   assert.equal(schedule({ cron: '*/5 * * * *' }), 'Every 5 minutes');
   assert.equal(schedule({ cron: '30 9 * * 1-5' }), 'Weekdays at 09:30');
   assert.equal(schedule({ cron: '0 18 * * 5' }), 'Every Friday at 18:00');

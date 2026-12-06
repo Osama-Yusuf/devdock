@@ -13,7 +13,9 @@
     const h = c.Hour, m = c.Minute;
     const time = h != null ? (m != null ? `at ${pad(h)}:${pad(m)}` : `every minute ${pad(h)}:00\u2013${pad(h)}:59`)
       : m != null ? `hourly at :${pad(m)}` : 'every minute';
-    const days = c.Weekday != null ? `Every ${DAYS[c.Weekday] ?? 'day ' + c.Weekday}`
+    const wd = c.Weekday != null && (DAYS[c.Weekday] ?? 'day ' + c.Weekday);
+    const days = wd && c.Day != null ? `On day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'the month'} or any ${wd}` // launchd: either matches
+      : wd ? `Every ${wd}`
       : c.Day != null ? `Day ${c.Day} of ${c.Month != null ? 'month ' + c.Month : 'every month'}`
       : c.Month != null ? `Every day in month ${c.Month}` : '';
     if (days) return `${days} ${time}`;
@@ -27,7 +29,11 @@
     const [m, h, dom, mon, dow] = expr.split(/\s+/);
     const rest = [dom, mon, dow].every(x => x === '*');
     if (rest && h === '*' && m === '*') return 'Every minute';
-    if (rest && h === '*' && /^\*\/\d+$/.test(m)) return every(+m.slice(2) * 60);
+    if (rest && h === '*' && /^\*\/\d+$/.test(m)) {
+      const n = +m.slice(2);
+      if (n && 60 % n === 0) return every(n * 60);
+      if (n) return `Hourly at minutes ${Array.from({ length: Math.ceil(60 / n) }, (_, i) => i * n).join(', ')}`;
+    }
     if (rest && h === '*' && num(m)) return `Hourly at :${pad(m)}`;
     if (num(m) && num(h) && dom === '*' && mon === '*') {
       const at = `at ${pad(h)}:${pad(m)}`;
@@ -117,6 +123,7 @@
 
   async function toggle(id) {
     open = open === id ? null : id;
+    details.delete(id); // a reopened row reads it fresh
     render();
     if (!open) return;
     let error;
@@ -125,7 +132,7 @@
     render();
   }
 
-  const api = { render, toggle, schedule, leave() { details.clear(); }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, toggle, schedule, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

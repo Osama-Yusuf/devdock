@@ -57,9 +57,11 @@ pub fn plist_json(plist: &Path, keys: &[&str]) -> Value {
     let d = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(plist).output().ok()
         .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
     if !d.is_null() { return d; }
-    // `-extract k json` handles arrays, dicts and bools too, as long as that key holds no date or data
-    let key = |k: &str| Command::new("/usr/bin/plutil").args(["-extract", k, "json", "-o", "-"]).arg(plist).output().ok()
-        .filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok());
+    // `-extract k json` refuses scalars in a file holding a date or data, but gets arrays and dicts that don't;
+    // `raw` gets scalars, as strings. Try json, then raw
+    let out = |k: &str, f: &str| Command::new("/usr/bin/plutil").args(["-extract", k, f, "-o", "-"]).arg(plist).output().ok().filter(|o| o.status.success());
+    let key = |k: &str| out(k, "json").and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .or_else(|| out(k, "raw").map(|o| json!(String::from_utf8_lossy(&o.stdout).trim())));
     let mut d = json!({});
     for k in keys { if let Some(v) = key(k) { d[*k] = v; } }
     d
@@ -247,4 +249,17 @@ mod tests {
         assert_eq!(got, ["A.app", "Vendor/B.app"]);
         std::fs::remove_dir_all(&root).ok();
     }
+
+    #[test]
+    fn plist_json_reads_keys_from_a_plist_holding_a_date() {
+        let dir = std::env::temp_dir().join(format!("plist-date-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Info.plist");
+        std::fs::write(&p, r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.t</string><key>Built</key><date>2020-01-01T00:00:00Z</date><key>Cal</key><dict><key>Hour</key><integer>3</integer></dict></dict></plist>"#).unwrap();
+        let d = plist_json(&p, &["CFBundleIdentifier", "Cal"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(d["CFBundleIdentifier"], "com.t");
+        assert_eq!(d["Cal"]["Hour"], 3);
+    }
+
 }

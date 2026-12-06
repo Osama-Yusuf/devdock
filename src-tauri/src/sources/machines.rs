@@ -907,28 +907,41 @@ async fn remote_sessions(c: &Ctx, p: &Value) -> ApiResult<Value> {
     Ok(json!({ "sessions": parse_sessions(&r.stdout) }))
 }
 
-/// Can "Open Shell" work? A keys-only `ssh true`; None = yes, else why not
+/// Can "Open Shell" work? Only a TCP connect to where ssh would go: never a login,
+/// so no key agent, security key or fail2ban ever sees it. None = yes, else why not
 async fn ssh_check(c: &Ctx, p: &Value) -> ApiResult<Value> {
     if c.demo { return Ok(json!({ "reason": null })); }
     let mut list = load(&c.data);
     let m = find(&mut list, p.str_of("id"))?;
-    if m.str_of("ssh").is_empty() && m.str_of("host").is_empty() { return Ok(json!({ "reason": "No SSH target set" })); }
-    let r = run("/usr/bin/ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh_target(m, ssh_config), "true"], secs(8)).await;
-    Ok(json!({ "reason": ssh_reason(r.code, &r.stderr) }))
+    let g = run("/usr/bin/ssh", &["-G", "--", &ssh_target(m, ssh_config)], secs(3)).await;
+    let Some((host, port)) = ssh_g_dest(&g.stdout) else { return Ok(json!({ "reason": "Not shellable" })) };
+    let r = tokio::time::timeout(secs(4), async {
+        let addrs = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|_| "dns")?;
+        let mut last = "unreachable";
+        for a in addrs {
+            match tokio::net::TcpStream::connect(a).await {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => last = "refused",
+                Err(_) => {}
+            }
+        }
+        Err(last)
+    }).await.unwrap_or(Err("timeout"));
+    Ok(json!({ "reason": ssh_reason(r.err(), port) }))
 }
 
-/// Only ssh's own failures (255) say the shell can't open; an unknown host key or a
-/// password prompt still works in a real terminal, so those count as shellable
-pub fn ssh_reason(code: i32, stderr: &str) -> Option<&'static str> {
-    if code != 255 { return None; }
-    if re("(?i)host key|known_hosts").is_match(stderr) { return None; }
-    if re("(?i)connection refused").is_match(stderr) { return Some("Port 22 closed"); }
-    if re("(?i)timed out|no route|unreachable|could not resolve|nodename nor servname").is_match(stderr) { return Some("Host unreachable"); }
-    if re("(?i)permission denied").is_match(stderr) {
-        // a password or keyboard prompt still lets a person in
-        return if re("(?i)password|keyboard-interactive").is_match(stderr) { None } else { Some("Auth refused") };
-    }
-    Some("Not shellable")
+/// hostname and port out of `ssh -G`
+pub fn ssh_g_dest(out: &str) -> Option<(String, u16)> {
+    let field = |k: &str| out.lines().find_map(|l| l.strip_prefix(k).map(str::trim).filter(|v| !v.is_empty()));
+    Some((field("hostname ")?.to_string(), field("port ")?.parse().ok()?))
+}
+
+pub fn ssh_reason(failure: Option<&str>, port: u16) -> Option<String> {
+    Some(match failure? {
+        "refused" => format!("SSH port {port} closed"),
+        "dns" => "Unknown host".into(),
+        _ => "Host unreachable".into(),
+    })
 }
 
 pub fn parse_sessions(out: &str) -> Vec<Value> {
@@ -1273,15 +1286,13 @@ mod tests {
 
     #[test]
     fn ssh_reasons() {
-        assert_eq!(ssh_reason(0, ""), None);
-        assert_eq!(ssh_reason(1, "anything"), None);
-        assert_eq!(ssh_reason(255, "ssh: connect to host h port 22: Connection refused"), Some("Port 22 closed"));
-        assert_eq!(ssh_reason(255, "ssh: connect to host h port 22: Operation timed out"), Some("Host unreachable"));
-        assert_eq!(ssh_reason(255, "ssh: Could not resolve hostname h: nodename nor servname provided"), Some("Host unreachable"));
-        assert_eq!(ssh_reason(255, "u@h: Permission denied (publickey)."), Some("Auth refused"));
-        assert_eq!(ssh_reason(255, "u@h: Permission denied (publickey,password)."), None);
-        assert_eq!(ssh_reason(255, "Host key verification failed."), None);
-        assert_eq!(ssh_reason(255, "kex_exchange_identification: read: Connection reset"), Some("Not shellable"));
+        assert_eq!(ssh_reason(None, 22), None);
+        assert_eq!(ssh_reason(Some("refused"), 2222).as_deref(), Some("SSH port 2222 closed"));
+        assert_eq!(ssh_reason(Some("dns"), 22).as_deref(), Some("Unknown host"));
+        assert_eq!(ssh_reason(Some("timeout"), 22).as_deref(), Some("Host unreachable"));
+        assert_eq!(ssh_reason(Some("unreachable"), 22).as_deref(), Some("Host unreachable"));
+        assert_eq!(ssh_g_dest("user me\nhostname example.local\nport 2222\n"), Some(("example.local".into(), 2222)));
+        assert_eq!(ssh_g_dest("hostname x\n"), None);
     }
 
     #[test]

@@ -1287,12 +1287,12 @@ fn disk_now() -> Value {
 fn vol_of(p: &Value) -> &str { match p.str_of("volume") { "/" => "", v => v } }
 
 /// A mount as getmntinfo lists it
-pub struct Mount { pub path: String, pub fs: String, pub flags: u32, pub image: bool }
+pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
 
-/// Disks a person would browse: the startup disk and other local, visible volumes, never macOS's own
+/// Disks Finder lists as locations: the startup disk and every mount not marked nobrowse, never macOS's own
 pub fn browsable(m: &Mount) -> bool {
-    m.path == "/" || m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & libc::MNT_DONTBROWSE as u32 == 0
-        && !(m.image && m.flags & libc::MNT_RDONLY as u32 != 0) && !m.path.starts_with("/System/Volumes/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
+    m.path == "/" || m.flags & libc::MNT_DONTBROWSE as u32 == 0 && !m.path.starts_with("/System/Volumes/")
+        && !m.path.starts_with("/private/var/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
@@ -1300,13 +1300,8 @@ fn volumes() -> Vec<Value> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
-    let ro = libc::MNT_RDONLY as u32;
     mounts().into_iter().filter(|m| {
-        let mut x = Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags, image: false };
-        if m.f_blocks == 0 || !browsable(&x) { return false; }
-        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
-        x.image = x.path != "/" && m.f_flags & ro != 0 && disk_image(&cstr(&m.f_mntfromname));
-        browsable(&x)
+        m.f_blocks != 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags })
     }).map(|m| {
         let path = cstr(&m.f_mntonname);
         let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
@@ -1316,7 +1311,9 @@ fn volumes() -> Vec<Value> {
         let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
         // its own share, not its APFS container's (0 where the filesystem can't say)
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
-        json!({ "name": name, "path": path, "total": total, "free": free, "used": used,
+        let kind = if path == "/" { "startup" } else if m.f_flags & libc::MNT_LOCAL as u32 == 0 { "network" }
+            else if disk_image(&cstr(&m.f_mntfromname)) { "disk image" } else if flag(keys[1]) { "internal" } else { "external" };
+        json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()
 }
@@ -1502,16 +1499,16 @@ mod tests {
     #[test]
     fn volume_list_skips_what_macos_keeps_to_itself() {
         let (local, hide, ro) = (libc::MNT_LOCAL as u32, libc::MNT_DONTBROWSE as u32, libc::MNT_RDONLY as u32);
-        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags, image: false };
-        let img = |path: &str, flags| Mount { image: true, ..m(path, "hfs", flags) };
+        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags };
         let all = [m("/", "apfs", local), m("/System/Volumes/Data", "apfs", local | hide), m("/System/Volumes/VM", "apfs", local | hide),
             m("/System/Volumes/Preboot", "apfs", local), m("/System/Volumes/Update", "apfs", local), m("/Volumes/Recovery", "apfs", local | hide),
             m("/dev", "devfs", local | hide), m("/System/Volumes/Data/home", "autofs", 0), m("/Volumes/Backup", "apfs", local),
-            m("/Volumes/USB", "msdos", local), m("/Volumes/share", "smbfs", 0), img("/Volumes/Install App", local | ro),
-            m("/Volumes/NTFS", "ntfs", local | ro), img("/Volumes/Scratch", local)];
+            m("/Volumes/USB", "msdos", local), m("/Users/me/OrbStack", "nfs", 0), m("/Volumes/Prizm", "apfs", local | ro),
+            m("/Volumes/dmg.AbC123", "apfs", local | ro | hide), m("/private/var/run/com.apple.security.cryptexd/mnt/x", "apfs", local | ro),
+            m("/Library/Developer/CoreSimulator/Volumes/iOS", "apfs", local | ro | hide), m("/Volumes/NTFS", "ntfs", local | ro)];
         assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
-        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Volumes/NTFS", "/Volumes/Scratch"], "read-only images go, read-only drives and writable images stay");
+        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/Prizm", "/Volumes/NTFS"], "read-only images and NFS stay, nobrowse and cryptexes go");
         assert!(!disk_image("/dev/no-such-disk"));
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");

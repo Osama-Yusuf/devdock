@@ -707,7 +707,7 @@
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
     picker.hidden = vols.length < 2;
-    const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${v.removable ? ' (removable)' : ''}</option>`).join('');
+    const opts = vols.map(v => `<option value="${esc(v.path)}"${v.path === (vol || '/') ? ' selected' : ''}>${esc(v.name)}${v.kind === 'disk image' ? ' (disk image)' : v.kind === 'network' ? ' (network disk)' : v.removable ? ' (removable)' : ''}</option>`).join('');
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],

@@ -84,7 +84,9 @@
 
   let ui = { mode: 'sun', pane: 'map' };
   try { ui = { ...ui, ...JSON.parse(localStorage.getItem('devdock:storage')) }; } catch {}
-  const save = () => { try { localStorage.setItem('devdock:storage', JSON.stringify(ui)); } catch {} };
+  // on another disk the pane saved is the one you left the startup disk on
+  let bootPane = null;
+  const save = () => { try { localStorage.setItem('devdock:storage', JSON.stringify(vol ? { ...ui, pane: bootPane } : ui)); } catch {} };
 
   let hiddenOpen = false, thinning = false, mapHidden;
   const GB = 1e9;
@@ -556,9 +558,12 @@
   // another disk: its own map from the top; Clean, Apps and Duplicates are the startup disk's
   function pickVolume(p) {
     if (vol && S().scan?.running) sourceAction('storage', 'stop', { volume: vol });
+    const was = vol;
     vol = p === '/' ? null : p;
-    focus = '/'; raw = tree = null; shapes = []; hot = null; loadedAt = 0; loadedScanned = undefined; loads++;
+    focus = '/'; raw = tree = null; shapes = []; hot = null; loadedAt = 0; loadedScanned = undefined; loads++; visit++; // late replies from the old disk are dropped
+    if (vol && !was) bootPane = ui.pane;
     if (vol && ui.pane !== 'map') onAction({ dataset: { act: 'pane', v: 'map' } });
+    if (!vol && was && bootPane !== ui.pane) onAction({ dataset: { act: 'pane', v: bootPane } });
     if (canvas) { ctx.clearRect(0, 0, W, H); view.querySelector('#stList').html = ''; view.querySelector('#stCrumbs').html = ''; }
     DevDockViews.storage.render();
   }
@@ -591,7 +596,7 @@
     else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan', { volume: vol });
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
-    else if (act === 'reveal') sourceAction('storage', 'reveal', { path });
+    else if (act === 'reveal') sourceAction('storage', 'reveal', { path, volume: vol });
     else if (act === 'copy') copyText(path, 'Path');
     else if (act === 'bin') {
       const { name, size, color } = b.dataset;

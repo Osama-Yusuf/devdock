@@ -1634,9 +1634,12 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'first', s: 9 }] });
   replies.set('/api/sources/storage/clean', { items: [] });
   replies.set('/api/sources/storage/freed', { log: [] });
+  const saved = [];
+  context.localStorage.setItem = (_, value) => saved.push(JSON.parse(value).pane);
   context.setTab('storage');
   await settle();
   const root = document.getElementById('storageView'), picker = root.querySelector('#stVol');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('#stPanes [data-v="clean"]') });
   const pane = v => root.querySelector(`#stPanes [data-v="${v}"]`);
   assert.equal(picker.hidden, true, 'one disk: no picker');
   assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Boot/);
@@ -1645,12 +1648,25 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   assert.equal(picker.hidden, false);
   const asked = [];
   const real = context.sourceAction;
-  context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume]); return real(id, action, payload); };
+  let late;
+  context.sourceAction = async (id, action, payload) => {
+    asked.push([action, payload?.volume]);
+    if (action === 'tree' && payload.path === '/first') return new Promise(r => { late = r; }); // the startup disk's zoom, still in flight
+    return real(id, action, payload);
+  };
   storage.vol = { path: ext.path, scan: { at: 2, scanned: 7 } };
+  root.querySelector('#stCrumbs [data-act="crumb"]').dataset.path = '/first';
+  root.dispatchEvent({ type: 'click', target: root.querySelector('#stCrumbs [data-act="crumb"]') });
+  replies.set('/api/sources/storage/tree', { path: ext.path, s: 7, kids: [{ n: 'Photos', s: 7, d: 1 }] });
   picker.value = ext.path;
   root.dispatchEvent({ type: 'change', target: picker });
   await settle();
   assert.deepEqual(['clean', 'apps', 'dupes'].map(v => pane(v).hidden), [true, true, true]);
+  late({ path: '/first', s: 9, kids: [{ n: 'old', s: 9 }] });
+  await settle();
+  assert.match(root.querySelector('#stList').firstChild._parentHTML, /Photos/, 'a late reply from the old disk is dropped');
+  assert.doesNotMatch(root.querySelector('#stList').firstChild._parentHTML, /old/);
+  assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Backup/);
   assert.equal(pane('map').hidden, false);
   assert.ok(asked.some(([a, v]) => a === 'tree' && v === ext.path), 'the tree comes from the picked disk');
   assert.ok(!asked.some(([a]) => a === 'clean'), 'no Clean list for another disk');
@@ -1663,11 +1679,15 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   list.dispatchEvent({ type: 'mousedown', target: list.querySelector('[data-i="0"] .st-row-name'), button: 0, preventDefault() {} });
   assert.equal(dragged, false, 'no bin drag on another disk');
   assert.match(list.firstChild._parentHTML, /Show in Finder/);
+  document.getElementById('floatingMenu').dispatchEvent({ type: 'click', target: list.querySelector('[data-st-action="reveal"]') });
+  assert.ok(asked.some(([a, v]) => a === 'reveal' && v === ext.path), 'Show in Finder names the disk');
   assert.doesNotMatch(list.firstChild._parentHTML, /Add to the bin/);
   storage.volumes = [boot]; // unmounted
   context.DevDockViews.storage.render();
   await settle();
   assert.equal(picker.hidden, true);
   assert.deepEqual(['clean', 'apps', 'dupes'].map(v => pane(v).hidden), [false, false, false]);
+  assert.equal(pane('clean').getAttribute('aria-checked'), 'true', 'back to the pane you left');
+  assert.ok(!saved.includes('map'), 'switching disks never saves the pane');
   assert.ok(asked.at(-1)[1] == null, 'back on the startup disk');
 });

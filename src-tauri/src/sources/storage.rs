@@ -103,6 +103,8 @@ pub struct Storage {
     /// another mounted disk's map: in memory only, one disk at a time
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
+    /// the mounted disks, listed at most every 30s
+    vols: Mutex<Option<(i64, Vec<Value>)>>,
 }
 
 #[derive(Default)]
@@ -176,7 +178,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let disk = self.disk().await;
-        let volumes = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
+        let volumes = self.volumes().await;
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
         let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
@@ -194,12 +196,22 @@ impl Storage {
         }))
     }
 
-    pub fn running(&self) -> bool { self.st.lock().unwrap().running }
+    pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running }
+
+    async fn volumes(&self) -> Vec<Value> {
+        if let Some((t, v)) = self.vols.lock().unwrap().clone() { if now_ms() - t < 30_000 { return v; } }
+        let v = tokio::task::spawn_blocking(volumes).await.unwrap_or_default();
+        *self.vols.lock().unwrap() = Some((now_ms(), v.clone()));
+        v
+    }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
-            "tree" if c.demo && !vol_of(p).is_empty() => Err(ApiErr::gone("No demo scan for that disk")),
+            "tree" if c.demo && !vol_of(p).is_empty() => {
+                let t = crate::demo::get("storageVolTree");
+                if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
+            }
             "tree" if c.demo => {
                 let t = crate::demo::get("storageTree");
                 if matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that folder")) }
@@ -207,7 +219,9 @@ impl Storage {
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
-                if !volumes().iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                *self.vols.lock().unwrap() = None; // a fresh look: it may have just been plugged in or out
+                if !self.volumes().await.iter().any(|v| v["path"] == path.as_str()) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                if self.vol.lock().unwrap().running { return Err(ApiErr::bad("Another disk's scan is still finishing. Try again in a moment")); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.scan_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
@@ -247,7 +261,8 @@ impl Storage {
             }
             "trash" | "reveal" => {
                 let path = p.str_of("path").to_string();
-                let known = self.tree(c).await.is_some_and(|t| t.size(&path).is_some());
+                let known = if vol_of(p).is_empty() { self.tree(c).await.is_some_and(|t| t.size(&path).is_some()) }
+                    else { name == "reveal" && self.vol_tree(vol_of(p), &path, 0).is_ok() };
                 if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
                 if name == "reveal" {
                     if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
@@ -1224,9 +1239,7 @@ async fn run_thinning(c: &Ctx, command: impl Future<Output = crate::util::Out>, 
 
 /// The disk as macOS splits it: the volumes sharing the startup disk, and what's purgeable
 fn disk_now() -> Value {
-    let mut p: *mut libc::statfs = std::ptr::null_mut();
-    let n = unsafe { libc::getmntinfo(&mut p, libc::MNT_NOWAIT) };
-    let mounts = if n > 0 { unsafe { std::slice::from_raw_parts(p, n as usize) } } else { &[] };
+    let mounts = mounts();
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     // /dev/disk3s1s1 → disk3: every volume in that APFS container shares its space
     let base = |dev: &str| dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string();
@@ -1234,7 +1247,7 @@ fn disk_now() -> Value {
     let Some(root) = root else { return Value::Null };
     let rb = base(&cstr(&root.f_mntfromname));
     let (mut data, mut system, mut swap) = (0u64, 0u64, 0u64);
-    for m in mounts {
+    for m in &mounts {
         if cstr(&m.f_fstypename) != "apfs" || base(&cstr(&m.f_mntfromname)) != rb { continue; }
         let used = volume_used(&cstr(&m.f_mntonname));
         match cstr(&m.f_mntonname).as_str() { DATA => data += used, "/System/Volumes/VM" => swap += used, _ => system += used }
@@ -1248,23 +1261,22 @@ fn disk_now() -> Value {
 fn vol_of(p: &Value) -> &str { match p.str_of("volume") { "/" => "", v => v } }
 
 /// A mount as getmntinfo lists it
-pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
+pub struct Mount { pub path: String, pub fs: String, pub flags: u32, pub image: bool }
 
 /// Disks a person would browse: the startup disk and other local, visible volumes, never macOS's own
 pub fn browsable(m: &Mount) -> bool {
-    m.path == "/" || m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 == 0
-        && !m.path.starts_with("/System/Volumes/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
+    m.path == "/" || m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & libc::MNT_DONTBROWSE as u32 == 0
+        && !(m.image && m.flags & libc::MNT_RDONLY as u32 != 0) && !m.path.starts_with("/System/Volumes/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
 fn volumes() -> Vec<Value> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
-    let mut p: *mut libc::statfs = std::ptr::null_mut();
-    let n = unsafe { libc::getmntinfo(&mut p, libc::MNT_NOWAIT) };
-    let mounts = if n > 0 { unsafe { std::slice::from_raw_parts(p, n as usize) } } else { &[] };
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
-    mounts.iter().filter(|m| browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags }) && m.f_blocks > 0).map(|m| {
+    let ro = libc::MNT_RDONLY as u32;
+    mounts().into_iter().filter(|m| m.f_blocks > 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags,
+        image: m.f_flags & ro != 0 && disk_image(&cstr(&m.f_mntfromname)) })).map(|m| {
         let path = cstr(&m.f_mntonname);
         let d = NSURL::fileURLWithPath(&NSString::from_str(&path)).resourceValuesForKeys_error(&NSArray::from_slice(&keys)).ok();
         let flag = |k| d.as_ref().and_then(|d| d.objectForKey(k)).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
@@ -1273,6 +1285,51 @@ fn volumes() -> Vec<Value> {
         json!({ "name": name, "path": path, "total": m.f_blocks * m.f_bsize as u64, "free": m.f_bavail * m.f_bsize as u64,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()
+}
+
+/// Every mount, copied out: getmntinfo's shared buffer isn't thread-safe
+fn mounts() -> Vec<libc::statfs> {
+    let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if n <= 0 { return vec![]; }
+    let mut buf: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; n as usize + 4];
+    let size = (buf.len() * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+    let n = unsafe { libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+    buf.truncate(n.max(0) as usize);
+    buf
+}
+
+/// Is /dev/diskNsM a mounted disk image (an installer .dmg)? Disk Arbitration's model says so
+fn disk_image(dev: &str) -> bool {
+    use std::ffi::{c_char, c_void, CString};
+    type Ref = *const c_void;
+    #[link(name = "DiskArbitration", kind = "framework")]
+    unsafe extern "C" {
+        fn DASessionCreate(a: Ref) -> Ref;
+        fn DADiskCreateFromBSDName(a: Ref, s: Ref, name: *const c_char) -> Ref;
+        fn DADiskCopyDescription(d: Ref) -> Ref;
+        static kDADiskDescriptionDeviceModelKey: Ref;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
+        fn CFStringGetCString(s: Ref, buf: *mut c_char, len: isize, enc: u32) -> bool;
+        fn CFGetTypeID(r: Ref) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFRelease(r: Ref);
+    }
+    let Ok(name) = CString::new(dev.trim_start_matches("/dev/")) else { return false };
+    unsafe {
+        let session = DASessionCreate(std::ptr::null());
+        if session.is_null() { return false; }
+        let disk = DADiskCreateFromBSDName(std::ptr::null(), session, name.as_ptr());
+        let desc = if disk.is_null() { std::ptr::null() } else { DADiskCopyDescription(disk) };
+        let mut buf = [0 as c_char; 64];
+        let model = if desc.is_null() { std::ptr::null() } else { CFDictionaryGetValue(desc, kDADiskDescriptionDeviceModelKey) };
+        let image = !model.is_null() && CFGetTypeID(model) == CFStringGetTypeID() && CFStringGetCString(model, buf.as_mut_ptr(), 64, 0x0800_0100)
+            && std::ffi::CStr::from_ptr(buf.as_ptr()).to_bytes() == b"Disk Image";
+        for r in [desc, disk, session] { if !r.is_null() { CFRelease(r); } }
+        image
+    }
 }
 
 /// A volume's own share of its container: statfs only knows the container's total
@@ -1411,14 +1468,17 @@ mod tests {
     #[test]
     fn volume_list_skips_what_macos_keeps_to_itself() {
         let (local, hide, ro) = (libc::MNT_LOCAL as u32, libc::MNT_DONTBROWSE as u32, libc::MNT_RDONLY as u32);
-        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags };
+        let m = |path: &str, fs: &str, flags| Mount { path: path.into(), fs: fs.into(), flags, image: false };
+        let img = |path: &str, flags| Mount { image: true, ..m(path, "hfs", flags) };
         let all = [m("/", "apfs", local), m("/System/Volumes/Data", "apfs", local | hide), m("/System/Volumes/VM", "apfs", local | hide),
             m("/System/Volumes/Preboot", "apfs", local), m("/System/Volumes/Update", "apfs", local), m("/Volumes/Recovery", "apfs", local | hide),
             m("/dev", "devfs", local | hide), m("/System/Volumes/Data/home", "autofs", 0), m("/Volumes/Backup", "apfs", local),
-            m("/Volumes/USB", "msdos", local), m("/Volumes/share", "smbfs", 0), m("/Volumes/Install App", "hfs", local | ro)];
+            m("/Volumes/USB", "msdos", local), m("/Volumes/share", "smbfs", 0), img("/Volumes/Install App", local | ro),
+            m("/Volumes/NTFS", "ntfs", local | ro), img("/Volumes/Scratch", local)];
         assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
-        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB"]);
+        assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Volumes/NTFS", "/Volumes/Scratch"], "read-only images go, read-only drives and writable images stay");
+        assert!(!disk_image("/dev/no-such-disk"));
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");
     }

@@ -2806,3 +2806,5 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
 .ph-cmd code { flex: 1; font: .82rem var(--mono, ui-monospace, monospace); color: var(--text); overflow-wrap: anywhere; }
 .ph-note { margin: 0; font-size: .84rem; color: var(--text-muted); }
 .ph-note b { color: var(--text); }
+/* Storage: the disk picker, a small pill rather than a full-width bar */
+.st-vol { width: auto; align-self: flex-start; max-width: 100%; padding-top: 4px; padding-bottom: 4px; border-radius: 999px; }

@@ -2167,9 +2167,7 @@
     .st-hidden-toggle { width: 100%; text-align: left; }
     .st-hidden-toggle .st-row-sub { display: block; }
     .st-hidden-details { grid-column: 1 / -1; }
-    .st-hidden-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px 0; font-size: .8rem; }
-    .st-hidden-x { border: 0; background: none; color: var(--text-muted); font-size: .9rem; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
-    .st-hidden-x:hover { color: var(--text); background: var(--surface-2, rgba(255,255,255,.06)); }
+    .st-hidden-head { display: flex; justify-content: flex-end; padding: 8px 12px 0; }
     .st-hidden-details .st-hidden-part { grid-template-columns: 1fr auto; }
     .st-hidden-part .st-row-sub { white-space: normal; overflow-wrap: anywhere; }
     .st-hidden-part .hbtn { margin-top: 6px; }

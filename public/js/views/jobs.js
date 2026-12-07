@@ -84,7 +84,7 @@
     if (j.kind === 'cron') return { kind: 'cron', expr: s.cron };
     const keys = Object.keys(s);
     if (keys.length !== 1) return { kind: 'keep' };
-    if (s.interval && s.interval % 60 === 0) return { kind: 'minutes', n: s.interval / 60 };
+    if (s.interval && s.interval % 60 === 0 && s.interval <= 86400) return { kind: 'minutes', n: s.interval / 60 };
     if (s.runAtLoad) return { kind: 'login' };
     const c = s.calendar, ck = c && !Array.isArray(c) ? Object.keys(c).sort().join() : '';
     if (ck === 'Minute') return { kind: 'hourly', minute: c.Minute };
@@ -96,6 +96,8 @@
   const editable = j => j.kind === 'cron' || (j.kind === 'launchd' && j.scope === 'user');
   const PRESETS = [['minutes', 'Every N minutes'], ['hourly', 'Hourly'], ['daily', 'Daily at'], ['weekly', 'Weekly'], ['login', 'At login'], ['boot', 'At boot (@reboot)'], ['cron', 'Cron expression']];
   const ONLY = { login: 'launchd', boot: 'cron', cron: 'cron' };
+  // the Schedule presets a scheduler offers
+  const presetsFor = scheduler => PRESETS.map(p => p[0]).filter(k => !ONLY[k] || ONLY[k] === scheduler);
 
   // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job edits X;
   // any other argv is shown shell-quoted and left alone (it is never parsed back)
@@ -118,7 +120,7 @@
     el.html = `<form class="modal job-form" role="dialog" aria-label="${j ? 'Edit job' : 'New job'}">
       <div class="modal-header"><div class="modal-title">${j ? 'Edit job' : 'New job'}</div><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
       ${j ? '' : `<label>Scheduler<select name="scheduler">${schedulers.map(x => opt(x, x === 'cron' ? 'cron (your crontab)' : 'launchd (a LaunchAgent)')).join('')}</select></label>`}
-      <label data-for="launchd">Label<input name="label" required pattern="[A-Za-z0-9._\-]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
+      <label data-for="launchd">Label<input name="label" required pattern="[-A-Za-z0-9._]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
       <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(cmd.text)}"${cmd.editable ? '' : ' disabled title="Only a /bin/sh -c job\'s command can be edited here"'}></label>
       <label>Schedule<select name="kind">${p.kind === 'keep' ? opt('keep', `Keep: ${esc(schedule(j.schedule, j.scope))}`, true) : ''}${PRESETS.map(([k, l]) => opt(k, l, p.kind === k)).join('')}</select></label>
       <div class="job-when">
@@ -136,7 +138,8 @@
     const sync = () => {
       f.querySelector('[data-for]').hidden = scheduler() !== 'launchd';
       f.label.required = !j && scheduler() === 'launchd';
-      for (const [k, only] of Object.entries(ONLY)) f.querySelector(`option[value="${k}"]`).hidden = scheduler() !== only;
+      const shown = presetsFor(scheduler());
+      for (const o of f.kind.options) if (o.value !== 'keep') o.hidden = !shown.includes(o.value);
       if (f.kind.selectedOptions[0]?.hidden) f.kind.value = 'daily';
       f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(f.kind.value); });
     };
@@ -151,9 +154,12 @@
       const err = f.querySelector('.job-form-err');
       if (v.kind !== 'keep' && !sched) { err.textContent = 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8, 12 or 24 hours.'; return; }
       const body = { schedule: sched };
-      if (cmd.editable) body.command = v.command;
+      if (cmd.editable && (!j || v.command !== cmd.text)) body.command = v.command; // unchanged: the server keeps it as written
       if (j) body.id = j.id; else Object.assign(body, { scheduler: v.scheduler, label: v.label });
+      const go = f.querySelector('.btn-primary');
+      go.disabled = true;
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; });
+      go.disabled = false;
       if (ok) { close(); showToast(j ? 'Job saved' : 'Job created'); }
     };
     document.body.appendChild(el);
@@ -252,7 +258,7 @@
     render();
   }
 
-  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

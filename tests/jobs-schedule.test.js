@@ -72,3 +72,10 @@ test('the command box edits only what DevDock wrote', () => {
   assert.equal(commandOf({ kind: 'launchd', hasProgram: true, args: ['/bin/sh', '-c', 'x'] }).editable, false);
   assert.deepEqual(commandOf({ kind: 'cron', program: 'date +%F' }), { text: 'date +%F', editable: true });
 });
+
+const { presetsFor } = require('../public/js/views/jobs.js');
+test('each scheduler offers its own presets', () => {
+  assert.deepEqual(presetsFor('cron'), ['minutes', 'hourly', 'daily', 'weekly', 'boot', 'cron']);
+  assert.deepEqual(presetsFor('launchd'), ['minutes', 'hourly', 'daily', 'weekly', 'login']);
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }).kind, 'keep');
+});

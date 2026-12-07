@@ -1,12 +1,11 @@
 //! Kubernetes mode of the Containers tab: one resource type of one context and namespace, via kubectl.
 //! Read-only, and the kubeconfig is never written: the chosen context and namespace live here and go
-//! out as --context / -n. kubectl runs only when the page asks (a fetch): no polling.
+//! out as --context / -n by each fetch. kubectl runs only when a page asks: no polling, no shared selection.
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -19,19 +18,10 @@ struct Cfg { mtimes: Vec<Option<SystemTime>>, contexts: Vec<Value>, current: Str
 
 #[derive(Default)]
 pub struct K8s {
-    /// a fetch asked for the next scan to run kubectl; nothing else does
-    want: AtomicBool,
+    /// one kubectl scan at a time, across every page
+    scan_lock: tokio::sync::Mutex<()>,
     /// (when checked, kubectl's path)
     bin: Mutex<(i64, Option<String>)>,
-    /// chosen (context, namespace, by which page, the context that namespace was picked in); empty means the kubeconfig's default.
-    /// ponytail: one selection for all pages, the latest pick wins; per-page scans if two windows matter
-    sel: Mutex<(String, String, String, String)>,
-    /// the resource type the page shows (one of KINDS); empty means pods
-    kind: Mutex<String>,
-    /// the context the last scan resolved to
-    last_ctx: Mutex<String>,
-    /// the last fetch's result, republished by scans nobody asked kubectl for
-    last: Mutex<Value>,
     cfg: Mutex<Cfg>,
     /// context -> (when listed, its namespaces or the error), kept a minute
     ns: Mutex<HashMap<String, (i64, Result<Vec<String>, String>)>>,
@@ -108,6 +98,7 @@ fn lb(x: &Value) -> Vec<String> {
 
 pub fn service(s: &Value) -> Value {
     let mut ext = lb(s);
+    if let Some(n) = s["spec"]["externalName"].as_str() { ext.push(n.to_string()); } // type ExternalName
     ext.extend(s["spec"]["externalIPs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)));
     let ports: Vec<String> = s["spec"]["ports"].as_array().into_iter().flatten().map(|p| {
         let proto = p["protocol"].as_str().unwrap_or("TCP");
@@ -140,7 +131,7 @@ pub fn node(n: &Value) -> Value {
 
 /// when an event last happened: its age column and its sort key
 fn last_seen(e: &Value) -> Value {
-    [&e["lastTimestamp"], &e["eventTime"], &e["series"]["lastObservedTime"], &e["metadata"]["creationTimestamp"]].into_iter().find(|v| v.is_string()).cloned().unwrap_or(Value::Null)
+    [&e["series"]["lastObservedTime"], &e["lastTimestamp"], &e["eventTime"], &e["metadata"]["creationTimestamp"]].into_iter().find(|v| v.is_string()).cloned().unwrap_or(Value::Null)
 }
 
 pub fn event(e: &Value) -> Value {
@@ -159,7 +150,7 @@ pub const KINDS: [(&str, bool, fn(&Value) -> Value); 12] = [
 /// A `get … -o json` List, trimmed and capped: (rows, truncated). Events newest first, before the cap.
 pub fn rows(kind: &str, f: fn(&Value) -> Value, mut v: Value) -> (Vec<Value>, bool) {
     if kind == "events" {
-        if let Some(a) = v["items"].as_array_mut() { a.sort_by_key(|e| std::cmp::Reverse(last_seen(e).as_str().unwrap_or("").to_string())); }
+        if let Some(a) = v["items"].as_array_mut() { a.sort_by_cached_key(|e| std::cmp::Reverse(last_seen(e).as_str().unwrap_or("").to_string())); }
     }
     trim(&v, f)
 }
@@ -235,37 +226,33 @@ impl K8s {
         n
     }
 
-    /// Runs kubectl only when a fetch asked for it; otherwise republishes the last result (a probe, a new page)
+    /// What every page shares, published: kubectl present and the contexts. Never a kubectl get.
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
-        let want = self.want.swap(false, Ordering::Relaxed);
-        if c.demo {
-            let mut d = crate::demo::get("k8s");
-            let kind = self.kind.lock().unwrap().clone();
-            let kind = if kind.is_empty() { "pods".to_string() } else { kind };
-            d["rows"] = d["kinds"][&kind].clone();
-            d["kind"] = json!(kind);
-            d["kinds"] = Value::Null;
-            d["at"] = json!(now_ms());
-            return Ok(d);
-        }
+        if c.demo { let d = crate::demo::get("k8s"); return Ok(json!({ "kubectl": true, "contexts": d["contexts"], "current": d["context"] })); }
         let Some(kc) = self.kubectl() else { return Ok(json!({ "kubectl": false })) };
-        if !want { let mut l = self.last.lock().unwrap().clone(); if l.is_null() { l = json!({}); } l["kubectl"] = json!(true); return Ok(l); }
-        let out = self.fetch(&kc).await;
-        *self.last.lock().unwrap() = out.clone();
-        Ok(out)
+        Ok(match self.config(&kc).await {
+            Ok((list, cur)) if list.is_empty() => json!({ "kubectl": true, "contexts": [], "current": cur, "error": "No contexts in your kubeconfig" }),
+            Ok((list, cur)) => json!({ "kubectl": true, "contexts": list, "current": cur }),
+            Err(e) => json!({ "kubectl": true, "contexts": [], "error": e }),
+        })
     }
 
-    async fn fetch(&self, kc: &str) -> Value {
+    /// The context asked for if it exists, else the kubeconfig's current one, else the first
+    async fn resolve(&self, kc: &str, want: &str) -> Result<(String, String), String> {
+        let (list, cur) = self.config(kc).await?;
+        if list.is_empty() { return Err("No contexts in your kubeconfig".into()); }
+        let ctx = [want, cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
+        let ns = list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string();
+        Ok((ctx, ns))
+    }
+
+    /// One scan of one type in the page's own context and namespace: the rows go back in the response, nothing is kept.
+    async fn fetch(&self, kc: &str, p: &Value) -> Value {
         let at = now_ms();
-        let (list, cur) = match self.config(kc).await { Ok(x) => x, Err(e) => return json!({ "kubectl": true, "contexts": [], "error": e, "at": at }) };
-        if list.is_empty() { return json!({ "kubectl": true, "contexts": [], "error": "No contexts in your kubeconfig", "at": at }); }
-        let (want_ctx, mut want_ns, by, ns_ctx) = self.sel.lock().unwrap().clone();
-        let ctx = [want_ctx.as_str(), cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
-        *self.last_ctx.lock().unwrap() = ctx.clone();
-        if ns_ctx != ctx { want_ns.clear(); } // a namespace picked in another context: use this one's default
-        let ns = if want_ns.is_empty() { list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string() } else { want_ns };
-        let kind = self.kind.lock().unwrap().clone();
-        let (kind, cluster, f) = KINDS.iter().find(|k| k.0 == kind).copied().unwrap_or(KINDS[0]);
+        let (ctx, default_ns) = match self.resolve(kc, p["context"].as_str().unwrap_or("")).await { Ok(x) => x, Err(e) => return json!({ "error": e, "at": at }) };
+        let ns = p["namespace"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(String::from).unwrap_or(default_ns);
+        let (kind, cluster, f) = KINDS.iter().find(|k| p["kind"] == k.0).copied().unwrap_or(KINDS[0]);
+        if p["refresh"] == true { self.ns.lock().unwrap().remove(&ctx); }
         // Each kubectl runs the exec auth plugin (aws, gcloud…) again: plugins can't be shared across processes.
         // So namespaces (cached per context for a minute) go first, then the one list the page shows.
         // ponytail: whole objects come back; -o jsonpath would cut the payload but loses the JSON we trim here.
@@ -273,7 +260,7 @@ impl K8s {
         let mut args = vec!["--context", &ctx, "get", kind, "-o", "json", "--request-timeout=5s"];
         if !cluster { args.extend(["-n", &ns]); }
         let o = run(kc, &args, T).await;
-        let mut out = json!({ "kubectl": true, "kind": kind, "rows": [], "truncated": false, "contexts": list, "context": ctx, "namespace": ns, "selBy": by, "at": at });
+        let mut out = json!({ "kind": kind, "rows": [], "truncated": false, "context": ctx, "namespace": ns, "at": at });
         if o.code != 0 { out["rowsError"] = json!(err(&o)); } else {
             let (rows, t) = rows(kind, f, serde_json::from_str(&o.stdout).unwrap_or(Value::Null));
             out["rows"] = json!(rows);
@@ -283,19 +270,29 @@ impl K8s {
         out
     }
 
-    /// fetch {page, context?, namespace?, kind?, refresh?}: one scan, answered once it's published.
-    /// probe: the page opened Containers; republish so a newly installed kubectl shows (no kubectl get)
-    pub async fn action(&self, _c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        if name == "probe" { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } return Ok(json!({})); }
-        if name != "fetch" { return Err(super::unknown()); }
-        let page = p["page"].as_str().unwrap_or("").to_string();
-        if let Some(k) = p["kind"].as_str() { if KINDS.iter().any(|x| x.0 == k) { *self.kind.lock().unwrap() = k.to_string(); } }
-        let mut s = self.sel.lock().unwrap();
-        if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); s.2 = page.clone(); }
-        if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.3 = if s.0.is_empty() { self.last_ctx.lock().unwrap().clone() } else { s.0.clone() }; s.2 = page; }
-        if p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
-        self.want.store(true, Ordering::Relaxed);
-        Ok(json!({}))
+    /// fetch {kind, context?, namespace?, refresh?}: one scan, its rows in the answer.
+    /// namespaces {context}: that context's list, fresh. probe: the page opened Containers; republish kubectl and contexts.
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        match name {
+            "probe" => { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } Ok(json!({})) }
+            "fetch" if c.demo => {
+                let d = crate::demo::get("k8s");
+                let kind = KINDS.iter().find(|k| p["kind"] == k.0).map_or("pods", |k| k.0);
+                let ctx = p["context"].as_str().filter(|x| !x.is_empty()).unwrap_or(d["context"].as_str().unwrap_or(""));
+                let ns = p["namespace"].as_str().filter(|x| !x.is_empty()).unwrap_or(d["namespace"].as_str().unwrap_or(""));
+                Ok(json!({ "kind": kind, "rows": d["kinds"][kind], "truncated": false, "context": ctx, "namespace": ns, "namespaces": d["namespaces"], "at": now_ms() }))
+            }
+            "namespaces" if c.demo => Ok(json!({ "namespaces": crate::demo::get("k8s")["namespaces"] })),
+            "fetch" | "namespaces" => {
+                let Some(kc) = self.kubectl() else { return Ok(json!({ "error": "kubectl not found" })) };
+                let _one = self.scan_lock.lock().await;
+                if name == "fetch" { return Ok(self.fetch(&kc, p).await); }
+                let ctx = match self.resolve(&kc, p["context"].as_str().unwrap_or("")).await { Ok(x) => x.0, Err(e) => return Ok(json!({ "nsError": e })) };
+                self.ns.lock().unwrap().remove(&ctx);
+                Ok(match self.namespaces(&kc, &ctx).await { Ok(n) => json!({ "namespaces": n }), Err(e) => json!({ "namespaces": null, "nsError": e }) })
+            }
+            _ => Err(super::unknown()),
+        }
     }
 }
 
@@ -359,6 +356,8 @@ mod tests {
         assert_eq!(t("services", json!({ "metadata": m("web"), "spec": { "type": "LoadBalancer", "clusterIP": "10.0.0.1", "selector": { "app": "web" }, "ports": [{ "port": 80, "protocol": "TCP", "nodePort": 30080 }, { "port": 53, "protocol": "UDP" }] },
             "status": { "loadBalancer": { "ingress": [{ "hostname": "lb.example.com" }] } } })),
             json!({ "name": "web", "type": "LoadBalancer", "clusterIP": "10.0.0.1", "externalIP": "lb.example.com", "ports": "80:30080/TCP,53/UDP", "selector": "app=web", "age": age }));
+        assert_eq!(t("services", json!({ "metadata": m("ext"), "spec": { "type": "ExternalName", "externalName": "db.example.com" } }))["externalIP"], "db.example.com");
+        assert_eq!(last_seen(&json!({ "series": { "lastObservedTime": "s" }, "lastTimestamp": "l", "eventTime": "e" })), "s", "a repeating event is as new as its series");
         assert_eq!(t("ingresses", json!({ "metadata": m("web"), "spec": { "ingressClassName": "nginx", "rules": [{ "host": "a.io" }, { "host": "b.io" }] }, "status": { "loadBalancer": { "ingress": [{ "ip": "1.2.3.4" }] } } })),
             json!({ "name": "web", "class": "nginx", "hosts": "a.io,b.io", "address": "1.2.3.4", "age": age }));
         assert_eq!(t("configmaps", json!({ "metadata": m("cfg"), "data": { "a": "1", "b": "2" }, "binaryData": { "c": "AA==" } })), json!({ "name": "cfg", "keys": 3, "age": age }));

@@ -207,36 +207,47 @@
 
   // ── Kubernetes mode: kubectl runs once per ask (POST k8s/fetch): opening it, a pick, a tab, Refresh. No polling. ──
   const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
-  let PAGE = Math.random().toString(36).slice(2); // kept across a reload: "picked in another window" stays right
-  try { PAGE = sessionStorage.getItem('devdock:k8s-page') || PAGE; sessionStorage.setItem('devdock:k8s-page', PAGE); } catch {}
   const KGROUPS = [['Workloads', ['pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs']], ['Network', ['services', 'ingresses']], ['Config', ['configmaps', 'secrets']], ['Cluster', ['nodes', 'events']]];
   const KLABEL = { pods: 'Pods', deployments: 'Deployments', statefulsets: 'StatefulSets', daemonsets: 'DaemonSets', jobs: 'Jobs', cronjobs: 'CronJobs', services: 'Services', ingresses: 'Ingresses', configmaps: 'ConfigMaps', secrets: 'Secrets', nodes: 'Nodes', events: 'Events' };
   let kind = 'pods';
   try { kind = KLABEL[sessionStorage.getItem('devdock:k8s-kind')] ? sessionStorage.getItem('devdock:k8s-kind') : kind; } catch {}
   const lastIn = {}; // group -> the type last shown in it
-  // this page's own rows per (type, context, namespace): a scan for another window's pick never blanks it.
-  // Nodes belong to the context alone.
-  const cache = {};
-  const scopeOf = (t, k) => t === 'nodes' ? `${k.context}/` : `${k.context}/${k.namespace}/`;
-  const cacheKey = (t, k = DevDock.sourceData.k8s || {}) => `${t}:${scopeOf(t, k)}`;
-  function ingest() {
-    const k = DevDock.sourceData.k8s;
-    if (!k?.kind || !k.context || !k.at) return;
-    const key = cacheKey(k.kind, k);
-    if (cache[key]?.at !== k.at) cache[key] = { rows: k.rows || [], truncated: k.truncated, rowsError: k.rowsError, at: k.at };
+  // This page's own pick and rows: a fetch answers in its HTTP response, so another window never touches them.
+  // The published k8s source carries only what's global: kubectl present, the contexts.
+  const page = { context: '', namespace: '', namespaces: null, nsError: null, nsAt: 0 };
+  const kv = () => ({ ...DevDock.sourceData.k8s, ...page });
+  // rows per (type, context, namespace), nodes per context alone; the 30 last used are kept
+  const cache = new Map();
+  const cacheKey = t => `${t}:${page.context}/${t === 'nodes' ? '' : `${page.namespace}/`}`;
+  const cur = () => { const key = cacheKey(kind), c = cache.get(key); if (c) { cache.delete(key); cache.set(key, c); } return c; };
+  function remember(r) {
+    const key = `${r.kind}:${r.context}/${r.kind === 'nodes' ? '' : `${r.namespace}/`}`;
+    cache.delete(key);
+    cache.set(key, { rows: r.rows || [], truncated: r.truncated, rowsError: r.rowsError, at: r.at });
+    while (cache.size > 30) cache.delete(cache.keys().next().value);
   }
-  const cur = () => (ingest(), cache[cacheKey(kind)]);
   // a type opened again refetches only when its rows are over a minute old; Refresh always does
   const fetchIfStale = () => { const c = cur(); if (!c || Date.now() - c.at > 60_000) fetchK8s(); };
-  let opened = false, spinning = false, probed = false;
-  async function fetchK8s(extra) {
-    const btn = () => view.querySelector?.('.k8s-refresh')?.classList;
-    spinning = true; btn()?.add('spinning');
-    try { await sourceAction('k8s', 'fetch', { page: PAGE, kind, ...extra }, () => {}); } finally { spinning = false; btn()?.remove('spinning'); }
+  let opened = false, pending = 0, probed = false;
+  async function fetchK8s(extra = {}) {
+    const want = { kind, context: page.context, namespace: page.namespace, ...extra };
+    pending++; view.querySelector?.('.k8s-refresh')?.classList?.add('spinning');
+    let r;
+    try { r = await sourceAction('k8s', 'fetch', want, () => {}); } finally { pending--; }
+    if (r?.kind) {
+      remember(r);
+      // still this page's pick (an empty one takes the kubeconfig's default)
+      if ((!page.context || r.context === page.context) && (!page.namespace || r.namespace === page.namespace || r.kind === 'nodes')) {
+        Object.assign(page, { context: r.context, namespace: page.namespace || r.namespace });
+        if (r.namespaces !== undefined) Object.assign(page, { namespaces: r.namespaces, nsError: r.nsError || null, nsAt: Date.now() });
+      }
+    }
+    if (!ss) render(); else if (!pending) view.querySelector?.('.k8s-refresh')?.classList?.remove('spinning');
   }
   const refreshK8s = () => fetchK8s({ refresh: true });
   function setKind(k) {
     if (!KLABEL[k] || k === kind) return;
+    ssClose(); // a shortcut while a picker is open: close it, then render in full
     kind = k;
     try { sessionStorage.setItem('devdock:k8s-kind', k); } catch {}
     window.DevDockSelection?.clear();
@@ -267,7 +278,7 @@
     const rank = x => (x = x.toLowerCase()) === q ? 0 : x.startsWith(q) ? 1 : 2;
     return list.filter(x => x.toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b));
   };
-  const selOptions = name => { const k = DevDock.sourceData.k8s || {};
+  const selOptions = name => { const k = kv();
     return name === 'context' ? (k.contexts || []).map(c => c.name) : k.namespaces ? [...new Set([k.namespace, ...k.namespaces])] : [k.namespace].filter(Boolean); };
   const CHEVRON = svg('<polyline points="6 9 12 15 18 9"/>', 14), CHECK = svg('<polyline points="20 6 9 17 4 12"/>', 13), SEARCH = svg('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', 13);
   const searchSelect = (name, label, cur, hint = '', key = '') => `<div class="ssel" data-ssel="${name}"><button type="button" class="ssel-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="${label}" title="${esc(cur || '')}${key ? `  ${key}` : ''}"${key ? ` aria-keyshortcuts="${key}"` : ''}><span class="trunc">${esc(cur || label)}</span>${key ? `<kbd class="ssel-kbd">${key}</kbd>` : ''}${CHEVRON}</button>${hint ? `<span class="combo-hint" title="${esc(hint)}">${esc(hint)}</span>` : ''}</div>`;
@@ -276,16 +287,16 @@
     const all = selOptions(ss.name), q = ss.q.trim();
     const items = comboFilter(all, q).map(v => ({ v, label: v }));
     // a namespace that can't be listed is typed in by hand
-    if (ss.name === 'namespace' && !DevDock.sourceData.k8s?.namespaces && q && !all.includes(q)) items.push({ v: q, label: `Use '${q}'` });
+    if (ss.name === 'namespace' && !page.namespaces && q && !all.includes(q)) items.push({ v: q, label: `Use '${q}'` });
     return items;
   }
   function ssOpen(root) {
     ssClose();
-    const name = root.dataset.ssel, cur = name === 'context' ? DevDock.sourceData.k8s?.context : DevDock.sourceData.k8s?.namespace;
+    const name = root.dataset.ssel, cur = page[name];
     ss = { root, name, cur, q: '', i: 0 };
     ss.items = ssItems();
     ss.i = Math.max(0, ss.items.findIndex(x => x.v === cur)); // the active row starts on the current value
-    const search = selOptions(name).length > 6 || (name === 'namespace' && !DevDock.sourceData.k8s?.namespaces);
+    const search = selOptions(name).length > 6 || (name === 'namespace' && !page.namespaces);
     const pop = document.createElement('div');
     pop.className = 'ssel-pop';
     pop.innerHTML = `${search ? `<label class="ssel-search">${SEARCH}<input placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="Search ${name}s"></label>` : ''}<ul role="listbox"></ul>`;
@@ -294,6 +305,7 @@
     root.querySelector('.ssel-btn').setAttribute('aria-expanded', 'true');
     ssPaint();
     (pop.querySelector('input') || root.querySelector('.ssel-btn')).focus();
+    if (name === 'namespace' && Date.now() - page.nsAt > 30_000) refreshNamespaces();
   }
   function ssPaint() {
     const ul = ss.root.querySelector('ul');
@@ -307,11 +319,24 @@
     root.classList.remove('open');
     root.querySelector('.ssel-btn')?.setAttribute('aria-expanded', 'false');
   }
+  // the namespace list, once more when the picker opens on one over 30s old; an open list repaints
+  async function refreshNamespaces() {
+    page.nsAt = Date.now();
+    const ctx = page.context, r = await sourceAction('k8s', 'namespaces', { context: ctx }, () => {});
+    if (!r || ctx !== page.context) return;
+    Object.assign(page, { namespaces: r.namespaces ?? null, nsError: r.nsError || null });
+    if (ss?.name === 'namespace') { const at = ss.items[ss.i]?.v; ss.items = ssItems(); ss.i = Math.max(0, ss.items.findIndex(x => x.v === at)); ssPaint(); }
+  }
   function ssChoose(n) {
     const x = ss.items[n], { name, cur } = ss;
     ssClose();
     render(); // the bar held still while open: show the latest
-    if (x && x.v !== cur) { window.DevDockSelection?.clear(); fetchK8s({ [name]: x.v }); }
+    if (!x || x.v === cur) return;
+    window.DevDockSelection?.clear();
+    if (name === 'context') Object.assign(page, { context: x.v, namespace: '', namespaces: null, nsError: null, nsAt: 0 });
+    else page.namespace = x.v;
+    render();
+    fetchIfStale();
   }
   view.addEventListener('click', e => {
     const btn = e.target.closest?.('.ssel-btn');
@@ -340,9 +365,8 @@
   // bare c / n open the context / namespace picker, like Iris; never while typing, with a modifier, or under a dialog
   document.addEventListener('keydown', e => {
     const name = { c: 'context', n: 'namespace' }[e.key];
-    if (!name || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || ss || DevDock.tab !== 'containers' || state.mode !== 'k8s') return;
+    if (!name || e.repeat || window.DevDockSelection?.blocked?.() || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || ss || DevDock.tab !== 'containers' || state.mode !== 'k8s') return;
     if (e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-    if ([...document.querySelectorAll('.modal-overlay')].some(m => m.style.display && m.style.display !== 'none')) return;
     const root = view.querySelector?.(`.ssel[data-ssel="${name}"]`);
     if (root) { e.preventDefault(); ssOpen(root); }
   });
@@ -386,29 +410,29 @@
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
       <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
-      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && !c.rowsError ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache[cacheKey(t)])}</button>`).join('')}</div></div>`;
+      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && !c.rowsError ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
 
   function renderK8s(stats, tools) {
-    const k = DevDock.sourceData.k8s;
+    const k = kv();
     stats.html = tools.html = '';
     const c = cur();
     lastIn[groupOf(kind)] = kind;
     const bar = `<div class="subbar k8s-bar">${modeSwitch()}
       ${k.contexts?.length ? searchSelect('context', 'Context', k.context, '', 'c') : ''}
       ${k.context ? searchSelect('namespace', 'Namespace', k.namespace, k.nsError, 'n') : ''}
-      ${k.selBy && k.selBy !== PAGE ? `<span class="subbar-count">Showing ${esc(k.context)}/${esc(k.namespace)}, picked in another window</span>` : ''}
       ${c?.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
       <span class="k8s-right">${c ? `<span class="subbar-count k8s-at" title="${new Date(c.at).toLocaleString()}">Updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}
-      <button class="icon-btn k8s-refresh ${spinning ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
+      <button class="icon-btn k8s-refresh ${pending ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
       ${k.context ? tabsHtml() : ''}`;
     // an open picker stays as it is: only the table below it changes
     const keep = ss && view.querySelector?.('.k8s-body');
     const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
     const errors = [...new Set([k.error, c?.rowsError].filter(Boolean))];
     const banner = errors.length ? `<div class="k8s-error" role="alert">${errors.map(esc).join('<br>')}</div>` : '';
-    if (!k.context || !c) return show(banner || skeleton());
+    if (!c) return show(banner || skeleton());
     const q = searchInput.value.trim().toLowerCase();
-    const rows = c.rows.map(r => prep(kind, r)).filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
+    c.prepped ||= c.rows.map(r => prep(kind, r)); // once per fetch, not per render
+    const rows = c.prepped.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, c.rows.length);
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
     show(`${banner}${c.rowsError ? '' : kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}`);
@@ -598,7 +622,7 @@
   // ── selection (js/selection.js): what a row is, and what can be done to many ──
   // Keys carry the kind, so a selection can span sub-tabs: c:<id>, i:<id>, v:<name>
   function pick(key) {
-    const k = DevDock.sourceData.k8s;
+    const k = kv();
     if (key.startsWith('k8s:')) {
       const pre = `k8s:${cacheKey(kind)}`, c = cur();
       if (!key.startsWith(pre) || !c) return null; // picked in another context, namespace or type

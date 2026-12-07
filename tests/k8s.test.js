@@ -73,9 +73,75 @@ test('one column spec renders every type, with counts only for types fetched', a
   v.setKind('services'); await tick();
   for (const h of ['Type', 'Cluster IP', 'External IP', 'Ports', 'Age']) assert.ok(view.html.includes(`>${h}</th>`), h);
   assert.match(view.html, /app=web/);
-  ctx.respond = answer({ rows: [], rowsError: 'Can\'t reach the cluster API. Check your VPN or network.' });
+  ctx.respond = answer({ rows: [], fail: { kind: 'network', title: "Can't reach a", detail: 'dial tcp', hint: 'Check your VPN.', raw: 'dial tcp' } });
   v.refreshK8s(); await tick();
-  assert.equal(view.html.match(/VPN/g).length, 1, 'one banner');
+  assert.equal(view.html.match(/couldn't refresh: Can't reach a/g).length, 1, 'one stale banner over the cached rows');
+});
+
+const FAIL = {
+  network: { kind: 'network', title: "Can't reach a", detail: 'Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout', hint: 'Check your VPN. Private endpoints (like EKS) need it.', raw: 'E1207 noise\nUnable to connect' },
+  auth: { kind: 'auth', title: "Couldn't sign in to a", detail: 'Token has expired', hint: 'Sign in again, then Retry.', raw: 'exec: executable aws failed' },
+  forbidden: { kind: 'forbidden', title: 'No access', detail: 'pods is forbidden: User "x" cannot list', hint: 'Ask for RBAC access.', raw: 'forbidden' },
+};
+async function failing(f, contexts) {
+  const t = load();
+  if (contexts) t.ctx.DevDock.sourceData.k8s.contexts = contexts;
+  t.ctx.respond = answer({ rows: [], fail: f });
+  t.v.setMode('k8s'); await tick();
+  return t;
+}
+
+test('a failed list with nothing cached draws the error card for its kind', async () => {
+  let { view } = await failing(FAIL.network);
+  assert.match(view.html, /k8s-fail k8s-fail-network/);
+  assert.match(view.html, /Can't reach a/);
+  assert.match(view.html, /Check your VPN/);
+  assert.match(view.html, /<details class="k8s-fail-raw"[^>]*><summary>Show details<\/summary><pre>E1207 noise/);
+  assert.match(view.html, /class="btn-primary k8s-retry"/);
+  assert.match(view.html, /Switch context/);
+  assert.doesNotMatch(view.html, /Copy login command/, 'login only for auth');
+  ({ view } = await failing(FAIL.auth, [{ name: 'a', login: 'aws sso login --profile p' }, { name: 'b' }]));
+  assert.match(view.html, /k8s-fail-auth/);
+  assert.match(view.html, /data-v="aws sso login --profile p">.*Copy login command/);
+  ({ view } = await failing(FAIL.auth));
+  assert.doesNotMatch(view.html, /Copy login command/, 'no login when none can be inferred');
+  ({ view } = await failing(FAIL.forbidden));
+  assert.match(view.html, /You don't have access to Pods in default/);
+  assert.match(view.html, /aria-label="Resource group/, 'the tabs stay usable');
+  assert.doesNotMatch(view.html, /Switch context/);
+});
+
+test('a failed refresh keeps the cached rows dimmed under a stale banner', async () => {
+  const { v, view, ctx } = await open();
+  ctx.respond = answer({ rows: [], fail: FAIL.network });
+  v.refreshK8s(); await tick();
+  assert.match(view.html, /class="k8s-stale"/);
+  assert.match(view.html, /Showing data from .* couldn't refresh: Can't reach a/);
+  assert.match(view.html, /<div class="k8s-dim"><div class="scroll">.*web-1/s, 'old rows still there, dimmed');
+  assert.doesNotMatch(view.html, /k8s-fail /, 'no full card over cached rows');
+  ctx.respond = answer();
+  v.refreshK8s(); await tick();
+  assert.doesNotMatch(view.html, /k8s-stale/, 'a good refresh clears it');
+});
+
+test('Retry disables and spins while in flight, and never retries on its own', async () => {
+  const { v, view, ctx, fetches, timers } = await failing(FAIL.network);
+  let done; ctx.respond = () => new Promise(r => { done = r; });
+  v.refreshK8s();
+  assert.match(view.html, /k8s-retry spinning"[^>]*disabled/);
+  done(answer({ rows: [], fail: FAIL.network })('fetch', { kind: 'pods' })); await tick();
+  assert.doesNotMatch(view.html, /disabled/);
+  assert.equal(fetches().length, 2);
+  assert.equal(timers.size, 0, 'no automatic retry');
+});
+
+test('the context picker marks a context whose last fetch failed', async () => {
+  const { v, view } = await failing(FAIL.network);
+  const ul = { innerHTML: '', children: [] }, root = { dataset: { ssel: 'context' }, appendChild() {}, classList: { add() {}, remove() {} }, querySelector: q => q === 'ul' ? ul : { setAttribute() {}, focus() {}, remove() {} } };
+  view.querySelector = sel => sel === '[data-ssel="context"]' ? root : null;
+  v.pickContext(); // the card's Switch context
+  assert.match(ul.innerHTML, /title="Can't reach a"><svg.*<span class="trunc">a<\/span><span class="k8s-dot"/);
+  assert.doesNotMatch(ul.innerHTML, /trunc">b<\/span><span class="k8s-dot"/);
 });
 
 test('a refresh with rows on screen keeps them up; another window\'s pick never reaches this page', async () => {
@@ -219,4 +285,57 @@ test('a plain click on a row opens its detail; a drag does not', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), { context: 'a', namespace: 'default', kind: 'pods', name: 'web-1', view: 'overview' });
   v.closeDetail();
   assert.equal(v.detailOpen(), null);
+});
+
+test('a kubeconfig that fails to resolve shows the config card; notfound drops stale rows', async () => {
+  const t = load();
+  const cfg = { kind: 'config', title: 'Kubeconfig problem', detail: 'error loading config file', hint: 'Check ~/.kube/config', raw: 'error loading config file' };
+  t.ctx.respond = (a, b) => a === 'fetch' ? { kind: b.kind, context: '', rows: [], at: Date.now(), fail: cfg } : {};
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-config/);
+  t.ctx.respond = answer(); t.v.refreshK8s(); await tick();
+  assert.equal(t.fetches().at(-1).retry, true, 'Retry after a failure rereads the kubeconfig');
+  t.v.refreshK8s(); await tick();
+  assert.equal(t.fetches().at(-1).retry, undefined, 'a plain Refresh does not');
+  assert.match(t.view.html, /web-1/, 'recovers');
+  t.ctx.respond = answer({ rows: [], fail: { kind: 'notfound', title: 'Not found', detail: 'x', hint: '', raw: 'x' } });
+  t.v.refreshK8s(); await tick();
+  assert.match(t.view.html, /k8s-fail-notfound/);
+  assert.doesNotMatch(t.view.html, /k8s-stale|web-1/);
+});
+
+test('the scan-level config card shows, and its Retry spins and disables', async () => {
+  const t = load();
+  Object.assign(t.ctx.DevDock.sourceData.k8s, { contexts: [], fail: { kind: 'config', title: 'Kubeconfig problem', detail: 'yaml: line 3', hint: 'Check', raw: 'error loading config\nyaml: line 3' } });
+  let done; t.ctx.respond = () => new Promise(r => { done = r; });
+  t.v.setMode('k8s');
+  assert.match(t.view.html, /k8s-fail-config/);
+  assert.match(t.view.html, /k8s-retry spinning"[^>]*disabled/);
+  done({}); await tick();
+});
+
+test('answers without a structured fail still get a card; scan fails over rows get the banner', async () => {
+  let t = load();
+  t.ctx.respond = () => ({ error: 'kubectl not found' });
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-kubectl_missing/);
+  t = load();
+  t.ctx.respond = () => undefined;
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-other/);
+  const o = await open();
+  o.ctx.DevDock.sourceData.k8s.fail = { kind: 'config', title: 'Kubeconfig problem', detail: 'x', hint: '', raw: 'x' };
+  o.v.render();
+  assert.match(o.view.html, /couldn't refresh: Kubeconfig problem/);
+  assert.match(o.view.html, /k8s-dim/);
+});
+
+test('a forbidden answer clears the context dot: the cluster is reachable', async () => {
+  const { v, view, ctx } = await failing(FAIL.network);
+  ctx.respond = answer({ rows: [], fail: FAIL.forbidden });
+  v.refreshK8s(); await tick();
+  const ul = { innerHTML: '', children: [] }, root = { dataset: { ssel: 'context' }, appendChild() {}, classList: { add() {}, remove() {} }, querySelector: q => q === 'ul' ? ul : { setAttribute() {}, focus() {}, remove() {} } };
+  view.querySelector = sel => sel === '[data-ssel="context"]' ? root : null;
+  v.pickContext();
+  assert.doesNotMatch(ul.innerHTML, /k8s-dot/);
 });

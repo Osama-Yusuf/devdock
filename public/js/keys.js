@@ -5,7 +5,8 @@
 // ⌘ targets carry data-kbd in the markup (the shortcuts themselves live in shortcuts.js).
 (function () {
   const visible = el => el.offsetParent !== null;
-  const subtabs = () => [...document.querySelectorAll('.subtabs [role="tab"]')].filter(visible).slice(0, 9);
+  // .k8s-groups is a tab bar of its own (⌥← ⌥→ in containers.js), so ⌥n numbers only the types under it
+  const subtabs = () => [...document.querySelectorAll('.subtabs:not(.k8s-groups) [role="tab"]')].filter(visible).slice(0, 9);
   const patterns = () => [...document.querySelectorAll('.pattern')].filter(visible).slice(0, 9);
   const blocked = () => [...document.querySelectorAll('.modal-overlay')].some(m => m.style.display && m.style.display !== 'none');
 

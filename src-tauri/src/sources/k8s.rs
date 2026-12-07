@@ -87,10 +87,13 @@ pub fn daemonset(d: &Value) -> Value {
     json!({ "name": d["metadata"]["name"], "desired": n("desiredNumberScheduled"), "current": n("currentNumberScheduled"), "ready": n("numberReady"), "age": when(d) })
 }
 
-/// duration is the page's to work out from start and end (end null: still running)
+/// duration is the page's to work out from start and end (end null: still running).
+/// A failed job ends when its Failed condition was set.
 pub fn job(j: &Value) -> Value {
+    let failed = j["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "Failed" && c["status"] == "True");
+    let end = if j["status"]["completionTime"].is_string() { j["status"]["completionTime"].clone() } else { failed.map_or(Value::Null, |c| c["lastTransitionTime"].clone()) };
     json!({ "name": j["metadata"]["name"], "completions": format!("{}/{}", j["status"]["succeeded"].as_u64().unwrap_or(0), j["spec"]["completions"].as_u64().unwrap_or(1)),
-        "start": j["status"]["startTime"], "end": j["status"]["completionTime"], "age": when(j) })
+        "failed": failed.is_some(), "start": j["status"]["startTime"], "end": end, "age": when(j) })
 }
 
 pub fn cronjob(j: &Value) -> Value {
@@ -110,7 +113,8 @@ pub fn service(s: &Value) -> Value {
         let proto = p["protocol"].as_str().unwrap_or("TCP");
         match p["nodePort"].as_u64() { Some(n) => format!("{}:{n}/{proto}", p["port"]), None => format!("{}/{proto}", p["port"]) }
     }).collect();
-    json!({ "name": s["metadata"]["name"], "type": s["spec"]["type"], "clusterIP": s["spec"]["clusterIP"], "externalIP": ext.join(","), "ports": ports.join(","), "age": when(s) })
+    let sel: Vec<String> = s["spec"]["selector"].as_object().into_iter().flatten().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or(""))).collect();
+    json!({ "name": s["metadata"]["name"], "type": s["spec"]["type"], "clusterIP": s["spec"]["clusterIP"], "externalIP": ext.join(","), "ports": ports.join(","), "selector": sel.join(","), "age": when(s) })
 }
 
 pub fn ingress(i: &Value) -> Value {
@@ -347,12 +351,14 @@ mod tests {
         assert_eq!(t("daemonsets", json!({ "metadata": m("log"), "status": { "desiredNumberScheduled": 2, "currentNumberScheduled": 2, "numberReady": 1 } })),
             json!({ "name": "log", "desired": 2, "current": 2, "ready": 1, "age": age }));
         assert_eq!(t("jobs", json!({ "metadata": m("mig"), "spec": { "completions": 1 }, "status": { "succeeded": 1, "startTime": "a", "completionTime": "b" } })),
-            json!({ "name": "mig", "completions": "1/1", "start": "a", "end": "b", "age": age }));
+            json!({ "name": "mig", "completions": "1/1", "failed": false, "start": "a", "end": "b", "age": age }));
+        let f = t("jobs", json!({ "metadata": m("bad"), "status": { "failed": 6, "startTime": "a", "conditions": [{ "type": "Failed", "status": "True", "lastTransitionTime": "z" }] } }));
+        assert_eq!((f["failed"].clone(), f["end"].clone(), f["completions"].clone()), (json!(true), json!("z"), json!("0/1")), "a failed job has a fixed end");
         assert_eq!(t("cronjobs", json!({ "metadata": m("nightly"), "spec": { "schedule": "0 3 * * *", "suspend": true }, "status": { "lastScheduleTime": "c" } })),
             json!({ "name": "nightly", "schedule": "0 3 * * *", "suspend": true, "lastSchedule": "c", "age": age }));
-        assert_eq!(t("services", json!({ "metadata": m("web"), "spec": { "type": "LoadBalancer", "clusterIP": "10.0.0.1", "ports": [{ "port": 80, "protocol": "TCP", "nodePort": 30080 }, { "port": 53, "protocol": "UDP" }] },
+        assert_eq!(t("services", json!({ "metadata": m("web"), "spec": { "type": "LoadBalancer", "clusterIP": "10.0.0.1", "selector": { "app": "web" }, "ports": [{ "port": 80, "protocol": "TCP", "nodePort": 30080 }, { "port": 53, "protocol": "UDP" }] },
             "status": { "loadBalancer": { "ingress": [{ "hostname": "lb.example.com" }] } } })),
-            json!({ "name": "web", "type": "LoadBalancer", "clusterIP": "10.0.0.1", "externalIP": "lb.example.com", "ports": "80:30080/TCP,53/UDP", "age": age }));
+            json!({ "name": "web", "type": "LoadBalancer", "clusterIP": "10.0.0.1", "externalIP": "lb.example.com", "ports": "80:30080/TCP,53/UDP", "selector": "app=web", "age": age }));
         assert_eq!(t("ingresses", json!({ "metadata": m("web"), "spec": { "ingressClassName": "nginx", "rules": [{ "host": "a.io" }, { "host": "b.io" }] }, "status": { "loadBalancer": { "ingress": [{ "ip": "1.2.3.4" }] } } })),
             json!({ "name": "web", "class": "nginx", "hosts": "a.io,b.io", "address": "1.2.3.4", "age": age }));
         assert_eq!(t("configmaps", json!({ "metadata": m("cfg"), "data": { "a": "1", "b": "2" }, "binaryData": { "c": "AA==" } })), json!({ "name": "cfg", "keys": 3, "age": age }));

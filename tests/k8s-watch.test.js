@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-test('k8s watch is on only while Kubernetes mode is on screen', () => {
-  const sent = [], listeners = {};
+test('k8s watch is a lease renewed only while Kubernetes mode is on screen', () => {
+  const sent = [], listeners = {}, timers = new Map();
+  let nextId = 0;
   const el = () => ({});
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, watching: false } } },
@@ -15,17 +16,26 @@ test('k8s watch is on only while Kubernetes mode is on screen', () => {
     searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([src, action, body.on]); return Promise.resolve({}); },
     esc: s => String(s),
+    setInterval: fn => { timers.set(++nextId, fn); return nextId; },
+    clearInterval: id => timers.delete(id),
+    setViewResult() {},
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8'), ctx);
   const v = ctx.DevDockViews.containers, last = () => sent.at(-1)[2];
   v.setMode('k8s');
   assert.deepEqual(sent.at(-1), ['k8s', 'watch', true]);
+  assert.equal(timers.size, 1);
+  const n = sent.length; [...timers.values()][0]();
+  assert.equal(sent.length, n + 1, 'each tick renews the lease, no dedup');
   v.setMode('docker');
   assert.equal(last(), false);
   v.setMode('k8s');
   assert.equal(last(), true);
   ctx.DevDock.tab = 'jobs'; v.leave();
   assert.equal(last(), false);
+  assert.equal(timers.size, 0);
+  const m = sent.length; v.leave();
+  assert.equal(sent.length, m, 'nothing more is sent once off');
   ctx.DevDock.tab = 'containers'; v.render();
   assert.equal(last(), true);
   ctx.document.visibilityState = 'hidden'; listeners.visibilitychange();

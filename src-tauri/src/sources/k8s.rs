@@ -2,28 +2,36 @@
 //! Read-only, and the kubeconfig is never written: the chosen context and namespace live here and go
 //! out as --context / -n. Nothing runs unless the page says it's watching (see Sources::run).
 use crate::state::Ctx;
-use crate::util::{find_bin, home, run, ApiResult};
+use crate::util::{find_bin, home, now_ms, run, ApiResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 const T: Duration = Duration::from_secs(8);
 pub const CAP: usize = 500;
+/// a page renews its watch every ~5s; a closed or killed tab stops kubectl after this
+pub const LEASE_MS: i64 = 15_000;
+const RECHECK_MS: i64 = 60_000;
 
 #[derive(Default)]
 struct Cfg { mtimes: Vec<Option<SystemTime>>, contexts: Vec<Value>, current: String }
 
 #[derive(Default)]
 pub struct K8s {
-    watching: AtomicBool,
+    /// when a page last said it's looking (ms); 0 = nobody
+    lease: AtomicI64,
+    /// a watch changed something the loop should scan for now, not at its next tick
+    pub wake: AtomicBool,
+    /// (when checked, kubectl's path)
+    bin: Mutex<(i64, Option<String>)>,
     /// chosen (context, namespace); empty means the kubeconfig's default
     sel: Mutex<(String, String)>,
     cfg: Mutex<Cfg>,
-    /// context -> its namespaces, or the error listing them gave
-    ns: Mutex<HashMap<String, Result<Vec<String>, String>>>,
+    /// context -> (when listed, its namespaces); errors are not kept
+    ns: Mutex<HashMap<String, (i64, Vec<String>)>>,
 }
 
 fn kubeconfigs() -> Vec<PathBuf> {
@@ -42,17 +50,20 @@ pub fn contexts(v: &Value) -> (Vec<Value>, String) {
 fn when(x: &Value) -> Value { x["metadata"]["creationTimestamp"].clone() }
 
 pub fn pod(p: &Value) -> Value {
-    let st = p["status"]["containerStatuses"].as_array().cloned().unwrap_or_default();
+    let list = |k: &str| p["status"][k].as_array().cloned().unwrap_or_default();
+    let (st, init) = (list("containerStatuses"), list("initContainerStatuses"));
     let total = p["spec"]["containers"].as_array().map_or(st.len(), |a| a.len());
     let ready = st.iter().filter(|c| c["ready"] == true).count();
-    // CrashLoopBackOff and friends say more than "Running"
-    let phase = if !p["metadata"]["deletionTimestamp"].is_null() { "Terminating" } else {
-        st.iter().find_map(|c| c["state"]["waiting"]["reason"].as_str()).or_else(|| p["status"]["phase"].as_str()).unwrap_or("Unknown")
-    };
+    let reason = |c: &Value| c["state"]["waiting"]["reason"].as_str().or_else(|| c["state"]["terminated"]["reason"].as_str()).map(String::from);
+    // like kubectl's STATUS column: Init:CrashLoopBackOff, OOMKilled and friends say more than "Running"
+    let pending = init.iter().position(|c| c["state"]["terminated"]["exitCode"] != 0);
+    let phase = if !p["metadata"]["deletionTimestamp"].is_null() { "Terminating".to_string() }
+        else if let Some(i) = pending { format!("Init:{}", reason(&init[i]).unwrap_or_else(|| format!("{i}/{}", init.len()))) }
+        else { st.iter().find_map(reason).or_else(|| p["status"]["phase"].as_str().map(String::from)).unwrap_or_else(|| "Unknown".into()) };
     let owner = p["metadata"]["ownerReferences"].get(0).map(|o| format!("{}/{}", o["kind"].as_str().unwrap_or(""), o["name"].as_str().unwrap_or("")));
     json!({
         "name": p["metadata"]["name"], "phase": phase, "ready": format!("{ready}/{total}"),
-        "restarts": st.iter().filter_map(|c| c["restartCount"].as_u64()).sum::<u64>(),
+        "restarts": st.iter().chain(&init).filter_map(|c| c["restartCount"].as_u64()).sum::<u64>(),
         "node": p["spec"]["nodeName"], "age": when(p), "owner": owner,
     })
 }
@@ -65,25 +76,28 @@ pub fn deployment(d: &Value) -> Value {
     })
 }
 
-/// A `get pods,deployments -o json` List, trimmed and capped
-pub fn trim(v: &Value) -> Value {
-    let items = v["items"].as_array().cloned().unwrap_or_default();
-    let of = |kind: &str, f: fn(&Value) -> Value| items.iter().filter(|i| i["kind"] == kind).map(f).collect::<Vec<_>>();
-    let (mut pods, mut deps) = (of("Pod", pod), of("Deployment", deployment));
-    let truncated = pods.len() > CAP || deps.len() > CAP;
-    pods.truncate(CAP);
-    deps.truncate(CAP);
-    json!({ "pods": pods, "deployments": deps, "truncated": truncated })
+/// A `get … -o json` List, trimmed and capped: (rows, truncated)
+pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
+    let items = v["items"].as_array().map(|a| a.as_slice()).unwrap_or_default();
+    (items.iter().take(CAP).map(f).collect(), items.len() > CAP)
 }
 
 fn err(o: &crate::util::Out) -> String {
     let e = o.stderr.trim();
-    if e.is_empty() { format!("kubectl exited with {}", o.code) } else { e.lines().last().unwrap_or(e).to_string() }
+    if o.code == -1 { "kubectl timed out (auth plugin or API server not responding)".into() }
+    else if e.is_empty() { format!("kubectl exited with {}", o.code) } else { e.lines().last().unwrap_or(e).to_string() }
 }
 
 impl K8s {
     /// The page is looking at Kubernetes mode: only then does the loop poll
-    pub fn live(&self) -> bool { self.watching.load(Ordering::Relaxed) }
+    pub fn live(&self) -> bool { live_at(self.lease.load(Ordering::Relaxed), now_ms()) }
+
+    /// kubectl's path, looked up again at most every minute (or after a watch request)
+    fn kubectl(&self) -> Option<String> {
+        let mut b = self.bin.lock().unwrap();
+        if now_ms() - b.0 >= RECHECK_MS { *b = (now_ms(), find_bin("kubectl")); }
+        b.1.clone()
+    }
 
     async fn config(&self, kc: &str) -> (Vec<Value>, String) {
         let mtimes: Vec<_> = kubeconfigs().iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect();
@@ -99,29 +113,36 @@ impl K8s {
     }
 
     async fn namespaces(&self, kc: &str, ctx: &str) -> Result<Vec<String>, String> {
-        if let Some(r) = self.ns.lock().unwrap().get(ctx) { return r.clone(); }
+        if let Some((at, n)) = self.ns.lock().unwrap().get(ctx) { if now_ms() - at < RECHECK_MS { return Ok(n.clone()); } }
         let o = run(kc, &["--context", ctx, "get", "namespaces", "-o", "json", "--request-timeout=5s"], T).await;
-        let r = if o.code == 0 {
-            let v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
-            Ok(v["items"].as_array().map(|a| a.iter().filter_map(|n| n["metadata"]["name"].as_str().map(String::from)).collect()).unwrap_or_default())
-        } else { Err(err(&o)) };
-        self.ns.lock().unwrap().insert(ctx.to_string(), r.clone());
-        r
+        if o.code != 0 { return Err(err(&o)); }
+        let v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
+        let n: Vec<String> = v["items"].as_array().map(|a| a.iter().filter_map(|n| n["metadata"]["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+        self.ns.lock().unwrap().insert(ctx.to_string(), (now_ms(), n.clone()));
+        Ok(n)
     }
 
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         let watching = self.live();
         if c.demo { let mut d = crate::demo::get("k8s"); d["watching"] = json!(watching); return Ok(d); }
-        let Some(kc) = find_bin("kubectl") else { return Ok(json!({ "kubectl": false })) };
+        let Some(kc) = self.kubectl() else { return Ok(json!({ "kubectl": false })) };
         if !watching { return Ok(json!({ "kubectl": true, "watching": false })); }
         let (list, cur) = self.config(&kc).await;
         if list.is_empty() { return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": "No contexts in your kubeconfig" })); }
         let (want_ctx, want_ns) = self.sel.lock().unwrap().clone();
         let ctx = [want_ctx.as_str(), cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
         let ns = if want_ns.is_empty() { list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string() } else { want_ns };
-        let args = ["--context", &ctx, "-n", &ns, "get", "pods,deployments", "-o", "json", "--request-timeout=5s"];
-        let (nss, o) = tokio::join!(self.namespaces(&kc, &ctx), run(&kc, &args, T));
-        let mut out = if o.code == 0 { trim(&serde_json::from_str(&o.stdout).unwrap_or(Value::Null)) } else { json!({ "pods": [], "deployments": [], "truncated": false, "error": err(&o) }) };
+        // two calls, so a forbidden deployments list still shows the pods
+        let get = |kind: &'static str| { let (kc, ctx, ns) = (kc.clone(), ctx.clone(), ns.clone());
+            async move { run(&kc, &["--context", &ctx, "-n", &ns, "get", kind, "-o", "json", "--request-timeout=5s"], T).await } };
+        let (nss, po, de) = tokio::join!(self.namespaces(&kc, &ctx), get("pods"), get("deployments"));
+        let mut out = json!({ "truncated": false });
+        for (o, key, f) in [(po, "pods", pod as fn(&Value) -> Value), (de, "deployments", deployment)] {
+            if o.code != 0 { out[key] = json!([]); out[format!("{key}Error")] = json!(err(&o)); continue; }
+            let (rows, t) = trim(&serde_json::from_str(&o.stdout).unwrap_or(Value::Null), f);
+            out[key] = json!(rows);
+            if t { out["truncated"] = json!(true); }
+        }
         out["kubectl"] = json!(true);
         out["watching"] = json!(true);
         out["contexts"] = json!(list);
@@ -131,16 +152,24 @@ impl K8s {
         Ok(out)
     }
 
-    /// watch {on, context?, namespace?}: the page says whether it's looking, and at what
+    /// watch {on, context?, namespace?, refresh?}: a lease the page renews every ~5s while it looks
     pub async fn action(&self, _c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         if name != "watch" { return Err(super::unknown()); }
-        self.watching.store(p["on"] == true, Ordering::Relaxed);
+        let was = self.live();
+        self.lease.store(if p["on"] == true { now_ms() } else { 0 }, Ordering::Relaxed);
+        self.bin.lock().unwrap().0 = 0; // kubectl may have been installed since
         let mut s = self.sel.lock().unwrap();
-        if let Some(c) = p["context"].as_str() { if c != s.0 { s.1.clear(); } s.0 = c.to_string(); }
+        let before = s.clone();
+        if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); }
         if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); }
+        if p["refresh"] == true { self.ns.lock().unwrap().remove(&s.0); }
+        // a renewal alone waits for the loop's own tick
+        if was != self.live() || before != *s || p["refresh"] == true { self.wake.store(true, Ordering::Relaxed); }
         Ok(json!({}))
     }
 }
+
+pub fn live_at(lease: i64, now: i64) -> bool { lease > 0 && now - lease < LEASE_MS }
 
 #[cfg(test)]
 mod tests {
@@ -154,18 +183,32 @@ mod tests {
            "status":{"phase":"Running","containerStatuses":[{"ready":true,"restartCount":2,"state":{"running":{}}},{"ready":false,"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
           {"kind":"Pod","metadata":{"name":"job-1","deletionTimestamp":"x"},"spec":{"containers":[{}]},"status":{"phase":"Running"}},
           {"kind":"Deployment","metadata":{"name":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":3},"status":{"readyReplicas":2,"updatedReplicas":3,"availableReplicas":2}}]}"#).unwrap();
-        let t = trim(&v);
+        let items = v["items"].as_array().unwrap();
+        let t = json!({ "pods": items.iter().filter(|i| i["kind"] == "Pod").map(pod).collect::<Vec<_>>(), "deployments": [deployment(&items[2])] });
         assert_eq!(t["pods"][0], json!({ "name": "web-1", "phase": "CrashLoopBackOff", "ready": "1/2", "restarts": 3, "node": "n1", "age": "2026-01-01T00:00:00Z", "owner": "ReplicaSet/web-5d" }));
         assert_eq!((t["pods"][1]["phase"].clone(), t["pods"][1]["ready"].clone(), t["pods"][1]["owner"].clone()), (json!("Terminating"), json!("0/1"), Value::Null));
         assert_eq!(t["deployments"][0], json!({ "name": "web", "ready": 2, "desired": 3, "updated": 3, "available": 2, "age": "2026-01-01T00:00:00Z" }));
-        assert_eq!(t["truncated"], false);
+        let p = |s: &str| pod(&serde_json::from_str(s).unwrap())["phase"].clone();
+        assert_eq!(p(r#"{"status":{"phase":"Pending","initContainerStatuses":[{"restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}"#), "Init:CrashLoopBackOff");
+        assert_eq!(p(r#"{"status":{"phase":"Pending","initContainerStatuses":[{"state":{"terminated":{"exitCode":0}}},{"state":{"running":{}}}]}}"#), "Init:1/2");
+        assert_eq!(p(r#"{"status":{"phase":"Running","containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}}"#), "OOMKilled");
+        assert_eq!(pod(&json!({ "status": { "initContainerStatuses": [{ "restartCount": 4, "state": { "terminated": { "exitCode": 0 } } }], "containerStatuses": [{ "restartCount": 1 }] } }))["restarts"], 5);
+    }
+
+    #[test]
+    fn a_lease_expires_after_15s_and_a_timeout_says_so() {
+        assert!(live_at(1_000, 1_000 + LEASE_MS - 1));
+        assert!(!live_at(1_000, 1_000 + LEASE_MS));
+        assert!(!live_at(0, 5));
+        assert!(err(&crate::util::Out { code: -1, ..Default::default() }).contains("timed out"));
     }
 
     #[test]
     fn lists_are_capped_at_500() {
         let items: Vec<Value> = (0..CAP + 1).map(|i| json!({ "kind": "Pod", "metadata": { "name": format!("p{i}") } })).collect();
-        let t = trim(&json!({ "items": items }));
-        assert_eq!((t["pods"].as_array().unwrap().len(), t["truncated"].clone()), (CAP, json!(true)));
+        let (rows, t) = trim(&json!({ "items": items }), pod);
+        assert_eq!((rows.len(), t), (CAP, true));
+        assert!(!trim(&json!({ "items": [] }), pod).1);
     }
 
     #[test]

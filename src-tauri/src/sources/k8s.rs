@@ -29,7 +29,10 @@ pub struct K8s {
     bin: Mutex<(i64, Option<String>)>,
     /// chosen (context, namespace, by which page); empty means the kubeconfig's default.
     /// ponytail: one selection for all pages, the latest pick wins; per-page scans if two windows matter
-    sel: Mutex<(String, String, String)>,
+    /// (context, namespace, by which page, the context that namespace was picked in)
+    sel: Mutex<(String, String, String, String)>,
+    /// after an auth or timeout error, poll every 30s instead of 5s (ms until)
+    backoff: std::sync::atomic::AtomicI64,
     /// the context the last scan resolved to
     last_ctx: Mutex<String>,
     cfg: Mutex<Cfg>,
@@ -96,6 +99,8 @@ fn err(o: &crate::util::Out) -> String {
 
 impl K8s {
     /// The page is looking at Kubernetes mode: only then does the loop poll
+    pub fn backing_off(&self) -> bool { now_ms() < self.backoff.load(Ordering::Relaxed) }
+
     pub fn live(&self) -> bool {
         let now = now_ms();
         let mut l = self.leases.lock().unwrap();
@@ -110,17 +115,18 @@ impl K8s {
         b.1.clone()
     }
 
-    async fn config(&self, kc: &str) -> (Vec<Value>, String) {
+    async fn config(&self, kc: &str) -> Result<(Vec<Value>, String), String> {
         let mtimes: Vec<_> = kubeconfigs().iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect();
         {
             let c = self.cfg.lock().unwrap();
-            if c.mtimes == mtimes && !c.contexts.is_empty() { return (c.contexts.clone(), c.current.clone()); }
+            if c.mtimes == mtimes && !c.contexts.is_empty() { return Ok((c.contexts.clone(), c.current.clone())); }
         }
         let o = run(kc, &["config", "view", "-o", "json"], T).await;
+        if o.code != 0 { return Err(err(&o)); }
         let (list, cur) = contexts(&serde_json::from_str(&o.stdout).unwrap_or(Value::Null));
         *self.cfg.lock().unwrap() = Cfg { mtimes, contexts: list.clone(), current: cur.clone() };
         self.ns.lock().unwrap().clear(); // a changed kubeconfig may mean other clusters
-        (list, cur)
+        Ok((list, cur))
     }
 
     async fn namespaces(&self, kc: &str, ctx: &str) -> Result<Vec<String>, String> {
@@ -139,16 +145,23 @@ impl K8s {
         if c.demo { let mut d = crate::demo::get("k8s"); d["watching"] = json!(watching); return Ok(d); }
         let Some(kc) = self.kubectl() else { return Ok(json!({ "kubectl": false })) };
         if !watching { return Ok(json!({ "kubectl": true, "watching": false })); }
-        let (list, cur) = self.config(&kc).await;
+        let (list, cur) = match self.config(&kc).await { Ok(x) => x, Err(e) => return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": e })) };
         if list.is_empty() { return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": "No contexts in your kubeconfig" })); }
-        let (want_ctx, want_ns, by) = self.sel.lock().unwrap().clone();
+        let (want_ctx, mut want_ns, by, ns_ctx) = self.sel.lock().unwrap().clone();
         let ctx = [want_ctx.as_str(), cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
         *self.last_ctx.lock().unwrap() = ctx.clone();
+        if ns_ctx != ctx { want_ns.clear(); } // a namespace picked in another context: use this one's default
         let ns = if want_ns.is_empty() { list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string() } else { want_ns };
         // two calls, so a forbidden deployments list still shows the pods
         let get = |kind: &'static str| { let (kc, ctx, ns) = (kc.clone(), ctx.clone(), ns.clone());
             async move { run(&kc, &["--context", &ctx, "-n", &ns, "get", kind, "-o", "json", "--request-timeout=5s"], T).await } };
-        let (nss, po, de) = tokio::join!(self.namespaces(&kc, &ctx), get("pods"), get("deployments"));
+        // Each kubectl runs the exec auth plugin (aws, gcloud…) again: plugins can't be shared across processes.
+        // So namespaces (cached per context for a minute) go first, then the two lists side by side, at most 2 at once.
+        // ponytail: whole objects come back; -o jsonpath would cut the payload but loses the JSON we trim here.
+        let nss = self.namespaces(&kc, &ctx).await;
+        let (po, de) = tokio::join!(get("pods"), get("deployments"));
+        let slow = |o: &crate::util::Out| o.code == -1 || ["Unauthorized", "credentials", "exec plugin", "token"].iter().any(|w| o.stderr.contains(w));
+        if slow(&po) || slow(&de) { self.backoff.store(now_ms() + 30_000, Ordering::Relaxed); }
         let mut out = json!({ "truncated": false });
         for (o, key, f) in [(po, "pods", pod as fn(&Value) -> Value), (de, "deployments", deployment)] {
             if o.code != 0 { out[key] = json!([]); out[format!("{key}Error")] = json!(err(&o)); continue; }
@@ -169,7 +182,7 @@ impl K8s {
     /// watch {page, on, context?, namespace?, refresh?}: a lease each page renews every ~5s while it looks.
     /// probe: the page opened Containers; rescan so a newly installed kubectl shows (looked up at most every minute)
     pub async fn action(&self, _c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        if name == "probe" { self.wake.store(true, Ordering::Relaxed); return Ok(json!({})); }
+        if name == "probe" { { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } } self.wake.store(true, Ordering::Relaxed); return Ok(json!({})); }
         if name != "watch" { return Err(super::unknown()); }
         let was = self.live();
         let page = p["page"].as_str().unwrap_or("").to_string();
@@ -177,7 +190,7 @@ impl K8s {
         let mut s = self.sel.lock().unwrap();
         let before = s.clone();
         if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); s.2 = page.clone(); }
-        if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.2 = page; }
+        if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.3 = if s.0.is_empty() { self.last_ctx.lock().unwrap().clone() } else { s.0.clone() }; s.2 = page; }
         if p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
         // a renewal alone waits for the loop's own tick
         if was != self.live() || before != *s || p["refresh"] == true { self.wake.store(true, Ordering::Relaxed); }

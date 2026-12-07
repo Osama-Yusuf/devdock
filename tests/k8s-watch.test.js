@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const src = fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
 function load(over = {}) {
-  const sent = [], listeners = {}, timers = new Map(), view = { html: '' };
+  const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { listeners['view:' + t] = fn; } };
   let nextId = 0;
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, watching: false } } },
@@ -53,7 +53,7 @@ test('k8s watch is a per-page lease renewed only while Kubernetes mode is on scr
 
 test('a focused picker stays put while the tables update', () => {
   const body = { html: '' };
-  const { ctx, v, view } = load();
+  const { ctx, v, view, listeners } = load();
   ctx.localStorage = null;
   ctx.DevDock.sourceData.k8s = { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [{ name: 'web-1', phase: 'Running', ready: '1/1', restarts: 0 }], deployments: [] };
   v.setMode('k8s');
@@ -67,6 +67,8 @@ test('a focused picker stays put while the tables update', () => {
   v.render();
   assert.match(body.html, /No matches/);
   ctx.document.activeElement = null;
-  v.render();
-  assert.match(view.html, /k8s-bar/);
+  ctx.setTimeout = fn => fn();
+  view.html = 'stale';
+  listeners['view:focusout']({ target: { closest: () => true }, relatedTarget: null });
+  assert.match(view.html, /k8s-bar/, 'leaving the bar re-renders it from the latest data');
 });

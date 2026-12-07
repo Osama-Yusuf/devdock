@@ -209,7 +209,8 @@
   const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
   // A lease: renewed every 5s while on screen; the server stops kubectl 15s after the last one
   // Posts only from the interval (renewal) or when on/off changes or a pick is made; never just from a render
-  const PAGE = Math.random().toString(36).slice(2);
+  let PAGE = Math.random().toString(36).slice(2); // kept across a reload, so the old lease is the same one
+  try { PAGE = sessionStorage.getItem('devdock:k8s-page') || PAGE; sessionStorage.setItem('devdock:k8s-page', PAGE); } catch {}
   let timer = null, probed = false;
   const post = (on, extra) => sourceAction('k8s', 'watch', { page: PAGE, on, ...extra }, () => {});
   function watch(extra) {
@@ -220,10 +221,11 @@
     post(on, extra);
   }
   document.addEventListener('visibilitychange', () => watch());
-  document.addEventListener('devdock:source', e => { if (e.detail === 'k8s' && DevDock.tab === 'containers') render(); });
+  // a picker that had focus kept its old options: show the latest once focus leaves the bar
+  view.addEventListener('focusout', e => { if (e.target.closest?.('.k8s-bar') && !e.relatedTarget?.closest?.('.k8s-bar')) setTimeout(render); });
   const modeSwitch = () => kubectl() ? `<div class="seg" role="tablist" aria-label="Runtime">${[['docker', 'Docker'], ['k8s', 'Kubernetes']].map(([k, l]) =>
     `<button role="tab" aria-selected="${state.mode === k}" class="${state.mode === k ? 'active' : ''}" onclick="DevDockViews.containers.setMode('${k}')">${l}</button>`).join('')}</div>` : '';
-  const ago = ts => ts ? `<span title="${esc(new Date(ts).toLocaleString())}">${timeAgo(Date.parse(ts))}</span>` : '<span class="code">—</span>';
+  const ago = ts => created(ts && Date.parse(ts));
   const kTable = (head, rows, none) => rows.length ? `<div class="scroll"><table class="img-table"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<div class="empty-view">${none}</div>`;
   function renderK8s(stats, tools) {
     const k = DevDock.sourceData.k8s;
@@ -509,7 +511,8 @@
   DevDockViews.containers = {
     stopK8s,
     leave() { cleanupOpen = false; probed = false; watch(); },
-    setMode(m) { state.mode = m; save(); render(); watch(); },
+    setMode(m) { state.mode = m; save(); render(); },
+    k8sMode: () => state.mode === 'k8s',
     select(s) { watch(s); },
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },

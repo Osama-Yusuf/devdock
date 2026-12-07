@@ -1558,7 +1558,8 @@
     };
     function handleSourceData(m) {
       DevDock.sourceData[m.id] = m.data;
-      if (m.id === DevDock.tab) renderActiveView(true);
+      // k8s data belongs to the Containers tab's Kubernetes mode
+      if (m.id === DevDock.tab || m.id === 'k8s' && DevDock.tab === 'containers' && DevDockViews.containers?.k8sMode()) renderActiveView(true);
       document.dispatchEvent(new CustomEvent('devdock:source', { detail: m.id }));
     }
 

@@ -111,6 +111,7 @@ impl Sources {
             "sessions" | "coding" => 2000,
             "apps" | "machines" => 3000,
             "containers" | "home" => 5000,
+            "k8s" => if self.k8s.backing_off() { 30_000 } else { 5000 },
             "agents" => if self.agents.any_running() { 1000 } else { 5000 },
             "limits" => 5 * 60_000,
             "jobs" => 60_000, // the server can't tell which tab a page shows

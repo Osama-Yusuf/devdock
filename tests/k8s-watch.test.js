@@ -41,3 +41,24 @@ test('k8s watch is a lease renewed only while Kubernetes mode is on screen', () 
   ctx.document.visibilityState = 'hidden'; listeners.visibilitychange();
   assert.equal(last(), false);
 });
+
+test('k8s view keeps its pickers while one has focus', () => {
+  const view = { html: '' };
+  const ctx = {
+    DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [], deployments: [] } } },
+    DevDockViews: {}, localStorage: { getItem: () => JSON.stringify({ mode: 'k8s' }), setItem() {} },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener() {} },
+    searchInput: { value: '' }, sourceAction: () => Promise.resolve({}), esc: s => String(s), timeAgo: () => '', setViewResult() {},
+    setInterval: () => 1, clearInterval() {},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8'), ctx);
+  ctx.DevDockViews.containers.render();
+  assert.match(view.html, /k8s-bar/);
+  view.html = 'kept';
+  ctx.document.activeElement = { closest: sel => sel === '.k8s-bar' };
+  ctx.DevDockViews.containers.render();
+  assert.equal(view.html, 'kept');
+  ctx.document.activeElement = { closest: () => null };
+  ctx.DevDockViews.containers.render();
+  assert.match(view.html, /k8s-bar/);
+});

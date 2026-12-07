@@ -223,10 +223,12 @@
   const ago = ts => ts ? `<span title="${esc(new Date(ts).toLocaleString())}">${timeAgo(Date.parse(ts))}</span>` : '<span class="code">—</span>';
   const kTable = (head, rows, none) => rows.length ? `<div class="scroll"><table class="img-table"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<div class="empty-view">${none}</div>`;
   function renderK8s(stats, tools) {
+    // an open context or namespace picker would close under a re-render: wait for the next update
+    if (document.activeElement?.closest?.('.k8s-bar')) return;
     const k = DevDock.sourceData.k8s;
     stats.html = tools.html = '';
     const opt = (v, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(v)}</option>`;
-    const bar = `<div class="subbar">${modeSwitch()}
+    const bar = `<div class="subbar k8s-bar">${modeSwitch()}
       ${k.contexts?.length ? `<select class="filter-select" aria-label="Context" onchange="DevDockViews.containers.select({ context: this.value })">${k.contexts.map(c => opt(c.name, k.context)).join('')}</select>` : ''}
       ${k.context ? (k.namespaces ? `<select class="filter-select" aria-label="Namespace" onfocus="DevDockViews.containers.select({ refresh: true })" onchange="DevDockViews.containers.select({ namespace: this.value })">${[...new Set([k.namespace, ...k.namespaces])].map(n => opt(n, k.namespace)).join('')}</select>`
         : `<input class="filter-select" aria-label="Namespace" value="${esc(k.namespace)}" title="${esc(k.nsError || '')}" onchange="DevDockViews.containers.select({ namespace: this.value })">`) : ''}

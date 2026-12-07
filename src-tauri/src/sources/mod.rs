@@ -16,6 +16,7 @@ mod focus;
 pub mod containers;
 pub mod home;
 pub mod jobs;
+pub mod k8s;
 pub mod limits;
 pub mod machines;
 pub mod sessions;
@@ -24,7 +25,7 @@ pub mod dupes;
 pub mod uninstall;
 pub mod worktrees;
 
-pub const IDS: [&str; 10] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage", "jobs"];
+pub const IDS: [&str; 11] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage", "jobs", "k8s"];
 
 /// A command to run in DevDock's terminal (or Terminal.app)
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -51,8 +52,9 @@ pub struct Sources {
     pub machines: machines::Machines,
     pub storage: storage::Storage,
     pub jobs: jobs::Jobs,
+    pub k8s: k8s::K8s,
     latest: Mutex<HashMap<&'static str, Arc<str>>>,
-    pokes: [Notify; 10],
+    pokes: [Notify; 11],
 }
 
 fn idx(id: &str) -> Option<usize> { IDS.iter().position(|x| *x == id) }
@@ -70,6 +72,7 @@ impl Sources {
             "machines" => self.machines.scan(c).await,
             "storage" => self.storage.scan(c).await,
             "jobs" => self.jobs.scan(c).await,
+            "k8s" => self.k8s.scan(c).await,
             _ => Err(ApiErr::gone("Unknown source")),
         }
     }
@@ -85,10 +88,11 @@ impl Sources {
             "machines" => self.machines.action(c, name, p).await,
             "storage" => self.storage.action(c, name, p).await,
             "jobs" => self.jobs.action(c, name, p).await,
+            "k8s" => self.k8s.action(c, name, p).await,
             _ => Err(ApiErr::gone("Unknown action")),
         };
         // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs") { self.poke(id); }
+        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs" || id == "k8s" && !self.k8s.wake.swap(false, std::sync::atomic::Ordering::Relaxed)) { self.poke(id); }
         r
     }
 
@@ -107,6 +111,7 @@ impl Sources {
             "sessions" | "coding" => 2000,
             "apps" | "machines" => 3000,
             "containers" | "home" => 5000,
+            "k8s" => if self.k8s.backing_off() { 30_000 } else { 5000 },
             "agents" => if self.agents.any_running() { 1000 } else { 5000 },
             "limits" => 5 * 60_000,
             "jobs" => 60_000, // the server can't tell which tab a page shows
@@ -147,6 +152,8 @@ impl Sources {
                 continue;
             }
             self.poll(c, id).await;
+            // k8s spawns kubectl only while a page shows it: otherwise sleep until a watch pokes it
+            if id == "k8s" && !self.k8s.live() { self.pokes[i].notified().await; continue; }
             tokio::select! {
                 _ = tokio::time::sleep(self.interval(id)) => {}
                 _ = self.pokes[i].notified() => {}

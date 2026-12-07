@@ -294,10 +294,22 @@ test('a kubeconfig that fails to resolve shows the config card; notfound drops s
   t.v.setMode('k8s'); await tick();
   assert.match(t.view.html, /k8s-fail-config/);
   t.ctx.respond = answer(); t.v.refreshK8s(); await tick();
-  assert.equal(t.fetches().at(-1).refresh, true, 'Retry asks for a fresh read');
+  assert.equal(t.fetches().at(-1).retry, true, 'Retry after a failure rereads the kubeconfig');
+  t.v.refreshK8s(); await tick();
+  assert.equal(t.fetches().at(-1).retry, undefined, 'a plain Refresh does not');
   assert.match(t.view.html, /web-1/, 'recovers');
   t.ctx.respond = answer({ rows: [], fail: { kind: 'notfound', title: 'Not found', detail: 'x', hint: '', raw: 'x' } });
   t.v.refreshK8s(); await tick();
   assert.match(t.view.html, /k8s-fail-notfound/);
   assert.doesNotMatch(t.view.html, /k8s-stale|web-1/);
+});
+
+test('the scan-level config card shows, and its Retry spins and disables', async () => {
+  const t = load();
+  Object.assign(t.ctx.DevDock.sourceData.k8s, { contexts: [], fail: { kind: 'config', title: 'Kubeconfig problem', detail: 'yaml: line 3', hint: 'Check', raw: 'error loading config\nyaml: line 3' } });
+  let done; t.ctx.respond = () => new Promise(r => { done = r; });
+  t.v.setMode('k8s');
+  assert.match(t.view.html, /k8s-fail-config/);
+  assert.match(t.view.html, /k8s-retry spinning"[^>]*disabled/);
+  done({}); await tick();
 });

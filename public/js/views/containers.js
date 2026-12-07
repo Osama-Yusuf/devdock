@@ -235,7 +235,7 @@
   async function fetchK8s(extra = {}) {
     const want = { kind, context: page.context, namespace: page.namespace, ...extra };
     pending++; view.querySelector?.('.k8s-refresh')?.classList?.add('spinning');
-    if (!ss && (cur()?.fail || cfgFail)) render(); // Retry spins and disables until the answer
+    if (!ss && (cur()?.fail || cfgFail || kv().fail)) render(); // Retry spins and disables until the answer
     let r;
     try { r = await sourceAction('k8s', 'fetch', want, () => {}); } finally { pending--; }
     cfgFail = r?.kind && !r.context && r.fail ? r.fail : null; // no context resolved: the kubeconfig itself failed
@@ -249,7 +249,8 @@
     }
     if (!ss) render(); else if (!pending) view.querySelector?.('.k8s-refresh')?.classList?.remove('spinning');
   }
-  const refreshK8s = () => fetchK8s({ refresh: true });
+  // a Retry after a failure also rereads the kubeconfig; a plain Refresh doesn't
+  const refreshK8s = () => fetchK8s({ refresh: true, ...(cur()?.fail || cfgFail || kv().fail ? { retry: true } : {}) });
   function setKind(k) {
     if (!KLABEL[k] || k === kind) return;
     det = null; // a type shortcut leaves the detail
@@ -426,7 +427,7 @@
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
       <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
-      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && c.rows.length + !c.fail ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
+      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && (c.rows.length > 0 || !c.fail) ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
 
   // ── a failed kubectl, drawn: an icon per kind, what happened, what to do, the raw stderr on demand ──
   const FICON = {
@@ -481,7 +482,7 @@
     const keep = ss && view.querySelector?.('.k8s-body');
     const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
     if (cfgFail && !c) { setViewResult(0, 0); return show(errCard(cfgFail)); }
-    if (k.error && !k.contexts?.length) return setViewResult(0, 0), show(errCard({ kind: 'config', title: 'Kubeconfig problem', detail: k.error, hint: 'Check ~/.kube/config (or KUBECONFIG).', raw: k.error }));
+    if (k.fail && !k.contexts?.length && !c) { setViewResult(0, 0); return show(errCard(k.fail)); }
     if (!c) return show(skeleton());
     if (c.fail && !c.rows.length) { setViewResult(0, 0); return show(errCard(c.fail)); }
     const q = searchInput.value.trim().toLowerCase();
@@ -763,9 +764,10 @@
     const d = det; if (!d) return;
     const body = { context: d.context, namespace: d.namespace, kind: d.kind, name: d.name, view: tab };
     if (tab === 'logs') Object.assign(body, { container: d.container, previous: d.previous });
+    const prev = d.req[tab], was = d.data[tab];
     const token = d.req[tab] = JSON.stringify(body);
-    const was = d.data[tab];
-    d.data[tab] = was?.error ? { ...was, retrying: true } : { loading: true }; // a Retry keeps the card, spinning
+    // the same request again (Retry) keeps its card, spinning; another container or run starts clean
+    d.data[tab] = was?.error && prev === token ? { ...was, retrying: true } : { loading: true };
     if (det === d && d.tab === tab) render();
     let error;
     const r = await sourceAction('k8s', 'object', body, e => { error = e; });

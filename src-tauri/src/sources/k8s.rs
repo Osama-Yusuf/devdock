@@ -191,10 +191,13 @@ pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
 #[derive(PartialEq, Debug)]
 enum Fail { Timeout, Missing, Forbidden, Config, Unreachable, Network, Auth, NotFound }
 
-/// One reading of a failed kubectl, for both the message and the 30s backoff
+/// One reading of a failed kubectl: the server's own reason first, then keywords
 fn classify(o: &crate::util::Out) -> Option<Fail> {
     let e = o.stderr.trim();
     let has = |ws: &[&str]| ws.iter().any(|w| e.contains(w));
+    // "Error from server (Reason): …" is kubectl relaying the API's verdict: trust it over any keyword
+    let reason = e.split("Error from server (").nth(1).and_then(|r| r.split(')').next());
+    if let Some(f) = match reason { Some("NotFound") => Some(Fail::NotFound), Some("Forbidden") => Some(Fail::Forbidden), Some("Unauthorized") => Some(Fail::Auth), Some("Timeout" | "ServerTimeout") => Some(Fail::Timeout), _ => None } { return Some(f); }
     if e == "timed out" || (o.code == -1 && e.is_empty()) { Some(Fail::Timeout) }
     else if o.code == -1 && has(&["No such file", "not found"]) { Some(Fail::Missing) }
     // a failing exec plugin comes wrapped in "Unable to connect to the server: getting credentials: exec: …"
@@ -206,7 +209,7 @@ fn classify(o: &crate::util::Out) -> Option<Fail> {
     else if has(&["context deadline exceeded", "Client.Timeout exceeded", "TLS handshake timeout"]) { Some(Fail::Timeout) }
     else if has(&["i/o timeout", "connection refused"]) { Some(Fail::Unreachable) }
     else if has(&["Unable to connect", "x509", "no such host", "proxyconnect", "proxy"]) { Some(Fail::Network) }
-    else if has(&["(NotFound)", "doesn't have a resource type", "not found"]) { Some(Fail::NotFound) }
+    else if has(&["(NotFound)", "doesn't have a resource type", "not found", "is not valid for pod"]) { Some(Fail::NotFound) }
     else if o.code == -1 { Some(Fail::Timeout) } else { None }
 }
 
@@ -219,12 +222,18 @@ fn fail(o: &crate::util::Out, on: &str) -> Value {
     let has = |w: &str| e.contains(w);
     let on = if on.is_empty() { "the cluster" } else { on };
     // the last line that says something: klog noise and Warnings are skipped
-    let detail = e.lines().map(str::trim).filter(|l| !l.is_empty() && !klog(l) && !l.starts_with("Warning:")).last().filter(|l| *l != "timed out").unwrap_or(if classify(o) == Some(Fail::Timeout) { "kubectl timed out" } else { "" });
+    let lines: Vec<&str> = e.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let said: Vec<&str> = lines.iter().copied().filter(|l| !klog(l) && !l.starts_with("Warning:")).collect();
+    // a wrapped exec plugin: its own last line ("Token has expired…") says more than kubectl's wrapper
+    let plugin = if has("exec:") { said.iter().rev().find(|l| !l.contains("getting credentials") && !l.contains("Unable to connect")).copied() } else { None };
+    let detail = plugin.or(said.last().copied()).or(lines.last().copied()).filter(|l| *l != "timed out").unwrap_or(if classify(o) == Some(Fail::Timeout) { "kubectl timed out" } else { "" });
     let (kind, title, hint) = match classify(o) {
         Some(Fail::Missing) => ("kubectl_missing", "kubectl isn't installed".into(), "Install it with brew install kubectl, then Retry.".into()),
         Some(Fail::Forbidden) => ("forbidden", "No access".into(), "Your user can't list this here. Ask for RBAC access, or pick another namespace.".into()),
         Some(Fail::Config) => ("config", "Kubeconfig problem".into(), "Check ~/.kube/config (or KUBECONFIG) for this context.".into()),
         Some(Fail::Auth) => ("auth", format!("Couldn't sign in to {on}"), if has("exec") { "The credentials plugin failed. Sign in again, then Retry." } else { "Your token was rejected or has expired. Sign in again, then Retry." }.into()),
+        Some(Fail::NotFound) if has("previous terminated container") => ("notfound", "No previous container".into(), "It hasn't restarted, so there are no earlier logs.".into()),
+        Some(Fail::NotFound) if has("is not valid for pod") || (has("container") && has("not found")) => ("notfound", "Container not found".into(), "Pick another container from the list.".into()),
         Some(Fail::NotFound) => ("notfound", "Not found".into(), "It may have been deleted, or this cluster doesn't serve that type.".into()),
         Some(Fail::Timeout) => ("timeout", format!("{on} didn't answer in time"), "The API server is slow, or off your VPN. Retry in a moment.".into()),
         Some(Fail::Unreachable) => ("network", format!("Can't reach {on}"), "Check your VPN. Private endpoints (like EKS) need it.".into()),
@@ -242,7 +251,15 @@ fn fail(o: &crate::util::Out, on: &str) -> Value {
 fn err(o: &crate::util::Out) -> String { let f = fail(o, ""); format!("{}: {}", f["title"].as_str().unwrap_or(""), f["detail"].as_str().unwrap_or("")) }
 
 /// A kubeconfig that couldn't be read or has no such context, as a card
-fn config_fail(e: &str) -> Value { json!({ "kind": "config", "title": "Kubeconfig problem", "detail": e, "hint": "Check ~/.kube/config (or KUBECONFIG), then Retry.", "raw": e }) }
+/// kubectl config view's raw stderr goes through as is; a timeout or missing kubectl keeps its own kind
+fn config_fail(o: &crate::util::Out) -> Value {
+    let mut f = fail(o, "");
+    if !matches!(f["kind"].as_str(), Some("timeout" | "kubectl_missing")) {
+        f["kind"] = json!("config"); f["title"] = json!("Kubeconfig problem"); f["hint"] = json!("Check ~/.kube/config (or KUBECONFIG), then Retry.");
+    }
+    f
+}
+fn no_contexts() -> Value { config_fail(&crate::util::Out { code: 1, stderr: "No contexts in your kubeconfig".into(), ..Default::default() }) }
 
 /// Describe, YAML and logs stop here: enough to read, not enough to choke the page
 const MAX_TEXT: usize = 1 << 20;
@@ -323,14 +340,14 @@ impl K8s {
         b.1.clone()
     }
 
-    async fn config(&self, kc: &str) -> Result<(Vec<Value>, String), String> {
+    async fn config(&self, kc: &str) -> Result<(Vec<Value>, String), Value> {
         let mtimes: Vec<_> = kubeconfigs().iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect();
         {
             let c = self.cfg.lock().unwrap();
             if c.mtimes == mtimes && !c.contexts.is_empty() { return Ok((c.contexts.clone(), c.current.clone())); }
         }
         let o = run(kc, &["config", "view", "-o", "json"], T).await;
-        if o.code != 0 { return Err(err(&o)); }
+        if o.code != 0 { return Err(config_fail(&o)); }
         let (list, cur) = contexts(&serde_json::from_str(&o.stdout).unwrap_or(Value::Null), &aws_config());
         *self.cfg.lock().unwrap() = Cfg { mtimes, contexts: list.clone(), current: cur.clone() };
         self.ns.lock().unwrap().clear(); // a changed kubeconfig may mean other clusters
@@ -353,16 +370,16 @@ impl K8s {
         if c.demo { let d = crate::demo::get("k8s"); return Ok(json!({ "kubectl": true, "demo": true, "contexts": d["contexts"], "current": d["context"] })); }
         let Some(kc) = self.kubectl() else { return Ok(json!({ "kubectl": false })) };
         Ok(match self.config(&kc).await {
-            Ok((list, cur)) if list.is_empty() => json!({ "kubectl": true, "contexts": [], "current": cur, "error": "No contexts in your kubeconfig" }),
+            Ok((list, cur)) if list.is_empty() => { let f = no_contexts(); json!({ "kubectl": true, "contexts": [], "current": cur, "error": f["detail"], "fail": f }) }
             Ok((list, cur)) => json!({ "kubectl": true, "contexts": list, "current": cur }),
-            Err(e) => json!({ "kubectl": true, "contexts": [], "error": e }),
+            Err(f) => json!({ "kubectl": true, "contexts": [], "error": f["detail"], "fail": f }),
         })
     }
 
     /// The context asked for if it exists, else the kubeconfig's current one, else the first
-    async fn resolve(&self, kc: &str, want: &str) -> Result<(String, String), String> {
+    async fn resolve(&self, kc: &str, want: &str) -> Result<(String, String), Value> {
         let (list, cur) = self.config(kc).await?;
-        if list.is_empty() { return Err("No contexts in your kubeconfig".into()); }
+        if list.is_empty() { return Err(no_contexts()); }
         let ctx = [want, cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
         let ns = list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string();
         Ok((ctx, ns))
@@ -372,10 +389,10 @@ impl K8s {
     async fn fetch(&self, kc: &str, p: &Value) -> Value {
         let at = now_ms();
         let (kind, cluster, f) = KINDS.iter().find(|k| p["kind"] == k.0).copied().unwrap_or(KINDS[0]);
-        if p["refresh"] == true { self.cfg.lock().unwrap().mtimes.clear(); } // Retry reads the kubeconfig again
+        if p["retry"] == true { self.cfg.lock().unwrap().mtimes.clear(); } // a Retry after a failure reads the kubeconfig again
         let (ctx, default_ns) = match self.resolve(kc, p["context"].as_str().unwrap_or("")).await {
             Ok(x) => x,
-            Err(e) => return json!({ "kind": kind, "context": p["context"], "namespace": p["namespace"], "rows": [], "at": at, "fail": config_fail(&e) }),
+            Err(e) => return json!({ "kind": kind, "context": p["context"], "namespace": p["namespace"], "rows": [], "at": at, "fail": e }),
         };
         let ns = p["namespace"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(String::from).unwrap_or(default_ns);
         if p["refresh"] == true { self.ns.lock().unwrap().remove(&ctx); }
@@ -427,7 +444,7 @@ impl K8s {
         if view == "logs" && kind != "pods" { return Err(ApiErr::bad("Only pods have logs")); }
         if c.demo { return Ok(demo_object(kind, name, view)); }
         let kc = self.kubectl().ok_or_else(|| ApiErr::bad("The kubectl command isn't installed"))?;
-        self.config(&kc).await.map_err(ApiErr::bad)?;
+        self.config(&kc).await.map_err(|f| ApiErr::bad(f["detail"].as_str().unwrap_or("Kubeconfig problem").to_string()))?;
         self.known_ctx(ctx)?; // no scan_lock: one object read is small and never waits on a list scan
         let mut base = vec!["--context".to_string(), ctx.into()];
         if !cluster { base.extend(["-n".into(), ns.into()]); }
@@ -486,7 +503,7 @@ impl K8s {
                 let Some(kc) = self.kubectl() else { return Ok(json!({ "error": "kubectl not found" })) };
                 let _one = self.scan_lock.lock().await;
                 if name == "fetch" { return Ok(self.fetch(&kc, p).await); }
-                let ctx = match self.resolve(&kc, p["context"].as_str().unwrap_or("")).await { Ok(x) => x.0, Err(e) => return Ok(json!({ "nsError": e })) };
+                let ctx = match self.resolve(&kc, p["context"].as_str().unwrap_or("")).await { Ok(x) => x.0, Err(f) => return Ok(json!({ "nsError": f["detail"] })) };
                 self.ns.lock().unwrap().remove(&ctx);
                 Ok(match self.namespaces(&kc, &ctx).await { Ok(n) => json!({ "namespaces": n }), Err(e) => json!({ "namespaces": null, "nsError": e }) })
             }
@@ -596,7 +613,7 @@ mod tests {
         // a wrapped exec plugin: the plugin's own line comes first
         let a = f(1, "Error when retrieving token from sso: Token has expired and refresh failed\nUnable to connect to the server: getting credentials: exec: executable aws failed with exit code 255");
         assert_eq!((a["kind"].as_str(), a["title"].as_str()), (Some("auth"), Some("Couldn't sign in to prod")));
-        assert_eq!(a["detail"], "Unable to connect to the server: getting credentials: exec: executable aws failed with exit code 255");
+        assert_eq!(a["detail"], "Error when retrieving token from sso: Token has expired and refresh failed", "the plugin's own words");
         assert_eq!(k(1, "Unable to connect to the server: getting credentials: exec: executable kubelogin not found"), "auth");
         assert_eq!(k(1, "error: You must be logged in to the server (Unauthorized)"), "auth");
         assert_eq!(k(1, "Error from server (Forbidden): pods is forbidden: User \"dev@acme.com\" cannot list resource \"pods\" in API group \"\" in the namespace \"kube-system\""), "forbidden");
@@ -607,6 +624,24 @@ mod tests {
         assert_eq!(k(-1, "No such file or directory (os error 2)"), "kubectl_missing");
         let o = f(1, "");
         assert_eq!((o["kind"].as_str(), o["detail"].as_str()), (Some("other"), Some("kubectl exited with 1")));
+    }
+
+    #[test]
+    fn server_reasons_win_over_keywords() {
+        let f = |stderr: &str| fail(&crate::util::Out { code: 1, stderr: stderr.into(), ..Default::default() }, "");
+        let k = |stderr: &str| f(stderr)["kind"].as_str().unwrap().to_string();
+        assert_eq!(k("Error from server (NotFound): pods \"kube-proxy-abc\" not found"), "notfound", "proxy in the name is no network error");
+        assert_eq!(k("Error from server (NotFound): secrets \"default-token-x\" not found"), "notfound", "token in the name is no auth error");
+        assert_eq!(k("Error from server (Unauthorized): the server has asked for the client to provide credentials"), "auth");
+        assert_eq!(k("Error from server (Timeout): the server was unable to return a response in the time allotted"), "timeout");
+        assert_eq!(k("Error from server (Forbidden): pods \"x\" is forbidden"), "forbidden");
+        let p = f("Error from server (BadRequest): previous terminated container \"app\" in pod \"web-1\" not found");
+        assert_eq!(format!("{}: {}", p["title"].as_str().unwrap(), p["hint"].as_str().unwrap()), "No previous container: It hasn't restarted, so there are no earlier logs.");
+        assert_eq!(f("Error from server (BadRequest): container sidecar is not valid for pod web-1")["title"], "Container not found");
+        assert_eq!(f("Warning: only a warning")["detail"], "Warning: only a warning", "all filtered: the last raw line");
+        let c = config_fail(&crate::util::Out { code: 1, stderr: "error: error loading config file \"/x\": yaml: line 3\nmore context".into(), ..Default::default() });
+        assert_eq!((c["kind"].as_str(), c["title"].as_str(), c["raw"].as_str()), (Some("config"), Some("Kubeconfig problem"), Some("error: error loading config file \"/x\": yaml: line 3\nmore context")));
+        assert_eq!(c["detail"], "more context");
     }
 
     #[test]

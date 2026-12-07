@@ -238,22 +238,22 @@
     </td></tr>`;
   }
 
-  // what a job offers, for both its ⋯ menu and its open detail: [label, onclick, class]
+  // what a job offers, for both its ⋯ menu and its open detail: [label, onclick, class, data-v].
+  // The id rides in data-id, never inside the script.
   function actionsOf(j) {
-    // a JS string literal; actBtn escapes it once for the attribute
-    const id = `'${String(j.id).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-    const a = (act, l, cls = '') => [l, `DevDockViews.jobs.act(${id},'${act}')`, cls];
+    const a = (act, l, cls = '') => [l, `DevDockViews.jobs.act(this.dataset.id,'${act}')`, cls];
     return [
-      editable(j) && [`Edit`, `DevDockViews.jobs.edit(${id})`],
+      editable(j) && ['Edit', 'DevDockViews.jobs.edit(this.dataset.id)'],
       editable(j) && (j.loaded === false ? a('enable', 'Enable') : a('disable', 'Disable')),
       editable(j) && j.kind === 'launchd' && j.loaded && a('run', 'Run now'),
-      j.kind === 'launchd' && j.path && ['Show plist in Finder', `DevDockViews.jobs.reveal(${id})`],
+      j.kind === 'launchd' && j.path && ['Show plist in Finder', 'DevDockViews.jobs.reveal(this.dataset.id)'],
       ['Copy label', `copyText(this.dataset.v, 'Label')`, '', j.label],
       j.program && ['Copy command', `copyText(this.dataset.v, 'Command')`, '', commandOf(j).text],
       editable(j) && a('delete', 'Delete', 'danger'),
-    ].filter(Boolean);
+    ].filter(Boolean).map(x => Object.assign(x, { id: j.id }));
   }
-  const actBtn = ([l, on, cls = '', v], base = '') => `<button class="${base} ${cls}" onclick="${escape(on)}"${v != null ? ` data-v="${escape(v)}"` : ''}>${l}</button>`;
+  const actBtn = (x, base = '') => { const [l, on, cls = '', v] = x;
+    return `<button class="${base} ${cls}" onclick="${escape(on)}" data-id="${escape(x.id)}"${v != null ? ` data-v="${escape(v)}"` : ''}>${l}</button>`; };
 
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {

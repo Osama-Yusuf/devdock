@@ -727,7 +727,7 @@
     // the overview names the containers: a logs tab with none picked takes the first
     if (tab === 'overview' && !d.container && d.kind === 'pods') {
       d.container = containersOf(r?.object)[0]?.name || '';
-      if (d.container && d.data.logs?.error) loadDetail('logs');
+      if (d.container && d.data.logs) loadDetail('logs'); // it went out before the containers were known
     }
     if (d.tab === tab || tab === 'overview') render();
   }
@@ -748,6 +748,8 @@
   }
   const containersOf = o => (o?.spec?.containers || o?.spec?.template?.spec?.containers || o?.spec?.jobTemplate?.spec?.template?.spec?.containers || []);
   const kvChips = m => m && Object.keys(m).length ? Object.entries(m).map(([k, v]) => `<span class="chip chip-mux" title="${esc(k)}=${esc(v)}">${esc(k)}=${esc(v)}</span>`).join(' ') : '<span class="code">—</span>';
+  // keys only: values are in YAML (a Secret's come back masked)
+  const keySizes = o => Object.entries(o.data).map(([k, v]) => `<span class="chip chip-mux">${esc(k)}${o.kind === 'Secret' ? '' : ` · ${String(v).length} B`}</span>`).join(' ');
   function overviewHTML(r) {
     const o = r.object || {}, m = o.metadata || {}, spec = o.spec || {};
     const row = (k, v) => v ? `<div><span>${k}</span><div>${v}</div></div>` : '';
@@ -759,7 +761,7 @@
     const owner = (m.ownerReferences || []).map(x => `${x.kind}/${x.name}`).join(', ');
     const evs = (r.events || []).length ? `<table class="img-table"><tbody>${r.events.map(e => `<tr><td>${pill(e.type, e.type === 'Normal' ? 'ok' : 'warn')}</td><td>${esc(e.reason || '')}</td><td>${esc(e.message || '')}</td><td class="mono">${age(e.age)}</td></tr>`).join('')}</tbody></table>` : '<span class="code">No recent events</span>';
     return `<div class="app-facts k8s-facts">${row('Kind', esc(o.kind || det.kind))}${row('Namespace', esc(m.namespace || ''))}${row('Created', esc(m.creationTimestamp || ''))}${row('Owner', esc(owner))}
-      ${row('Labels', kvChips(m.labels))}${row('Annotations', ann)}${row('Conditions', conds)}${row('Containers', cts)}${row('Ports', ports)}${row('Selector', sel ? kvChips(sel) : '')}${row('Data', o.data ? kvChips(o.data) : '')}</div>
+      ${row('Labels', kvChips(m.labels))}${row('Annotations', ann)}${row('Conditions', conds)}${row('Containers', cts)}${row('Ports', ports)}${row('Selector', sel ? kvChips(sel) : '')}${row('Data', o.data ? keySizes(o) : '')}</div>
       <h4 class="k8s-h">Events</h4>${evs}`;
   }
   const logLines = (text, q) => { const lines = (text || '').split('\n'); q = q.trim().toLowerCase(); return q ? lines.filter(l => l.toLowerCase().includes(q)) : lines; };
@@ -780,8 +782,10 @@
       <span class="k8s-right"><button class="icon-btn k8s-refresh" title="Refresh" aria-label="Refresh" data-kd="refresh">${refreshIcon}</button></span></div>${logBar}<div class="k8s-dbody">${body}</div></div>`;
   }
   // a plain click opens a row; a drag, a text selection, a modifier or a button does not
-  let downAt = null;
+  // a single click, after a beat: a double-click selects text instead
+  let downAt = null, openTimer = 0;
   view.addEventListener('mousedown', e => { downAt = [e.clientX, e.clientY]; });
+  view.addEventListener('dblclick', () => clearTimeout(openTimer));
   view.addEventListener('click', e => {
     const kd = e.target.closest?.('[data-kd]');
     if (det && kd) {
@@ -795,8 +799,10 @@
     const row = e.target.closest?.('tr.k8s-row');
     if (!row || det || e.target.closest('button, a, input, .actions-cell')) return;
     const moved = downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4;
-    if (moved || e.metaKey || e.shiftKey || document.body?.classList?.contains('selecting') || String(window.getSelection?.() || '')) return;
-    openDetail(kind, row.dataset.kname);
+    clearTimeout(openTimer);
+    if (moved || e.detail > 1 || e.metaKey || e.shiftKey || document.body?.classList?.contains('selecting') || String(window.getSelection?.() || '')) return;
+    const name = row.dataset.kname;
+    openTimer = setTimeout(() => { if (!det && !String(window.getSelection?.() || '')) openDetail(kind, name); }, 250);
   });
   view.addEventListener('change', e => {
     const a = det && e.target.dataset?.kd;
@@ -812,17 +818,23 @@
     if (pre) pre.innerHTML = esc(logLines(det.data.logs?.text, det.q).join('\n'));
   });
   document.addEventListener('keydown', e => {
-    const modal = [...(document.querySelectorAll?.('.modal-overlay') || [])].some(m => m.offsetParent); // the page keeps hidden ones around
+    // keys.js's test: the page keeps hidden overlays around, an open one has display set
+    const modal = [...(document.querySelectorAll?.('.modal-overlay') || [])].some(m => m.style.display && m.style.display !== 'none');
     if (e.key !== 'Escape' || !det || DevDock.tab !== 'containers' || modal || document.querySelector?.('.actions-menu.open, #floatingMenu.open')) return;
-    if (e.target?.dataset?.kd === 'q' && det.q) return; // Esc in a filled filter is the input's own
-    e.preventDefault(); closeDetail(); e.stopImmediatePropagation();
+    e.preventDefault();
+    if (e.target?.dataset?.kd === 'q' && det.q) { // a filled filter clears first, the next Esc goes back
+      e.target.value = det.q = '';
+      const pre = view.querySelector('.k8s-pre');
+      if (pre) pre.innerHTML = esc(logLines(det.data.logs?.text, '').join('\n'));
+      return;
+    }
+    closeDetail(); e.stopImmediatePropagation();
   });
 
   // `kubectl logs -f` in DevDock's terminal, in the context and namespace on screen
   function k8sLogs(pod) {
-    // the detail view's container when it shows this pod, else every container (kubectl --all-containers)
-    const container = det?.name === pod ? det.container : '';
-    if (page.context) openSession({ kind: 'logs', context: page.context, namespace: page.namespace, pod, container }, `${pod} · logs`, 'k8s');
+    // every container, each line prefixed (sources/k8s.rs logs_args)
+    if (page.context) openSession({ kind: 'logs', context: page.context, namespace: page.namespace, pod }, `${pod} · logs`, 'k8s');
   }
 
   DevDockViews.containers = {

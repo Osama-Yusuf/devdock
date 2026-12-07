@@ -109,5 +109,5 @@ test('jobs default to your own; the system toggle brings the rest back', () => {
 
 test("a job id with a quote can't break out of its onclick", () => {
   const h = menuHTML({ id: "x'y", kind: 'cron', label: 'l', program: 'p' }, 0);
-  assert.match(h, /DevDockViews\.jobs\.edit\(&#39;x\\&#39;y&#39;\)/);
+  assert.match(h, /onclick="DevDockViews\.jobs\.edit\(this\.dataset\.id\)" data-id="x&#39;y"/);
 });

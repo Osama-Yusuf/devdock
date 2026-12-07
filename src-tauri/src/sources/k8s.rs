@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 const T: Duration = Duration::from_secs(8);
-/// describe and logs: run() gives up 3s after kubectl's --request-timeout=12s
-const SLOW: Duration = Duration::from_secs(15);
+/// describe (several API calls, each up to --request-timeout=12s) and logs
+const SLOW: Duration = Duration::from_secs(30);
 pub const CAP: usize = 500;
 const RECHECK_MS: i64 = 60_000;
 
@@ -213,12 +213,21 @@ pub fn mask_secret(v: &mut Value) {
     }
 }
 
+/// Safe unquoted in YAML: [A-Za-z0-9._/-] only, and never something a parser could read as a
+/// bool, null or number (so nothing that starts with a digit, a dot or a dash)
+fn plain(s: &str) -> bool {
+    let words = ["true", "false", "yes", "no", "on", "off", "y", "n", "null"];
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        && !s.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
+        && !words.contains(&s.to_ascii_lowercase().as_str())
+}
+
 /// JSON as block YAML, for reading. Strings that need it go JSON-quoted, which YAML reads the same.
 pub fn to_yaml(v: &Value) -> String {
     fn scalar(v: &Value) -> String {
         match v {
-            Value::String(s) if s.is_empty() || s.contains(['\n', ':', '#', '"', '\'', '{', '}', '[', ']', ',', '&', '*', '!', '|', '>', '%', '@', '`']) || s.trim() != s || s.parse::<f64>().is_ok() || ["true", "false", "null", "yes", "no", "~"].contains(&s.as_str()) => serde_json::to_string(s).unwrap_or_default(),
-            Value::String(s) => s.clone(),
+            Value::String(s) if plain(s) => s.clone(),
+            Value::String(s) => serde_json::to_string(s).unwrap_or_default(),
             Value::Object(_) => "{}".into(), Value::Array(_) => "[]".into(),
             x => x.to_string(),
         }
@@ -244,13 +253,18 @@ pub fn to_yaml(v: &Value) -> String {
     let mut out = String::new(); walk(v, 0, &mut out); out
 }
 
-/// `kubectl logs`: the last 500 lines, one container, this run or the one before. No -f: the page asks again.
-pub fn logs_args(ctx: &str, ns: &str, pod: &str, container: &str, previous: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["--context", ctx, "-n", ns, "logs", pod, "--tail=500", "--request-timeout=12s"].map(String::from).to_vec();
-    if !container.is_empty() { a.extend(["-c".into(), container.into()]); }
+/// `kubectl logs` for the page (the last 500 lines, asked again on Refresh) or a terminal (follow).
+/// No container named: every container, each line prefixed.
+pub fn logs_args(ctx: &str, ns: &str, pod: &str, container: &str, previous: bool, follow: bool) -> Vec<String> {
+    let mut a: Vec<String> = ["--context", ctx, "-n", ns, "logs", pod, "--tail=500"].map(String::from).to_vec();
+    a.push(if follow { "-f".into() } else { "--request-timeout=12s".into() });
+    if container.is_empty() { a.extend(["--all-containers".into(), "--prefix".into()]); } else { a.extend(["-c".into(), container.into()]); }
     if previous { a.push("--previous".into()); }
     a
 }
+
+/// The Kind an object of each KINDS entry carries, for event lookups
+const SINGULAR: [&str; 12] = ["Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Service", "Ingress", "ConfigMap", "Secret", "Node", "Event"];
 
 impl K8s {
     /// kubectl's path, looked up again at most every minute (or after a probe)
@@ -345,8 +359,7 @@ impl K8s {
         self.known_ctx(ctx)?;
         if ![ns, pod].iter().all(|x| crate::sources::containers::k8s_name(x)) || !(ct.is_empty() || crate::sources::containers::k8s_name(ct)) { return Err(ApiErr::bad("Unexpected pod name")); }
         let kc = self.kubectl().ok_or_else(|| ApiErr::bad("The kubectl command isn't installed"))?;
-        let mut args = ["--context", ctx, "-n", ns, "logs", "-f", pod, "--tail=500"].map(String::from).to_vec();
-        if ct.is_empty() { args.extend(["--all-containers".into(), "--prefix".into()]); } else { args.extend(["-c".into(), ct.into()]); }
+        let args = logs_args(ctx, ns, pod, ct, false, true);
         Ok(Some(super::TermSpec { file: kc, args, keep: true, ..Default::default() }))
     }
 
@@ -355,7 +368,7 @@ impl K8s {
     async fn object(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
         let (ctx, ns, name, view) = (p.str_of("context"), p.str_of("namespace"), p.str_of("name"), p.str_of("view"));
         let (kind, cluster, _) = KINDS.iter().find(|k| p["kind"] == k.0).copied().ok_or_else(|| ApiErr::bad("Unknown kind"))?;
-        let names_ok = !name.is_empty() && !name.starts_with('-') && !name.contains(['/', ' ']) && !ctx.is_empty() && !ctx.starts_with('-') && (cluster || crate::sources::containers::k8s_name(ns));
+        let names_ok = crate::sources::containers::k8s_name(name) && (cluster || crate::sources::containers::k8s_name(ns));
         let container = p.str_of("container");
         if !names_ok || !(container.is_empty() || crate::sources::containers::k8s_name(container)) { return Err(ApiErr::bad("Unexpected name")); }
         if view == "logs" && kind != "pods" { return Err(ApiErr::bad("Only pods have logs")); }
@@ -368,22 +381,22 @@ impl K8s {
         let go = |extra: &[&str]| { let mut a = base.clone(); a.extend(extra.iter().map(|x| x.to_string())); a };
         let args = match view {
             "describe" => go(&["describe", kind, name, "--request-timeout=12s"]),
-            "logs" => logs_args(ctx, ns, name, container, p["previous"] == true),
+            "logs" => logs_args(ctx, ns, name, container, p["previous"] == true, false),
             "overview" | "yaml" => go(&["get", kind, name, "-o", "json", "--request-timeout=5s"]),
             _ => return Err(ApiErr::bad("Unknown view")),
         };
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        // describe and logs read more: kubectl's own timeout stays under ours so its message wins
-        let o = run(&kc, &a, if matches!(view, "describe" | "logs") { SLOW } else { T }).await;
+        // by kind too: a Deployment and its Service often share a name. Cluster-scoped objects log theirs in default.
+        let sel = format!("involvedObject.name={name},involvedObject.kind={}", SINGULAR[KINDS.iter().position(|k| k.0 == kind).unwrap_or(0)]);
+        let ev_args = ["--context", ctx, "-n", if cluster { "default" } else { ns }, "get", "events", "--field-selector", &sel, "-o", "json", "--request-timeout=5s"];
+        // describe makes several API calls, each up to --request-timeout=12s: it gets SLOW, the rest T
+        let main = run(&kc, &a, if matches!(view, "describe" | "logs") { SLOW } else { T });
+        let (o, ev) = if view == "overview" { tokio::join!(main, run(&kc, &ev_args, T)) } else { (main.await, crate::util::Out { code: 1, stdout: String::new(), stderr: String::new() }) };
         if o.code != 0 { return Ok(json!({ "error": err(&o) })); }
         if view == "describe" || view == "logs" { return Ok(json!({ "text": cap_text(o.stdout) })); }
         let mut v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
         mask_secret(&mut v);
         if view == "yaml" { return Ok(json!({ "text": cap_text(to_yaml(&v)) })); }
-        // by kind too: a Deployment and its Service often share a name. Cluster-scoped objects log theirs in default.
-        let sel = format!("involvedObject.name={name},involvedObject.kind={}", v["kind"].as_str().unwrap_or(""));
-        let ev_args = ["--context", ctx, "-n", if cluster { "default" } else { ns }, "get", "events", "--field-selector", &sel, "-o", "json", "--request-timeout=5s"];
-        let ev = run(&kc, &ev_args, T).await;
         let (mut events, _) = if ev.code == 0 { rows("events", event, serde_json::from_str(&ev.stdout).unwrap_or(Value::Null)) } else { (vec![], false) };
         events.truncate(20);
         Ok(json!({ "object": v, "events": events }))
@@ -419,7 +432,7 @@ impl K8s {
 /// Demo mode: one made-up object per row, so the detail view has something to show
 fn demo_object(kind: &str, name: &str, view: &str) -> Value {
     let k = KINDS.iter().position(|k| k.0 == kind).unwrap_or(0);
-    let singular = ["Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Service", "Ingress", "ConfigMap", "Secret", "Node", "Event"][k];
+    let singular = SINGULAR[k];
     let app = name.split('-').next().unwrap_or(name);
     let mut obj = json!({ "apiVersion": "v1", "kind": singular, "metadata": { "name": name, "namespace": "default", "labels": { "app": app }, "annotations": { "demo.devdock/note": "made up for the demo" }, "creationTimestamp": "2026-12-01T09:00:00Z" } });
     if kind == "pods" {
@@ -447,25 +460,33 @@ mod tests {
         mask_secret(&mut v);
         let y = to_yaml(&v);
         for s in ["aHVudGVyMg==", "YWRtaW4=", "plain"] { assert!(!y.contains(s), "{s} leaked:\n{y}"); }
-        assert!(y.contains("password: •••") && y.contains("token: •••") && y.contains("name: db"));
+        assert!(y.contains("password: \"•••\"") && y.contains("token: \"•••\"") && y.contains("name: db"));
         let mut cm = json!({ "kind": "ConfigMap", "data": { "a": "b" } });
         mask_secret(&mut cm);
         assert_eq!(cm["data"]["a"], "b", "only Secrets are masked");
     }
 
     #[test]
+    fn yaml_quotes_anything_a_parser_could_misread() {
+        for s in ["True", "0x1F", "1_000", "- x", "NULL", "on", ".5", "a: b", ""] { assert!(to_yaml(&json!({ "k": s })).starts_with("k: \""), "{s:?} left bare"); }
+        assert_eq!(to_yaml(&json!({ "k": "nginx/app-1.2_x" })), "k: nginx/app-1.2_x\n");
+    }
+
+    #[test]
     fn yaml_reads_like_kubectl() {
         let y = to_yaml(&json!({ "a": { "b": [ { "c": 1, "d": "x" }, "y" ], "e": {} }, "f": "1", "g": "line\nnext" }));
-        assert_eq!(y, "a:\n  b:\n  - c: 1\n    d: x\n  - y\n  e: {}\nf: \"1\"\ng: \"line\\nnext\"\n");
+        assert_eq!(y, "a:\n  b:\n  - c: 1\n    d: x\n  - \"y\"\n  e: {}\nf: \"1\"\ng: \"line\\nnext\"\n");
     }
 
     #[test]
     fn logs_args_carry_container_previous_and_tail() {
-        let a = logs_args("prod", "web", "api-1", "", false);
-        assert_eq!(a, ["--context", "prod", "-n", "web", "logs", "api-1", "--tail=500", "--request-timeout=12s"]);
-        let a = logs_args("prod", "web", "api-1", "envoy", true);
+        let a = logs_args("prod", "web", "api-1", "", false, false);
+        assert_eq!(a, ["--context", "prod", "-n", "web", "logs", "api-1", "--tail=500", "--request-timeout=12s", "--all-containers", "--prefix"]);
+        let a = logs_args("prod", "web", "api-1", "envoy", true, false);
         assert!(a.ends_with(&["-c".to_string(), "envoy".into(), "--previous".into()]));
-        assert!(!a.iter().any(|x| x == "-f"), "never streams");
+        assert!(!a.iter().any(|x| x == "-f"), "the page never streams");
+        let t = logs_args("prod", "web", "api-1", "envoy", false, true);
+        assert!(t.contains(&"-f".to_string()) && t.contains(&"--tail=500".to_string()) && !t.iter().any(|x| x.starts_with("--request-timeout")));
     }
 
     #[test]

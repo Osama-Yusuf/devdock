@@ -109,18 +109,17 @@
     return { text: a.length ? a.map(quote).join(' ') : j.program || '', editable: false };
   }
 
-  function form(j) {
-    const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
+  // the form's markup; esc comes from dashboard.js, a plain one for tests
+  const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  function formHTML(j, schedulers) {
+    const esc = escape;
     const p = Object.assign({ n: 15, minute: 0, time: '09:00', weekday: 1, expr: '0 * * * *' }, j ? fromSchedule(j) : { kind: 'daily' });
     const cmd = commandOf(j);
-    const el = document.createElement('div');
-    el.className = 'modal-overlay';
-    el.style.display = 'flex';
     const opt = (v, l, on) => `<option value="${v}"${on ? ' selected' : ''}>${l}</option>`;
-    el.html = `<form class="modal job-form" role="dialog" aria-label="${j ? 'Edit job' : 'New job'}">
+    return `<form class="modal job-form" role="dialog" aria-label="${j ? 'Edit job' : 'New job'}">
       <div class="modal-header"><div class="modal-title">${j ? 'Edit job' : 'New job'}</div><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
       ${j ? '' : `<label>Scheduler<select name="scheduler">${schedulers.map(x => opt(x, x === 'cron' ? 'cron (your crontab)' : 'launchd (a LaunchAgent)')).join('')}</select></label>`}
-      <label data-for="launchd">Label<input name="label" required pattern="[-A-Za-z0-9._]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
+      <label data-for="launchd">Label<input name="label" required pattern="[A-Za-z0-9._\\-]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
       <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(cmd.text)}"${cmd.editable ? '' : ' disabled title="Only a /bin/sh -c job\'s command can be edited here"'}></label>
       <label>Schedule<select name="kind">${p.kind === 'keep' ? opt('keep', `Keep: ${esc(schedule(j.schedule, j.scope))}`, true) : ''}${PRESETS.map(([k, l]) => opt(k, l, p.kind === k)).join('')}</select></label>
       <div class="job-when">
@@ -130,13 +129,23 @@
         <label data-kind="daily weekly">At<input name="time" type="time" value="${p.time}"></label>
         <label data-kind="cron">Expression<input name="expr" class="code" value="${esc(p.expr || '')}" placeholder="m h dom mon dow"></label>
       </div>
+      <div class="job-hint" data-for="cron">% is sent literally (DevDock writes it as \\% for cron).</div>
       <div class="job-form-err" role="alert"></div>
       <div class="modal-footer"><button type="button" class="btn-cancel" data-close>Cancel</button><button class="btn-primary">${j ? 'Save' : 'Create'}</button></div>
     </form>`;
+  }
+
+  function form(j) {
+    const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
+    const cmd = commandOf(j);
+    const el = document.createElement('div');
+    el.className = 'modal-overlay';
+    el.style.display = 'flex';
+    el.html = formHTML(j, schedulers);
     const f = el.querySelector('form');
     const scheduler = () => j ? j.kind : f.scheduler.value;
     const sync = () => {
-      f.querySelector('[data-for]').hidden = scheduler() !== 'launchd';
+      f.querySelectorAll('[data-for]').forEach(x => { x.hidden = scheduler() !== x.dataset.for; });
       f.label.required = !j && scheduler() === 'launchd';
       const shown = presetsFor(scheduler());
       for (const o of f.kind.options) if (o.value !== 'keep') o.hidden = !shown.includes(o.value);
@@ -160,7 +169,7 @@
       go.disabled = true;
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; });
       go.disabled = false;
-      if (ok) { close(); showToast(j ? 'Job saved' : 'Job created'); }
+      if (ok) { close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }
     };
     document.body.appendChild(el);
     sync();
@@ -258,7 +267,7 @@
     render();
   }
 
-  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

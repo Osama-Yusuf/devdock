@@ -79,3 +79,13 @@ test('each scheduler offers its own presets', () => {
   assert.deepEqual(presetsFor('launchd'), ['minutes', 'hourly', 'daily', 'weekly', 'login']);
   assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }).kind, 'keep');
 });
+
+const { formHTML } = require('../public/js/views/jobs.js');
+test('the label pattern renders as a valid regex', () => {
+  const html = formHTML(null, ['launchd', 'cron']);
+  const pat = html.match(/pattern="([^"]+)"/)[1];
+  assert.equal(pat, '[A-Za-z0-9._\\-]+');
+  const re = new RegExp(`^(?:${pat})$`, 'v');
+  assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
+  assert.match(html, /<option value="cron">cron \(your crontab\)/);
+});

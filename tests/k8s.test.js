@@ -73,7 +73,7 @@ test('one column spec renders every type, with counts only for types fetched', a
   v.setKind('services'); await tick();
   for (const h of ['Type', 'Cluster IP', 'External IP', 'Ports', 'Age']) assert.ok(view.html.includes(`>${h}</th>`), h);
   assert.match(view.html, /app=web/);
-  ctx.respond = answer({ rows: [], rowsError: 'x', fail: { kind: 'network', title: "Can't reach a", detail: 'dial tcp', hint: 'Check your VPN.', raw: 'dial tcp' } });
+  ctx.respond = answer({ rows: [], fail: { kind: 'network', title: "Can't reach a", detail: 'dial tcp', hint: 'Check your VPN.', raw: 'dial tcp' } });
   v.refreshK8s(); await tick();
   assert.equal(view.html.match(/couldn't refresh: Can't reach a/g).length, 1, 'one stale banner over the cached rows');
 });
@@ -86,7 +86,7 @@ const FAIL = {
 async function failing(f, contexts) {
   const t = load();
   if (contexts) t.ctx.DevDock.sourceData.k8s.contexts = contexts;
-  t.ctx.respond = answer({ rows: [], rowsError: f.detail, fail: f });
+  t.ctx.respond = answer({ rows: [], fail: f });
   t.v.setMode('k8s'); await tick();
   return t;
 }
@@ -96,7 +96,7 @@ test('a failed list with nothing cached draws the error card for its kind', asyn
   assert.match(view.html, /k8s-fail k8s-fail-network/);
   assert.match(view.html, /Can't reach a/);
   assert.match(view.html, /Check your VPN/);
-  assert.match(view.html, /<details class="k8s-fail-raw"><summary>Show details<\/summary><pre>E1207 noise/);
+  assert.match(view.html, /<details class="k8s-fail-raw"[^>]*><summary>Show details<\/summary><pre>E1207 noise/);
   assert.match(view.html, /class="btn-primary k8s-retry"/);
   assert.match(view.html, /Switch context/);
   assert.doesNotMatch(view.html, /Copy login command/, 'login only for auth');
@@ -113,7 +113,7 @@ test('a failed list with nothing cached draws the error card for its kind', asyn
 
 test('a failed refresh keeps the cached rows dimmed under a stale banner', async () => {
   const { v, view, ctx } = await open();
-  ctx.respond = answer({ rows: [], rowsError: 'x', fail: FAIL.network });
+  ctx.respond = answer({ rows: [], fail: FAIL.network });
   v.refreshK8s(); await tick();
   assert.match(view.html, /class="k8s-stale"/);
   assert.match(view.html, /Showing data from .* couldn't refresh: Can't reach a/);
@@ -129,7 +129,7 @@ test('Retry disables and spins while in flight, and never retries on its own', a
   let done; ctx.respond = () => new Promise(r => { done = r; });
   v.refreshK8s();
   assert.match(view.html, /k8s-retry spinning"[^>]*disabled/);
-  done(answer({ rows: [], rowsError: 'x', fail: FAIL.network })('fetch', { kind: 'pods' })); await tick();
+  done(answer({ rows: [], fail: FAIL.network })('fetch', { kind: 'pods' })); await tick();
   assert.doesNotMatch(view.html, /disabled/);
   assert.equal(fetches().length, 2);
   assert.equal(timers.size, 0, 'no automatic retry');
@@ -285,4 +285,19 @@ test('a plain click on a row opens its detail; a drag does not', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), { context: 'a', namespace: 'default', kind: 'pods', name: 'web-1', view: 'overview' });
   v.closeDetail();
   assert.equal(v.detailOpen(), null);
+});
+
+test('a kubeconfig that fails to resolve shows the config card; notfound drops stale rows', async () => {
+  const t = load();
+  const cfg = { kind: 'config', title: 'Kubeconfig problem', detail: 'error loading config file', hint: 'Check ~/.kube/config', raw: 'error loading config file' };
+  t.ctx.respond = (a, b) => a === 'fetch' ? { kind: b.kind, context: '', rows: [], at: Date.now(), fail: cfg } : {};
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-config/);
+  t.ctx.respond = answer(); t.v.refreshK8s(); await tick();
+  assert.equal(t.fetches().at(-1).refresh, true, 'Retry asks for a fresh read');
+  assert.match(t.view.html, /web-1/, 'recovers');
+  t.ctx.respond = answer({ rows: [], fail: { kind: 'notfound', title: 'Not found', detail: 'x', hint: '', raw: 'x' } });
+  t.v.refreshK8s(); await tick();
+  assert.match(t.view.html, /k8s-fail-notfound/);
+  assert.doesNotMatch(t.view.html, /k8s-stale|web-1/);
 });

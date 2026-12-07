@@ -313,3 +313,29 @@ test('the scan-level config card shows, and its Retry spins and disables', async
   assert.match(t.view.html, /k8s-retry spinning"[^>]*disabled/);
   done({}); await tick();
 });
+
+test('answers without a structured fail still get a card; scan fails over rows get the banner', async () => {
+  let t = load();
+  t.ctx.respond = () => ({ error: 'kubectl not found' });
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-kubectl_missing/);
+  t = load();
+  t.ctx.respond = () => undefined;
+  t.v.setMode('k8s'); await tick();
+  assert.match(t.view.html, /k8s-fail-other/);
+  const o = await open();
+  o.ctx.DevDock.sourceData.k8s.fail = { kind: 'config', title: 'Kubeconfig problem', detail: 'x', hint: '', raw: 'x' };
+  o.v.render();
+  assert.match(o.view.html, /couldn't refresh: Kubeconfig problem/);
+  assert.match(o.view.html, /k8s-dim/);
+});
+
+test('a forbidden answer clears the context dot: the cluster is reachable', async () => {
+  const { v, view, ctx } = await failing(FAIL.network);
+  ctx.respond = answer({ rows: [], fail: FAIL.forbidden });
+  v.refreshK8s(); await tick();
+  const ul = { innerHTML: '', children: [] }, root = { dataset: { ssel: 'context' }, appendChild() {}, classList: { add() {}, remove() {} }, querySelector: q => q === 'ul' ? ul : { setAttribute() {}, focus() {}, remove() {} } };
+  view.querySelector = sel => sel === '[data-ssel="context"]' ? root : null;
+  v.pickContext();
+  assert.doesNotMatch(ul.innerHTML, /k8s-dot/);
+});

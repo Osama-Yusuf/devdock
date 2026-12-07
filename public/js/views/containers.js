@@ -221,7 +221,8 @@
   function remember(r) {
     const key = `${r.kind}:${r.context}/${r.kind === 'nodes' ? '' : `${r.namespace}/`}`, old = cache.get(key);
     const f = r.fail || null;
-    if (f && !['forbidden', 'notfound'].includes(f.kind)) failed.set(r.context, f.title); else if (!f) failed.delete(r.context);
+    // forbidden and notfound still prove the cluster answered: no dot for those
+    if (f && !['forbidden', 'notfound'].includes(f.kind)) failed.set(r.context, f.title); else failed.delete(r.context);
     cache.delete(key);
     // a failed refresh keeps the rows it had, shown stale under a slim banner
     // except notfound and config: those rows no longer mean anything, so the card shows instead
@@ -238,7 +239,9 @@
     if (!ss && (cur()?.fail || cfgFail || kv().fail)) render(); // Retry spins and disables until the answer
     let r;
     try { r = await sourceAction('k8s', 'fetch', want, () => {}); } finally { pending--; }
-    cfgFail = r?.kind && !r.context && r.fail ? r.fail : null; // no context resolved: the kubeconfig itself failed
+    // no context resolved (the kubeconfig failed), or no structured answer at all: still a card
+    cfgFail = r?.kind ? (!r.context && r.fail) || null
+      : r?.fail || { kind: /not found/i.test(r?.error || '') ? 'kubectl_missing' : 'other', title: /not found/i.test(r?.error || '') ? "kubectl isn't installed" : 'kubectl failed', detail: r?.error || 'No answer from DevDock', hint: '', raw: r?.error || '' };
     if (r?.kind && r.context) {
       remember(r);
       // still this page's pick (an empty one takes the kubeconfig's default)
@@ -414,7 +417,7 @@
   // ⋯ on each row: read-only, the commands pinned to the context and namespace the rows came from
   const kubectlFor = (t, at) => `kubectl --context ${shq(at.context)}${t === 'nodes' ? '' : ` -n ${shq(at.namespace)}`}`;
   const KIND1 = { pods: 'pod', deployments: 'deployment', statefulsets: 'statefulset', daemonsets: 'daemonset', jobs: 'job', cronjobs: 'cronjob', services: 'service', ingresses: 'ingress', configmaps: 'configmap', secrets: 'secret', nodes: 'node', events: 'event' };
-  const copyBtn = (v, what, text) => `<button onclick="copyText(this.dataset.v, '${what}')" data-v="${esc(v)}">${ICON.copy}${text}</button>`;
+  const copyBtn = (v, what, text, cls = '') => `<button${cls ? ` class="${cls}"` : ''} onclick="copyText(this.dataset.v, '${what}')" data-v="${esc(v)}">${ICON.copy}${text}</button>`;
   const kMenu = (t, r, at, n) => `<td class="actions-cell" style="text-align:right;">${menu(`k8s-${n}`, [
     copyBtn(r.name, 'Name', 'Copy name'),
     at?.context && copyBtn(`${kubectlFor(t, at)} describe ${shq(`${KIND1[t] || t}/${r.name}`)}`, 'kubectl command', 'Copy describe command'),
@@ -452,15 +455,15 @@
     const acts = [
       compact ? retryBtn('bulk-btn', 'data-kd="refresh"', busy) : retryBtn(),
       !compact && f.kind !== 'forbidden' && (kv().contexts || []).length > 1 && '<button class="bulk-btn" onclick="DevDockViews.containers.pickContext()">Switch context</button>',
-      login && `<button class="bulk-btn" onclick="copyText(this.dataset.v, 'Login command')" data-v="${esc(login)}">${ICON.copy}Copy login command</button>`,
+      login && copyBtn(login, 'Login command', 'Copy login command', 'bulk-btn'),
     ].filter(Boolean).join('');
-    return `<section class="k8s-fail k8s-fail-${esc(f.kind)}${compact ? ' compact' : ''}" role="alert">
+    return `<section class="k8s-fail k8s-fail-${esc(f.kind)}${compact ? ' compact' : ''}">
       <div class="k8s-fail-icon">${svg(FICON[f.kind] || FICON.other, compact ? 18 : 24)}</div>
       <h3>${esc(title)}</h3>
       <p class="k8s-fail-detail" title="${esc(f.detail)}">${esc(f.kind === 'forbidden' && !compact ? 'Other types and namespaces still work.' : f.detail)}</p>
       ${f.hint ? `<p class="k8s-fail-hint">${esc(f.hint)}</p>` : ''}
       <div class="k8s-fail-acts">${acts}</div>
-      ${f.raw ? `<details class="k8s-fail-raw" data-sig="${esc(sigOf(f))}"${rawOpen === sigOf(f) ? ' open' : ''}><summary>Show details</summary><pre>${esc(f.raw)}</pre><button class="link-btn" onclick="copyText(this.dataset.v, 'Error')" data-v="${esc(f.raw)}">Copy</button></details>` : ''}
+      ${f.raw ? `<details class="k8s-fail-raw" data-sig="${esc(sigOf(f))}"${rawOpen === sigOf(f) ? ' open' : ''}><summary>Show details</summary><pre>${esc(f.raw)}</pre>${copyBtn(f.raw, 'Error', 'Copy', 'link-btn')}</details>` : ''}
     </section>`;
   }
   function pickContext() { const root = view.querySelector?.('[data-ssel="context"]'); if (root) ssOpen(root); }
@@ -480,7 +483,7 @@
       ${k.context ? tabsHtml() : ''}`;
     // an open picker stays as it is: only the table below it changes
     const keep = ss && view.querySelector?.('.k8s-body');
-    const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
+    const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body" aria-live="polite">${body}</div>`; };
     if (cfgFail && !c) { setViewResult(0, 0); return show(errCard(cfgFail)); }
     if (k.fail && !k.contexts?.length && !c) { setViewResult(0, 0); return show(errCard(k.fail)); }
     if (!c) return show(skeleton());
@@ -490,8 +493,9 @@
     const rows = c.prepped.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, c.rows.length);
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
-    const stale = c.fail ? `<div class="k8s-stale" role="status">${svg(FICON[c.fail.kind] || FICON.other, 13)}<span class="trunc">Showing data from ${esc(timeAgo(c.at))} · couldn't refresh: ${esc(c.fail.title)}</span>${retryBtn('link-btn')}</div>` : '';
-    show(`${stale}<div class="${c.fail ? 'k8s-dim' : ''}">${kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}</div>`);
+    const sf = c.fail || k.fail; // a list or scan-level failure over rows already here
+    const stale = sf ? `<div class="k8s-stale">${svg(FICON[sf.kind] || FICON.other, 13)}<span class="trunc">Showing data from ${esc(timeAgo(c.at))} · couldn't refresh: ${esc(sf.title)}</span>${retryBtn('link-btn')}</div>` : '';
+    show(`${stale}<div class="${sf ? 'k8s-dim' : ''}">${kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}</div>`);
   }
 
 
@@ -828,7 +832,7 @@
       : `<pre class="k8s-pre${d.wrap || d.tab !== 'logs' ? ' wrap' : ''}">${esc((d.tab === 'logs' ? logLines(r.text, d.q) : [r.text || '']).join('\n'))}</pre>`;
     view.html = `<div class="k8s-detail"><div class="subbar k8s-bar"><button class="bulk-btn" data-kd="back" title="Back (Esc)">← Back</button>
       <span class="k8s-title"><span class="code">${esc(d.kind)}/</span>${esc(d.name)}</span>${tabs}
-      <span class="k8s-right"><button class="icon-btn k8s-refresh" title="Refresh" aria-label="Refresh" data-kd="refresh">${refreshIcon}</button></span></div>${logBar}<div class="k8s-dbody">${body}</div></div>`;
+      <span class="k8s-right"><button class="icon-btn k8s-refresh" title="Refresh" aria-label="Refresh" data-kd="refresh">${refreshIcon}</button></span></div>${logBar}<div class="k8s-dbody" aria-live="polite">${body}</div></div>`;
   }
   // a plain click opens a row; a drag, a text selection, a modifier or a button does not
   // a single click, after a beat: a double-click selects text instead

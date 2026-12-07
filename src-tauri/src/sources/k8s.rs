@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 const T: Duration = Duration::from_secs(8);
+/// describe and logs: run() gives up 3s after kubectl's --request-timeout=12s
+const SLOW: Duration = Duration::from_secs(15);
 pub const CAP: usize = 500;
 const RECHECK_MS: i64 = 60_000;
 
@@ -244,7 +246,7 @@ pub fn to_yaml(v: &Value) -> String {
 
 /// `kubectl logs`: the last 500 lines, one container, this run or the one before. No -f: the page asks again.
 pub fn logs_args(ctx: &str, ns: &str, pod: &str, container: &str, previous: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["--context", ctx, "-n", ns, "logs", pod, "--tail=500", "--request-timeout=10s"].map(String::from).to_vec();
+    let mut a: Vec<String> = ["--context", ctx, "-n", ns, "logs", pod, "--tail=500", "--request-timeout=12s"].map(String::from).to_vec();
     if !container.is_empty() { a.extend(["-c".into(), container.into()]); }
     if previous { a.push("--previous".into()); }
     a
@@ -360,26 +362,28 @@ impl K8s {
         if c.demo { return Ok(demo_object(kind, name, view)); }
         let kc = self.kubectl().ok_or_else(|| ApiErr::bad("The kubectl command isn't installed"))?;
         self.config(&kc).await.map_err(ApiErr::bad)?;
-        self.known_ctx(ctx)?;
-        let _one = self.scan_lock.lock().await;
+        self.known_ctx(ctx)?; // no scan_lock: one object read is small and never waits on a list scan
         let mut base = vec!["--context".to_string(), ctx.into()];
         if !cluster { base.extend(["-n".into(), ns.into()]); }
         let go = |extra: &[&str]| { let mut a = base.clone(); a.extend(extra.iter().map(|x| x.to_string())); a };
         let args = match view {
-            "describe" => go(&["describe", kind, name, "--request-timeout=10s"]),
+            "describe" => go(&["describe", kind, name, "--request-timeout=12s"]),
             "logs" => logs_args(ctx, ns, name, container, p["previous"] == true),
             "overview" | "yaml" => go(&["get", kind, name, "-o", "json", "--request-timeout=5s"]),
             _ => return Err(ApiErr::bad("Unknown view")),
         };
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        let o = run(&kc, &a, T).await;
+        // describe and logs read more: kubectl's own timeout stays under ours so its message wins
+        let o = run(&kc, &a, if matches!(view, "describe" | "logs") { SLOW } else { T }).await;
         if o.code != 0 { return Ok(json!({ "error": err(&o) })); }
         if view == "describe" || view == "logs" { return Ok(json!({ "text": cap_text(o.stdout) })); }
         let mut v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
         mask_secret(&mut v);
         if view == "yaml" { return Ok(json!({ "text": cap_text(to_yaml(&v)) })); }
-        let sel = format!("involvedObject.name={name}");
-        let ev = run(&kc, &go(&["get", "events", "--field-selector", &sel, "-o", "json", "--request-timeout=5s"]).iter().map(String::as_str).collect::<Vec<_>>(), T).await;
+        // by kind too: a Deployment and its Service often share a name. Cluster-scoped objects log theirs in default.
+        let sel = format!("involvedObject.name={name},involvedObject.kind={}", v["kind"].as_str().unwrap_or(""));
+        let ev_args = ["--context", ctx, "-n", if cluster { "default" } else { ns }, "get", "events", "--field-selector", &sel, "-o", "json", "--request-timeout=5s"];
+        let ev = run(&kc, &ev_args, T).await;
         let (mut events, _) = if ev.code == 0 { rows("events", event, serde_json::from_str(&ev.stdout).unwrap_or(Value::Null)) } else { (vec![], false) };
         events.truncate(20);
         Ok(json!({ "object": v, "events": events }))
@@ -458,7 +462,7 @@ mod tests {
     #[test]
     fn logs_args_carry_container_previous_and_tail() {
         let a = logs_args("prod", "web", "api-1", "", false);
-        assert_eq!(a, ["--context", "prod", "-n", "web", "logs", "api-1", "--tail=500", "--request-timeout=10s"]);
+        assert_eq!(a, ["--context", "prod", "-n", "web", "logs", "api-1", "--tail=500", "--request-timeout=12s"]);
         let a = logs_args("prod", "web", "api-1", "envoy", true);
         assert!(a.ends_with(&["-c".to_string(), "envoy".into(), "--previous".into()]));
         assert!(!a.iter().any(|x| x == "-f"), "never streams");

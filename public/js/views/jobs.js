@@ -101,7 +101,7 @@
 
   // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job edits X;
   // any other argv is shown shell-quoted and left alone (it is never parsed back)
-  const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+  const { shq: quote, rowMenu } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
   function commandOf(j) {
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
@@ -258,7 +258,7 @@
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {
     const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
-    return `<td class="actions-cell" style="text-align:right;"><button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('job-${n}',this)">⋯</button><div class="actions-menu" id="menu-job-${n}">${items}</div></td>`;
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items)}</td>`;
   }
 
   function rowHTML(j, n) {

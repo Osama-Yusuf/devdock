@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const src = fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
 function load(over = {}) {
   const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { (listeners['view:' + t] ||= []).push(fn); } };
   let nextId = 0;
@@ -126,7 +126,7 @@ test('pickers filter by what is typed, prefix matches first', () => {
 test('Jobs rows register for drag-select', () => {
   const sel = fs.readFileSync(path.join(__dirname, '../public/js/selection.js'), 'utf8');
   assert.match(sel, /jobs: '#jobsView'/);
-  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
+  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
   const c = { DevDock: { sourceData: { jobs: { jobs: [{ id: 'u:a', kind: 'launchd', scope: 'user', label: 'com.me.a', program: '/bin/a', loaded: true }, { id: 'd:b', kind: 'launchd', scope: 'daemon', label: 'com.x.b' }] } } }, DevDockViews: {}, localStorage: { getItem: () => null } };
   vm.runInNewContext(jsrc, c);
   const j = c.DevDockViews.jobs;

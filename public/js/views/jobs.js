@@ -64,9 +64,12 @@
   // null: that preset doesn't fit (a raw cron expression on launchd)
   function toSchedule(p, scheduler) {
     const [h, m] = String(p.time || '0:0').split(':').map(Number);
+    const n = +p.n;
+    // cron steps restart each hour (or day): only even ones keep the gap the form promises
+    const step = n < 60 && 60 % n === 0 ? `*/${n} * * * *` : n % 60 === 0 && 24 % (n / 60) === 0 ? `0 */${n / 60} * * *` : null;
     if (scheduler === 'cron') return {
-      minutes: `*/${p.n} * * * *`, hourly: `${p.minute} * * * *`, daily: `${m} ${h} * * *`,
-      weekly: `${m} ${h} * * ${p.weekday}`, login: '@reboot', cron: (p.expr || '').trim(),
+      minutes: n > 0 ? step : null, hourly: `${p.minute} * * * *`, daily: `${m} ${h} * * *`,
+      weekly: `${m} ${h} * * ${p.weekday}`, boot: '@reboot', cron: (p.expr || '').trim(),
     }[p.kind] ?? null;
     return {
       minutes: { StartInterval: p.n * 60 }, hourly: { StartCalendarInterval: { Minute: +p.minute } },
@@ -91,11 +94,23 @@
   }
 
   const editable = j => j.kind === 'cron' || (j.kind === 'launchd' && j.scope === 'user');
-  const PRESETS = [['minutes', 'Every N minutes'], ['hourly', 'Hourly'], ['daily', 'Daily at'], ['weekly', 'Weekly'], ['login', 'At login'], ['cron', 'Cron expression']];
+  const PRESETS = [['minutes', 'Every N minutes'], ['hourly', 'Hourly'], ['daily', 'Daily at'], ['weekly', 'Weekly'], ['login', 'At login'], ['boot', 'At boot (@reboot)'], ['cron', 'Cron expression']];
+  const ONLY = { login: 'launchd', boot: 'cron', cron: 'cron' };
+
+  // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job edits X;
+  // any other argv is shown shell-quoted and left alone (it is never parsed back)
+  const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+  function commandOf(j) {
+    if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
+    const a = j.args || [];
+    if (!j.hasProgram && a.length === 3 && a[0] === '/bin/sh' && a[1] === '-c') return { text: a[2], editable: true };
+    return { text: a.length ? a.map(quote).join(' ') : j.program || '', editable: false };
+  }
 
   function form(j) {
     const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
     const p = Object.assign({ n: 15, minute: 0, time: '09:00', weekday: 1, expr: '0 * * * *' }, j ? fromSchedule(j) : { kind: 'daily' });
+    const cmd = commandOf(j);
     const el = document.createElement('div');
     el.className = 'modal-overlay';
     el.style.display = 'flex';
@@ -104,7 +119,7 @@
       <div class="modal-header"><div class="modal-title">${j ? 'Edit job' : 'New job'}</div><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
       ${j ? '' : `<label>Scheduler<select name="scheduler">${schedulers.map(x => opt(x, x === 'cron' ? 'cron (your crontab)' : 'launchd (a LaunchAgent)')).join('')}</select></label>`}
       <label data-for="launchd">Label<input name="label" required pattern="[A-Za-z0-9._\-]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
-      <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(j?.program || '')}"></label>
+      <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(cmd.text)}"${cmd.editable ? '' : ' disabled title="Only a /bin/sh -c job\'s command can be edited here"'}></label>
       <label>Schedule<select name="kind">${p.kind === 'keep' ? opt('keep', `Keep: ${esc(schedule(j.schedule, j.scope))}`, true) : ''}${PRESETS.map(([k, l]) => opt(k, l, p.kind === k)).join('')}</select></label>
       <div class="job-when">
         <label data-kind="minutes">Every<input name="n" type="number" min="1" max="1440" value="${p.n}"> minutes</label>
@@ -121,8 +136,8 @@
     const sync = () => {
       f.querySelector('[data-for]').hidden = scheduler() !== 'launchd';
       f.label.required = !j && scheduler() === 'launchd';
-      f.querySelector('option[value="cron"]').hidden = scheduler() !== 'cron';
-      if (scheduler() !== 'cron' && f.kind.value === 'cron') f.kind.value = 'daily';
+      for (const [k, only] of Object.entries(ONLY)) f.querySelector(`option[value="${k}"]`).hidden = scheduler() !== only;
+      if (f.kind.selectedOptions[0]?.hidden) f.kind.value = 'daily';
       f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(f.kind.value); });
     };
     f.onchange = sync;
@@ -133,9 +148,11 @@
       e.preventDefault();
       const v = Object.fromEntries(new FormData(f));
       const sched = v.kind === 'keep' ? null : toSchedule(v, scheduler());
-      const body = { command: v.command, schedule: sched };
-      if (j) body.id = j.id; else Object.assign(body, { scheduler: v.scheduler, label: v.label });
       const err = f.querySelector('.job-form-err');
+      if (v.kind !== 'keep' && !sched) { err.textContent = 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8, 12 or 24 hours.'; return; }
+      const body = { schedule: sched };
+      if (cmd.editable) body.command = v.command;
+      if (j) body.id = j.id; else Object.assign(body, { scheduler: v.scheduler, label: v.label });
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; });
       if (ok) { close(); showToast(j ? 'Job saved' : 'Job created'); }
     };
@@ -185,7 +202,7 @@
     const b = (a, l) => `<button class="bulk-btn" onclick="DevDockViews.jobs.act('${esc(j.id)}','${a}')">${l}</button>`;
     const acts = editable(j) ? `<div class="bulk-actions">
       <button class="bulk-btn" onclick="DevDockViews.jobs.edit('${esc(j.id)}')">Edit</button>
-      ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
+      ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' && j.loaded ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
     return `<tr class="app-detail"><td colspan="5">${acts}
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
       ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
@@ -235,7 +252,7 @@
     render();
   }
 
-  const api = { render, toggle, schedule, toSchedule, fromSchedule, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

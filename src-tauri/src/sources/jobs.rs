@@ -20,10 +20,12 @@ type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 /// Runs a command (program, args, stdin). Injected so tests never reach the real launchctl or crontab
 pub type Runner = Box<dyn Fn(&str, &[&str], Option<&str>) -> Out + Send + Sync>;
 
-pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, pub runner: Runner, pub home: PathBuf }
+pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, pub runner: Runner, pub home: PathBuf,
+    /// held across every crontab read-modify-write so two edits can't drop each other's line
+    cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -33,10 +35,18 @@ fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => return Out { code: -1, stdout: String::new(), stderr: e.to_string() } };
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) { let _ = w.write_all(text.as_bytes()); }
-    match child.wait_with_output() {
-        Ok(o) => Out { code: o.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() },
-        Err(e) => Out { code: -1, stdout: String::new(), stderr: e.to_string() },
-    }
+    // read both pipes off-thread so a chatty command can't block; like util::run, a timeout kills it and reads as -1
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| std::thread::spawn(move || { let mut s = String::new(); if let Some(mut r) = r { let _ = r.read_to_string(&mut s); } s });
+    let (o, e) = (read(child.stdout.take().map(|x| Box::new(x) as _)), read(child.stderr.take().map(|x| Box::new(x) as _)));
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code().unwrap_or(-1),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => { let _ = child.kill(); let _ = child.wait(); break -1; }
+        }
+    };
+    Out { code, stdout: o.join().unwrap_or_default(), stderr: e.join().unwrap_or_default() }
 }
 
 /// Prefix DevDock puts on a cron line it disables, so the row stays listed and can come back
@@ -78,7 +88,7 @@ pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (O
     let seen = (scope != "daemon").then(|| list.get(&label));
     json!({
         "id": short_hash(&format!("launchd:{path}")), "kind": "launchd", "scope": scope, "label": label, "path": path,
-        "program": program, "schedule": schedule,
+        "program": program, "args": d["ProgramArguments"].clone(), "hasProgram": !d["Program"].is_null(), "schedule": schedule,
         "loaded": seen.map(|s| s.is_some()), "pid": seen.flatten().and_then(|s| s.0), "lastExit": seen.flatten().and_then(|s| s.1),
         "stdout": log("StandardOutPath"), "stderr": log("StandardErrorPath"),
     })
@@ -99,7 +109,8 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
     // the command keeps its own spacing: skip n fields and the whitespace after each
     let mut rest = l;
     for _ in 0..n { rest = rest.trim_start(); rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..]; }
-    let (when, cmd) = (f[..n].join(" "), rest.trim().to_string());
+    // cron turns a bare % into a newline: commands are stored with \% and shown without
+    let (when, cmd) = (f[..n].join(" "), rest.trim().replace("\\%", "%"));
     Some(json!({
         "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "path": null,
         "program": cmd, "schedule": { "cron": when }, "loaded": on, "pid": null, "lastExit": null, "stdout": null, "stderr": null,
@@ -148,8 +159,8 @@ impl Jobs {
             jobs
         };
         *self.last.lock().unwrap() = jobs.clone();
-        // the schedulers a new job can use: launchd always, cron when `crontab` is on PATH
-        let cron = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("crontab").is_file()));
+        // the schedulers a new job can use: launchd always, cron when crontab is installed
+        let cron = Path::new(CRONTAB).is_file();
         Ok(json!({ "jobs": jobs, "schedulers": if cron { json!(["launchd", "cron"]) } else { json!(["launchd"]) } }))
     }
 
@@ -187,6 +198,8 @@ impl Jobs {
 fn io(e: std::io::Error) -> ApiErr { ApiErr::new(500, e.to_string()) }
 
 pub fn valid_label(l: &str) -> bool { !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+
+fn cron_cmd(c: &str) -> String { c.replace('%', "\\%") }
 
 fn command(p: &Value) -> ApiResult<String> {
     let c = p["command"].as_str().unwrap_or("").trim();
@@ -328,6 +341,7 @@ impl Jobs {
     /// Rewrite the one crontab line behind row `id`; every other byte stays. `f` gets the line
     /// (without its newline) and returns its replacement, or None to drop it
     fn edit_cron(&self, data: &Path, id: &str, f: impl FnOnce(&str) -> String, drop: bool) -> ApiResult<Value> {
+        let _g = self.cron_lock.lock().unwrap();
         let old = self.crontab()?;
         let (mut out, mut f) = (String::with_capacity(old.len()), Some(f));
         for (i, raw) in old.split_inclusive('\n').enumerate() {
@@ -362,7 +376,8 @@ impl Jobs {
                 Ok(json!({}))
             }
             Some("cron") => {
-                let line = format!("{} {cmd}\n", cron_expr(&p["schedule"])?);
+                let line = format!("{} {}\n", cron_expr(&p["schedule"])?, cron_cmd(&cmd));
+                let _g = self.cron_lock.lock().unwrap();
                 let old = self.crontab()?;
                 let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
                 self.set_crontab(data, &old, &format!("{old}{sep}{line}"))
@@ -374,18 +389,23 @@ impl Jobs {
     /// Change a job's command and schedule (a null schedule keeps it). The label stays: it names the plist
     pub fn save(&self, data: &Path, p: &Value) -> ApiResult<Value> {
         let j = self.job(p)?;
-        let cmd = command(p)?;
         if j["kind"] == "cron" {
+            let cmd = command(p)?;
             let when = if p["schedule"].is_null() { j["schedule"]["cron"].as_str().unwrap_or("").to_string() } else { cron_expr(&p["schedule"])? };
             let off = if j["loaded"] == false { OFF } else { "" };
-            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |_| format!("{off}{when} {cmd}"), false);
+            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |_| format!("{off}{when} {}", cron_cmd(&cmd)), false);
         }
         let (label, path) = self.user_job(&j)?;
         let cur = std::fs::read(&path).map_err(io)?;
         let conv = (self.runner)(PLUTIL, &["-convert", "json", "-o", "-", &path.to_string_lossy()], None);
         let mut d: serde_json::Map<String, Value> = serde_json::from_str(&conv.stdout).ok().filter(|_| conv.code == 0)
             .ok_or_else(|| ApiErr::bad("This plist holds dates or data DevDock can't edit"))?;
-        if Some(cmd.as_str()) != j["program"].as_str() { d.remove("Program"); d.insert("ProgramArguments".into(), json!(["/bin/sh", "-c", cmd])); }
+        // only a DevDock-made /bin/sh -c job takes a new command; any other argv stays as it is
+        if !p["command"].is_null() {
+            let sh = d.get("Program").is_none() && d.get("ProgramArguments").and_then(|a| a.as_array()).is_some_and(|a| a.len() == 3 && a[0] == "/bin/sh" && a[1] == "-c");
+            if !sh { return Err(ApiErr::bad("Only a job running /bin/sh -c can have its command edited here")); }
+            d.insert("ProgramArguments".into(), json!(["/bin/sh", "-c", command(p)?]));
+        }
         if !p["schedule"].is_null() {
             let s = launchd_schedule(&p["schedule"])?;
             for k in ["StartInterval", "StartCalendarInterval", "RunAtLoad"] { d.remove(k); }
@@ -415,7 +435,9 @@ impl Jobs {
             }, false);
         }
         let (label, path) = self.user_job(&j)?;
-        if on { self.load(&path)?; } else { self.unload(&label)?; }
+        // enable/disable also flip launchd's override so the choice survives a login
+        let target = format!("{}/{label}", domain());
+        if on { self.call(LAUNCHCTL, &["enable", &target], None)?; self.load(&path)?; } else { self.unload(&label)?; self.call(LAUNCHCTL, &["disable", &target], None)?; }
         Ok(json!({}))
     }
 
@@ -424,7 +446,10 @@ impl Jobs {
         if j["kind"] == "cron" { return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| l.to_string(), true); }
         let (label, path) = self.user_job(&j)?;
         backup(data, &label, &std::fs::read(&path).map_err(io)?)?;
-        if j["loaded"] == true { self.unload(&label)?; }
+        if let Err(e) = self.unload(&label) {
+            // already not loaded: nothing to stop
+            if !(e.msg.contains("No such process") || e.msg.contains("not found") || e.msg.contains("Could not find")) { return Err(e); }
+        }
         self.write("user", &path, None)?;
         Ok(json!({}))
     }
@@ -510,7 +535,7 @@ mod tests {
             }
         });
         let home = root.join("home").canonicalize().unwrap();
-        (Jobs { last: Default::default(), plists: Default::default(), runner, home }, root.join("data"), calls, cron)
+        (Jobs { last: Default::default(), plists: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }
@@ -542,7 +567,8 @@ mod tests {
         j.toggle(&data, &json!({ "id": id, "enable": true })).unwrap();
         j.run_now(&data, &json!({ "id": id })).unwrap();
         j.delete(&data, &json!({ "id": id })).unwrap();
-        assert_eq!(*calls.lock().unwrap(), [format!("{LAUNCHCTL} bootout {d}/com.t.a"), format!("{PLUTIL} -lint {ps}"), format!("{LAUNCHCTL} bootstrap {d} {ps}"),
+        assert_eq!(*calls.lock().unwrap(), [format!("{LAUNCHCTL} bootout {d}/com.t.a"), format!("{LAUNCHCTL} disable {d}/com.t.a"),
+            format!("{LAUNCHCTL} enable {d}/com.t.a"), format!("{PLUTIL} -lint {ps}"), format!("{LAUNCHCTL} bootstrap {d} {ps}"),
             format!("{LAUNCHCTL} kickstart -k {d}/com.t.a"), format!("{LAUNCHCTL} bootout {d}/com.t.a")]);
         assert!(!path.exists());
         assert_eq!(backups(&data), 2);
@@ -611,8 +637,9 @@ mod tests {
         j.delete(&data, &json!({ "id": rows[0]["id"] })).unwrap();
         assert_eq!(*cron.lock().unwrap(), t.replace("*/5 * * * *  /usr/bin/true  --flag\r\n", ""));
         let t = cron.lock().unwrap().clone();
-        j.create(&data, &json!({ "scheduler": "cron", "command": "echo hi", "schedule": "@reboot" })).unwrap();
-        assert_eq!(*cron.lock().unwrap(), format!("{t}\n@reboot echo hi\n"));
+        j.create(&data, &json!({ "scheduler": "cron", "command": "date +%F", "schedule": "@reboot" })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), format!("{t}\n@reboot date +\\%F\n"));
+        assert_eq!(parse_crontab(&cron.lock().unwrap()).last().unwrap()["program"], "date +%F", "shown unescaped");
         assert!(j.create(&data, &json!({ "scheduler": "cron", "command": "x", "schedule": "* * *" })).is_err());
         assert_eq!(backups(&data), 5);
         assert!(calls.lock().unwrap().iter().all(|c| c.starts_with(CRONTAB)));

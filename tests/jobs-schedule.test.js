@@ -38,7 +38,8 @@ test('form presets map to plist keys and cron expressions', () => {
     [{ kind: 'hourly', minute: '5' }, { StartCalendarInterval: { Minute: 5 } }, '5 * * * *'],
     [{ kind: 'daily', time: '03:30' }, { StartCalendarInterval: { Hour: 3, Minute: 30 } }, '30 3 * * *'],
     [{ kind: 'weekly', weekday: '1', time: '09:00' }, { StartCalendarInterval: { Weekday: 1, Hour: 9, Minute: 0 } }, '0 9 * * 1'],
-    [{ kind: 'login' }, { RunAtLoad: true }, '@reboot'],
+    [{ kind: 'login' }, { RunAtLoad: true }, null],
+    [{ kind: 'boot' }, null, '@reboot'],
     [{ kind: 'cron', expr: ' 0 4 * * 1-5 ' }, null, '0 4 * * 1-5'],
   ];
   for (const [p, plist, cron] of cases) {
@@ -55,4 +56,19 @@ test('a row prefills the form, round-tripping through toSchedule', () => {
   assert.deepEqual(fromSchedule({ kind: 'cron', schedule: { cron: '@daily' } }), { kind: 'cron', expr: '@daily' });
   assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 45 } }).kind, 'keep');
   assert.equal(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true, keepAlive: true } }).kind, 'keep');
+});
+
+test('cron Every N only takes even steps', () => {
+  assert.equal(toSchedule({ kind: 'minutes', n: '45' }, 'cron'), null);
+  assert.equal(toSchedule({ kind: 'minutes', n: '120' }, 'cron'), '0 */2 * * *');
+  assert.equal(toSchedule({ kind: 'minutes', n: '300' }, 'cron'), null);
+  assert.deepEqual(toSchedule({ kind: 'minutes', n: '45' }, 'launchd'), { StartInterval: 2700 });
+});
+
+const { commandOf } = require('../public/js/views/jobs.js');
+test('the command box edits only what DevDock wrote', () => {
+  assert.deepEqual(commandOf({ kind: 'launchd', args: ['/bin/sh', '-c', 'echo "a b" | tee x'] }), { text: 'echo "a b" | tee x', editable: true });
+  assert.deepEqual(commandOf({ kind: 'launchd', args: ['/usr/bin/rsync', '-a', '/my dir', "it's"] }), { text: "/usr/bin/rsync -a '/my dir' 'it'\\''s'", editable: false });
+  assert.equal(commandOf({ kind: 'launchd', hasProgram: true, args: ['/bin/sh', '-c', 'x'] }).editable, false);
+  assert.deepEqual(commandOf({ kind: 'cron', program: 'date +%F' }), { text: 'date +%F', editable: true });
 });

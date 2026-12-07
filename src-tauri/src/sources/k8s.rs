@@ -38,6 +38,8 @@ pub struct K8s {
     cfg: Mutex<Cfg>,
     /// context -> (when listed, its namespaces or the error), kept a minute
     ns: Mutex<HashMap<String, (i64, Result<Vec<String>, String>)>>,
+    /// when the namespace picker last asked for a fresh list (ms): at most every 30s
+    ns_asked: std::sync::atomic::AtomicI64,
 }
 
 fn kubeconfigs() -> Vec<PathBuf> {
@@ -99,21 +101,24 @@ fn classify(o: &crate::util::Out) -> Option<Fail> {
     let e = o.stderr.trim();
     let has = |ws: &[&str]| ws.iter().any(|w| e.contains(w));
     if o.code == -1 && matches!(e, "" | "timed out") { Some(Fail::Timeout) }
+    // auth first: a failing exec plugin comes wrapped in "Unable to connect to the server: getting credentials: exec: …"
+    else if has(&["getting credentials", "exec:", "exec plugin", "Unauthorized", "token"]) { Some(Fail::Auth) }
     else if has(&["context deadline exceeded", "Unable to connect", "i/o timeout"]) { Some(Fail::Network) }
-    else if has(&["Unauthorized", "credentials", "exec plugin", "executable", "token"]) { Some(Fail::Auth) }
     else if o.code == -1 { Some(Fail::Timeout) } else { None }
 }
 
 fn err(o: &crate::util::Out) -> String {
     let e = o.stderr.trim();
-    let first = e.lines().next().unwrap_or("").trim();
+    // klog lines (E0101 12:00:00.000 …) are noise around the real message
+    let klog = |l: &str| { let b = l.as_bytes(); b.len() > 4 && b"EIW".contains(&b[0]) && b[1..5].iter().all(u8::is_ascii_digit) };
+    let last = e.lines().map(str::trim).filter(|l| !l.is_empty() && !klog(l)).last().unwrap_or(e);
     match classify(o) {
         Some(Fail::Timeout) if e.is_empty() || e == "timed out" => "kubectl timed out".into(),
         Some(Fail::Network) => "Can't reach the cluster API. Check your VPN or network.".into(),
-        Some(Fail::Auth) if e.contains("exec") => format!("Couldn't sign in to the cluster (auth plugin failed): {first}"),
-        Some(Fail::Auth) => format!("Couldn't sign in: {first}"),
+        Some(Fail::Auth) if e.contains("exec") => format!("Couldn't sign in to the cluster (auth plugin failed): {last}"),
+        Some(Fail::Auth) => format!("Couldn't sign in: {last}"),
         _ if e.is_empty() => format!("kubectl exited with {}", o.code),
-        _ => e.lines().last().unwrap_or(e).to_string(),
+        _ => last.to_string(),
     }
 }
 
@@ -210,9 +215,12 @@ impl K8s {
         let before = s.clone();
         if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); s.2 = page.clone(); }
         if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.3 = if s.0.is_empty() { self.last_ctx.lock().unwrap().clone() } else { s.0.clone() }; s.2 = page; }
+        // the namespace picker opening: a fresh list at most every 30s, never while backing off
+        let ns_fresh = p["nsRefresh"] == true && !self.backing_off() && now_ms() - self.ns_asked.load(Ordering::Relaxed) >= 30_000;
+        if ns_fresh { self.ns_asked.store(now_ms(), Ordering::Relaxed); let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
         if p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
         // a renewal alone waits for the loop's own tick
-        if was != self.live() || before != *s || p["refresh"] == true { self.wake.store(true, Ordering::Relaxed); }
+        if was != self.live() || before != *s || p["refresh"] == true || ns_fresh { self.wake.store(true, Ordering::Relaxed); }
         Ok(json!({}))
     }
 }
@@ -259,7 +267,8 @@ mod tests {
         assert_eq!(e(1, "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout"), "Can't reach the cluster API. Check your VPN or network.");
         assert_eq!(e(-1, "context deadline exceeded"), "Can't reach the cluster API. Check your VPN or network.");
         assert_eq!(e(1, "error: You must be logged in to the server (Unauthorized)"), "Couldn't sign in: error: You must be logged in to the server (Unauthorized)");
-        assert_eq!(e(1, "getting credentials: exec: executable aws failed with exit code 255\nmore"), "Couldn't sign in to the cluster (auth plugin failed): getting credentials: exec: executable aws failed with exit code 255");
+        assert_eq!(e(1, "getting credentials: exec: executable aws failed with exit code 255\nE0101 12:00:00.000  1 memcache.go:265] noise"), "Couldn't sign in to the cluster (auth plugin failed): getting credentials: exec: executable aws failed with exit code 255");
+        assert_eq!(e(1, "Unable to connect to the server: getting credentials: exec: executable kubelogin not found"), "Couldn't sign in to the cluster (auth plugin failed): Unable to connect to the server: getting credentials: exec: executable kubelogin not found");
         assert_eq!(classify(&crate::util::Out { code: 1, stderr: "Unable to connect to the server".into(), ..Default::default() }), Some(Fail::Network), "network errors back off too");
         assert_eq!(err(&crate::util::Out { code: -1, stderr: "No such file".into(), ..Default::default() }), "No such file");
     }

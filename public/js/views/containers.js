@@ -222,6 +222,8 @@
   }
   document.addEventListener('visibilitychange', () => watch());
   // a picker that had focus kept its old options: show the latest once focus leaves the bar
+  // a picker closes when focus goes anywhere but its own input or list
+  view.addEventListener('focusout', e => { if (cb && !cb.input.closest('.combo').contains(e.relatedTarget)) comboClose(); });
   view.addEventListener('focusout', e => { if (e.target.closest?.('.k8s-bar') && !e.relatedTarget?.closest?.('.k8s-bar')) setTimeout(render); });
   const modeSwitch = () => kubectl() ? `<div class="seg" role="tablist" aria-label="Runtime">${[['docker', 'Docker'], ['k8s', 'Kubernetes']].map(([k, l]) =>
     `<button role="tab" aria-selected="${state.mode === k}" class="${state.mode === k ? 'active' : ''}" onclick="DevDockViews.containers.setMode('${k}')">${l}</button>`).join('')}</div>` : '';
@@ -267,7 +269,7 @@
     if (!input) return;
     input.select();
     comboShow(input, '');
-    if (input.closest('.combo').dataset.combo === 'namespace') watch({ refresh: true });
+    if (input.closest('.combo').dataset.combo === 'namespace') watch({ nsRefresh: true }); // the server throttles it
   });
   view.addEventListener('input', e => { if (e.target.closest?.('.combo input')) comboShow(e.target, e.target.value); });
   view.addEventListener('mousedown', e => {
@@ -303,6 +305,7 @@
       <button class="icon-btn k8s-refresh ${spinning ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></div>`;
     // a focused picker stays as it is (an open one would close): only the tables below it change
     const keep = document.activeElement?.closest?.('.k8s-bar') && view.querySelector?.('.k8s-body');
+    if (keep && cb?.input.isConnected) { const at = cb.items[cb.i]; comboShow(cb.input, cb.input.value === cb.input.dataset.cur ? '' : cb.input.value); cb.i = Math.max(0, cb.items.indexOf(at)); comboPaint(); }
     if (keep) view.querySelector?.('.k8s-refresh')?.classList?.toggle('spinning', !!spinning);
     const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
     const errors = [...new Set([k.error, k.deploymentsError, k.podsError].filter(Boolean))];

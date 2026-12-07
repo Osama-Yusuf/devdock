@@ -177,10 +177,16 @@
   }
 
   // ask first where it can't be taken back lightly; true to go ahead
-  async function confirmAct(j, action) {
-    if (action === 'delete' && !await confirmDialog(`Delete ${j.kind === 'cron' ? 'this cron line' : j.label}?`, 'A backup is kept in DevDock\'s data folder.', 'Delete')) return false;
-    if (action === 'disable' && !await confirmDialog(`Disable ${j.kind === 'cron' ? 'this cron line' : j.label}?`, j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.', 'Disable')) return false;
-    return true;
+  // one wording for a row's button and the selection bar
+  const WORDING = {
+    delete: { verb: 'Delete', body: () => 'A backup is kept in DevDock\'s data folder.' },
+    disable: { verb: 'Disable', body: (j, n) => n > 1 ? 'They won\'t run until you enable them.'
+      : j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.' },
+  };
+  async function confirmAct(action, jobs) {
+    const w = WORDING[action], j = jobs[0], n = jobs.length;
+    if (!w) return true;
+    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n), w.verb);
   }
   async function doAct(j, action) {
     const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
@@ -191,7 +197,7 @@
   }
   async function act(id, action) {
     const j = data().find(x => x.id === id);
-    if (j && await confirmAct(j, action)) await doAct(j, action);
+    if (j && await confirmAct(action, [j])) await doAct(j, action);
   }
 
   const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
@@ -296,9 +302,13 @@
     const mine = items.map(i => i.raw).filter(editable);
     if (!mine.length) return [];
     const run = (op, verb) => async () => {
-      if (op !== 'enable' && !await confirmDialog(`${verb} ${plural(mine.length, 'job')}?`, op === 'delete' ? 'A backup is kept in DevDock\'s data folder.' : 'They won\'t run until enabled.', verb)) return false;
+      if (!await confirmAct(op, mine)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
-      if (r) showToast(`${verb}d ${plural(r.done, 'job')}`);
+      if (!r) return false;
+      const failed = r.failed || [];
+      showToast(`${verb}d ${r.done}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}`, failed.length ? 'warn' : undefined);
+      // the ones that failed stay selected, to retry or look at
+      if (failed.length) { window.DevDockSelection?.set(failed.map(f => f.id)); return false; }
     };
     const acts = [
       mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },

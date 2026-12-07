@@ -352,22 +352,10 @@ impl Jobs {
     }
 
     /// Rewrite the one crontab line behind row `id`; every other byte stays. `f` gets the line
-    /// (without its newline) and returns its replacement, or None to drop it
+    /// (without its newline) and returns its replacement; `drop` removes it instead
     fn edit_cron(&self, data: &Path, id: &str, f: impl FnOnce(&str) -> String, drop: bool) -> ApiResult<Value> {
-        let _g = self.cron_lock.lock().unwrap();
-        let old = self.crontab()?;
-        let (mut out, mut f) = (String::with_capacity(old.len()), Some(f));
-        for (i, raw) in old.split_inclusive('\n').enumerate() {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line); // a CRLF ending stays as it was
-            match f.take_if(|_| cron_row(i, line).is_some_and(|r| r["id"] == id)) {
-                Some(f) if !drop => { out += &f(line); out += &raw[line.len()..]; }
-                Some(_) => {}
-                None => out += raw,
-            }
-        }
-        if f.is_some() { return Err(super::gone("The crontab changed: refresh and try again")); }
-        self.set_crontab(data, &old, &out)
+        let f = std::cell::Cell::new(Some(f));
+        self.edit_crons(data, &[id], |l| if drop { None } else { f.take().map(|g| g(l)) }).map(|_| json!({}))
     }
 
     pub fn create(&self, data: &Path, p: &Value) -> ApiResult<Value> {
@@ -466,28 +454,41 @@ impl Jobs {
         Ok(n)
     }
 
-    /// bulk {ids, op: enable|disable|delete}: crontab lines in one write, launchd jobs one by one
+    /// bulk {ids, op: enable|disable|delete}. Every id is checked first (still there, your own, editable) and
+    /// one bad id refuses the batch; then crontab lines change in one write and launchd jobs one by one.
+    /// Answers {done, failed: [{id, error}]}
     pub fn bulk(&self, data: &Path, p: &Value) -> ApiResult<Value> {
         let op = p["op"].as_str().unwrap_or("");
         if !matches!(op, "enable" | "disable" | "delete") { return Err(ApiErr::bad("Say enable, disable or delete")); }
         let ids: Vec<&str> = p["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
-        let jobs: Vec<Value> = self.last.lock().unwrap().iter().filter(|j| ids.iter().any(|id| j["id"] == *id)).cloned().collect();
+        if ids.is_empty() { return Err(ApiErr::bad("Nothing selected")); }
+        let mut jobs = Vec::new();
+        for id in &ids {
+            let j = self.job(&json!({ "id": id }))?;
+            if j["kind"] != "cron" { self.user_job(&j)?; }
+            jobs.push(j);
+        }
         let cron: Vec<&str> = jobs.iter().filter(|j| j["kind"] == "cron").filter_map(|j| j["id"].as_str()).collect();
-        let mut done = 0;
+        let (mut done, mut failed) = (0, vec![]);
         if !cron.is_empty() {
-            done += self.edit_crons(data, &cron, |l| match (op, l.trim_start().strip_prefix(OFF)) {
+            match self.edit_crons(data, &cron, |l| match (op, l.trim_start().strip_prefix(OFF)) {
                 ("delete", _) => None,
                 ("enable", Some(rest)) => Some(rest.to_string()),
                 ("disable", None) => Some(format!("{OFF}{l}")),
                 _ => Some(l.to_string()),
-            })?;
+            }) {
+                Ok(n) => done += n,
+                Err(e) => failed.extend(cron.iter().map(|id| json!({ "id": id, "error": e.to_string() }))),
+            }
         }
         for j in jobs.iter().filter(|j| j["kind"] != "cron") {
             let one = json!({ "id": j["id"], "enable": op == "enable" });
-            if op == "delete" { self.delete(data, &one)?; } else { self.toggle(data, &one)?; }
-            done += 1;
+            match if op == "delete" { self.delete(data, &one) } else { self.toggle(data, &one) } {
+                Ok(_) => done += 1,
+                Err(e) => failed.push(json!({ "id": j["id"], "error": e.to_string() })),
+            }
         }
-        Ok(json!({ "done": done }))
+        Ok(json!({ "done": done, "failed": failed }))
     }
 
     pub fn toggle(&self, data: &Path, p: &Value) -> ApiResult<Value> {
@@ -735,6 +736,10 @@ mod tests {
         assert_eq!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], rows[2]["id"]] })).unwrap()["done"], 2);
         assert_eq!(*cron.lock().unwrap(), "MAILTO=\"\"\n0 2 * * * /bin/b\n");
         assert_eq!(calls.lock().unwrap().iter().filter(|c| c.ends_with(" -")).count(), 1, "one crontab write");
+        let rows = parse_crontab(&cron.lock().unwrap());
+        *j.last.lock().unwrap() = rows.clone();
+        assert!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], "nope"] })).is_err(), "one unknown id refuses the batch");
+        assert_eq!(*cron.lock().unwrap(), "MAILTO=\"\"\n0 2 * * * /bin/b\n", "and nothing changed");
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 }

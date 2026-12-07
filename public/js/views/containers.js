@@ -247,7 +247,8 @@
   function comboShow(input, q) {
     if (cb && cb.input !== input) comboClose(); // one picker open at a time
     const list = input.nextElementSibling, items = comboFilter(comboOptions(input.closest('.combo').dataset.combo), q);
-    cb = { input, list, items, i: items.length ? 0 : -1 };
+    const at = items.indexOf(input.dataset.cur); // start on the current value when it's listed
+    cb = { input, list, items, i: at >= 0 ? at : items.length ? 0 : -1 };
     comboPaint();
   }
   function comboPaint() {
@@ -261,6 +262,7 @@
   function comboPick(input, v) {
     const name = input.closest('.combo').dataset.combo;
     comboClose();
+    input.value = v || input.dataset.cur; // the pick (or what was there), never the typed filter
     input.blur();
     if (v && v !== input.dataset.cur) { window.DevDockSelection?.clear(); watch({ [name]: v }); }
   }

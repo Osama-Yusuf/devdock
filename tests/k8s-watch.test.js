@@ -115,3 +115,22 @@ test('Jobs rows register for drag-select', () => {
   assert.equal(acts.note, 'Applies to 1 of your jobs');
   assert.equal(j.bulk([j.pick('d:b')]).length, 0, 'system jobs get no bulk actions');
 });
+
+test('a picker opens on the current value; Enter on it changes nothing and resets the text', () => {
+  const { ctx, v, sent, listeners } = load({ window: {} });
+  ctx.DevDock.sourceData.k8s = { kubectl: true, watching: true, context: 'a', namespace: 'web', contexts: [{ name: 'a' }], namespaces: ['default', 'web'], pods: [], deployments: [] };
+  v.setMode('k8s');
+  const list = { hidden: true, innerHTML: '', children: [] };
+  const input = { value: 'web', dataset: { cur: 'web' }, nextElementSibling: list, setAttribute() {}, select() {}, blur() {},
+    closest: s => s === '.combo input' ? input : s === '.combo' ? { dataset: { combo: 'namespace' } } : null };
+  listeners['view:focusin']({ target: input });
+  assert.match(list.innerHTML, /data-v="web" aria-selected="true"/, 'highlight starts on the current namespace');
+  const n = sent.filter(s => s[1]?.namespace).length;
+  listeners['view:keydown']({ target: input, key: 'Enter', preventDefault() {} });
+  assert.equal(sent.filter(s => s[1]?.namespace).length, n, 'unchanged: nothing sent');
+  input.value = 'def';
+  listeners['view:input']({ target: input });
+  listeners['view:keydown']({ target: input, key: 'Enter', preventDefault() {} });
+  assert.equal(input.value, 'default', 'the input shows the pick, not the filter');
+  assert.equal(sent.at(-1)[1].namespace, 'default');
+});

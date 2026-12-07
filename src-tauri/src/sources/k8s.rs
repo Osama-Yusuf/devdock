@@ -2,7 +2,7 @@
 //! Read-only, and the kubeconfig is never written: the chosen context and namespace live here and go
 //! out as --context / -n by each fetch. kubectl runs only when a page asks: no polling, no shared selection.
 use crate::state::Ctx;
-use crate::util::{find_bin, home, now_ms, run, ApiResult};
+use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -268,6 +268,16 @@ impl K8s {
         }
         match nss { Ok(n) => out["namespaces"] = json!(n), Err(e) => { out["namespaces"] = Value::Null; out["nsError"] = json!(e); } }
         out
+    }
+
+    /// logs {context, namespace, pod}: `kubectl logs -f`, read-only, pinned to the page's context
+    pub fn terminal(&self, c: &Ctx, p: &Value) -> ApiResult<Option<super::TermSpec>> {
+        if c.demo || p.str_of("kind") != "logs" { return Ok(None); }
+        let (ctx, ns, pod) = (p.str_of("context"), p.str_of("namespace"), p.str_of("pod"));
+        if ctx.is_empty() || ctx.starts_with('-') || ![ns, pod].iter().all(|x| crate::sources::containers::k8s_name(x)) { return Err(ApiErr::bad("Unexpected pod name")); }
+        let kc = self.kubectl().ok_or_else(|| ApiErr::bad("The kubectl command isn't installed"))?;
+        let args = ["--context", ctx, "-n", ns, "logs", "-f", pod].map(String::from).to_vec();
+        Ok(Some(super::TermSpec { file: kc, args, ..Default::default() }))
     }
 
     /// fetch {kind, context?, namespace?, refresh?}: one scan, its rows in the answer.

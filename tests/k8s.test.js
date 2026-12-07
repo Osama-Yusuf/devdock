@@ -11,7 +11,7 @@ function load(over = {}) {
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
     DevDockViews: {}, window: {},
-    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => null }) },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
     localStorage: { getItem: () => null, setItem() {} },
     searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve(ctx.respond ? ctx.respond(action, body) : {}); },
@@ -165,4 +165,35 @@ test('search matches the cells as shown; a failed job reads Failed', async () =>
   ctx.searchInput.value = 'false';
   v.render();
   assert.match(view.html, /No matches/, 'raw fields are not searched');
+});
+
+test('the n picker always has a focused search box that filters as you type', async () => {
+  const { ctx, fire, view } = await open({ namespaces: ['default', 'web', 'kube-system'] });
+  let focused = null;
+  const input = { focus() { focused = input; } }, ul = { children: [], innerHTML: '' };
+  ctx.document.createElement = () => ({ set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, querySelector: q => q === 'input' ? input : null });
+  let pop;
+  const root = { dataset: { ssel: 'namespace' }, classList: { add() {}, remove() {} }, appendChild(el) { pop = el; }, contains: () => true,
+    querySelector: q => q === 'ul' ? ul : q === '.ssel-btn' ? { setAttribute() {}, focus() {} } : null };
+  view.querySelector = sel => sel.includes('"namespace"') ? root : null;
+  fire('keydown', { key: 'n', target: { closest: () => null }, preventDefault() {} });
+  assert.match(pop.html, /class="ssel-search"/, 'search box with only 3 options');
+  assert.equal(focused, input, 'focused on open');
+  assert.equal((ul.innerHTML.match(/role="option"/g) || []).length, 3);
+  input.value = 'kube';
+  fire('view:input', { target: { value: 'kube', closest: s => s === '.ssel-search' ? {} : null } });
+  assert.equal((ul.innerHTML.match(/role="option"/g) || []).length, 1);
+  assert.match(ul.innerHTML, /kube-system/);
+});
+
+test('k8s row menus: read-only, logs for pods, no -n for nodes', () => {
+  const { v } = load({ copyText() {} });
+  const at = { context: 'prod', namespace: 'web' };
+  const pod = v.kMenu('pods', { name: 'web-1' }, at, 0), node = v.kMenu('nodes', { name: 'n1' }, at, 1);
+  assert.match(pod, /Copy name/);
+  assert.match(pod, /kubectl --context prod -n web describe pod\/web-1/);
+  assert.match(pod, /Logs in terminal/);
+  assert.match(node, /kubectl --context prod describe node\/n1/);
+  assert.doesNotMatch(node, /Logs in terminal| -n /);
+  assert.doesNotMatch(pod + node, /delete|scale|Restart/i, 'no mutating actions');
 });

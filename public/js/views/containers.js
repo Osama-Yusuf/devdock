@@ -271,7 +271,7 @@
   const ago = ts => created(ts && Date.parse(ts));
   const refreshIcon = svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>');
 
-  // ── searchSelect: a button showing the value; it opens a list with a search box (over 6 options), ↑↓ Enter Esc ──
+  // ── searchSelect: a button showing the value; it opens a list with a search box, focused, ↑↓ Enter Esc ──
   const comboFilter = (list, q) => {
     q = (q || '').trim().toLowerCase();
     if (!q) return list;
@@ -296,15 +296,14 @@
     ss = { root, name, cur, q: '', i: 0 };
     ss.items = ssItems();
     ss.i = Math.max(0, ss.items.findIndex(x => x.v === cur)); // the active row starts on the current value
-    const search = selOptions(name).length > 6 || (name === 'namespace' && !page.namespaces);
-    const pop = document.createElement('div');
+        const pop = document.createElement('div');
     pop.className = 'ssel-pop';
-    pop.innerHTML = `${search ? `<label class="ssel-search">${SEARCH}<input placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="Search ${name}s"></label>` : ''}<ul role="listbox"></ul>`;
+    pop.innerHTML = `<label class="ssel-search">${SEARCH}<input placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="Search ${name}s"></label><ul role="listbox"></ul>`;
     root.appendChild(pop);
     root.classList.add('open');
     root.querySelector('.ssel-btn').setAttribute('aria-expanded', 'true');
     ssPaint();
-    (pop.querySelector('input') || root.querySelector('.ssel-btn')).focus();
+    pop.querySelector('input').focus();
     if (name === 'namespace' && Date.now() - page.nsAt > 30_000) refreshNamespaces();
   }
   function ssPaint() {
@@ -405,8 +404,17 @@
   const strip = h => String(h).replace(/<[^>]*>/g, '');
   // each row as rendered: search matches what's on screen, not the raw fields
   const prep = (t, r) => ({ r, sub: SUB[t]?.(r), tds: KCOLS[t].map(([, f]) => f(r)) });
-  const kTable = (t, rows, key, none) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(({ r, sub, tds }) =>
-    `<tr data-key="${esc(key + r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`
+  // ⋯ on each row: read-only, the commands pinned to the context and namespace the rows came from
+  const kubectlFor = (t, at) => `kubectl --context ${at.context}${t === 'nodes' ? '' : ` -n ${at.namespace}`}`;
+  const KIND1 = { pods: 'pod', deployments: 'deployment', statefulsets: 'statefulset', daemonsets: 'daemonset', jobs: 'job', cronjobs: 'cronjob', services: 'service', ingresses: 'ingress', configmaps: 'configmap', secrets: 'secret', nodes: 'node', events: 'event' };
+  const copyBtn = (v, what, text) => `<button onclick="copyText(this.dataset.v, '${what}')" data-v="${esc(v)}">${ICON.copy}${text}</button>`;
+  const kMenu = (t, r, at, n) => `<td class="actions-cell" style="text-align:right;">${menu(`k8s-${n}`, [
+    copyBtn(r.name, 'Name', 'Copy name'),
+    at?.context && copyBtn(`${kubectlFor(t, at)} describe ${KIND1[t] || t}/${r.name}`, 'kubectl command', 'Copy describe command'),
+    t === 'pods' && at?.context && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
+  ])}</td>`;
+  const kTable = (t, rows, key, none, at) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map(({ r, sub, tds }, n) =>
+    `<tr data-key="${esc(key + r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${kMenu(t, r, at, n)}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
       <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
@@ -435,7 +443,7 @@
     const rows = c.prepped.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, c.rows.length);
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
-    show(`${banner}${c.rowsError ? '' : kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}`);
+    show(`${banner}${c.rowsError ? '' : kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`, page)}`);
   }
 
 
@@ -699,8 +707,13 @@
     return true;
   }
 
+  // `kubectl logs -f` in DevDock's terminal, in the context and namespace on screen
+  function k8sLogs(pod) {
+    if (page.context) openSession({ kind: 'logs', context: page.context, namespace: page.namespace, pod }, `${pod} · logs`, 'k8s');
+  }
+
   DevDockViews.containers = {
-    stopK8s,
+    stopK8s, k8sLogs, kMenu,
     leave() { cleanupOpen = false; probed = false; opened = false; ssClose(); },
     setMode(m) { ssClose(); state.mode = m; save(); if (m !== 'k8s') opened = false; render(); },
     k8sMode: () => state.mode === 'k8s',

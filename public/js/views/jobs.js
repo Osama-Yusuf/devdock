@@ -195,6 +195,7 @@
       : await sourceAction('jobs', action, { id });
     if (r) showToast(`${{ delete: 'Deleted', enable: 'Enabled', disable: 'Disabled', run: 'Started' }[action]} ${name}`);
   }
+  async function reveal(id) { await sourceAction('jobs', 'reveal', { id }); }
   async function act(id, action) {
     const j = data().find(x => x.id === id);
     if (j && await confirmAct(action, [j])) await doAct(j, action);
@@ -230,19 +231,35 @@
     const acts = editable(j) ? `<div class="bulk-actions">
       <button class="bulk-btn" onclick="DevDockViews.jobs.edit('${esc(j.id)}')">Edit</button>
       ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' && j.loaded ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
-    return `<tr class="app-detail job-detail"><td colspan="5">${acts}
+    return `<tr class="app-detail job-detail"><td colspan="6">${acts}
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
       ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
     </td></tr>`;
   }
 
-  function rowHTML(j) {
+  // the row's ⋯, the same actions its detail offers plus copy and reveal
+  function menuHTML(j, n) {
+    const e = escape, id = e(j.id), a = (act, l, cls = '') => `<button class="${cls}" onclick="DevDockViews.jobs.act(this.dataset.v,'${act}')" data-v="${id}">${l}</button>`;
+    const items = [
+      editable(j) && `<button onclick="DevDockViews.jobs.edit(this.dataset.v)" data-v="${id}">Edit</button>`,
+      editable(j) && (j.loaded === false ? a('enable', 'Enable') : a('disable', 'Disable')),
+      editable(j) && j.kind === 'launchd' && j.loaded && a('run', 'Run now'),
+      j.kind === 'launchd' && j.path && `<button onclick="DevDockViews.jobs.reveal(this.dataset.v)" data-v="${id}">Show plist in Finder</button>`,
+      `<button onclick="copyText(this.dataset.v, 'Label')" data-v="${e(j.label)}">Copy label</button>`,
+      j.program && `<button onclick="copyText(this.dataset.v, 'Command')" data-v="${e(commandOf(j).text)}">Copy command</button>`,
+      editable(j) && `<div class="actions-divider"></div>${a('delete', 'Delete', 'danger')}`,
+    ].filter(Boolean).join('');
+    return `<td class="actions-cell" style="text-align:right;"><button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('job-${n}',this)">⋯</button><div class="actions-menu" id="menu-job-${n}">${items}</div></td>`;
+  }
+
+  function rowHTML(j, n) {
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[j.scope]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
       <td>${status(j)}</td>
       <td class="col-path"><span class="code trunc" title="${esc(j.program)}">${esc(j.program || '—')}</span></td>
+      ${menuHTML(j, n)}
     </tr>${open === j.id ? detailHTML(j) : ''}`;
   }
 
@@ -261,7 +278,7 @@
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${FILTERS.map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div></div>`;
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
-        <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th></tr></thead>
+        <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
       : !all ? skeleton() : q ? emptyMatch('jobs')
@@ -319,7 +336,7 @@
     return acts;
   }
 
-  const api = { render, pick, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, menuHTML, reveal, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

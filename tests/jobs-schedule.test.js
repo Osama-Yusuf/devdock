@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { schedule } = require('../public/js/views/jobs.js');
+const { schedule, menuHTML } = require('../public/js/views/jobs.js');
 
 test('launchd schedules read as plain English', () => {
   assert.equal(schedule({ calendar: { Hour: 3, Minute: 0 } }), 'Daily at 03:00');
@@ -88,4 +88,13 @@ test('the label pattern renders as a valid regex', () => {
   const re = new RegExp(`^(?:${pat})$`, 'v');
   assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
   assert.match(html, /<option value="cron">cron \(your crontab\)/);
+});
+
+test('job row menus: your jobs can change, system ones only copy and reveal', () => {
+  const labels = h => [...h.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(m => m[1]).filter(l => l !== '⋯');
+  const user = { id: 'u', kind: 'launchd', scope: 'user', label: 'com.me.x', loaded: true, path: '/Users/me/Library/LaunchAgents/com.me.x.plist', program: '/bin/sh', args: ['/bin/sh', '-c', 'echo hi'] };
+  assert.deepEqual(labels(menuHTML(user, 0)), ['Edit', 'Disable', 'Run now', 'Show plist in Finder', 'Copy label', 'Copy command', 'Delete']);
+  const sys = { id: 's', kind: 'launchd', scope: 'daemon', label: 'com.apple.y', path: '/System/Library/LaunchDaemons/com.apple.y.plist', program: '/usr/libexec/y', args: [] };
+  assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command']);
+  assert.match(menuHTML({ ...user, loaded: false }, 2), />Enable</);
 });

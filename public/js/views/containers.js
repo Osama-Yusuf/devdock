@@ -27,7 +27,7 @@
     volumes: { label: 'Volumes', icon: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>', filters: [['all', 'All'], ['used', 'In use'], ['unused', 'Unused']] },
     build: { label: 'Build cache', icon: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>', filters: [] },
   };
-  let state = { tab: 'containers', filter: {} };
+  let state = { tab: 'containers', filter: {}, mode: 'docker' };
   try { state = { ...state, ...JSON.parse(localStorage.getItem('devdock:containers')) }; } catch {}
   const save = () => { try { localStorage.setItem('devdock:containers', JSON.stringify(state)); } catch {} };
   let cleanupOpen = false;
@@ -205,15 +205,59 @@
     </div>`;
   }
 
+  // ── Kubernetes mode: kubectl runs only while this is on screen (POST k8s/watch) ──
+  const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
+  let sent = '';
+  function watch(sel = {}) {
+    const on = DevDock.tab === 'containers' && state.mode === 'k8s' && document.visibilityState === 'visible' && kubectl();
+    const body = { on, ...sel };
+    if (JSON.stringify(body) === sent) return;
+    sent = JSON.stringify(body);
+    sourceAction('k8s', 'watch', body, () => { sent = ''; });
+  }
+  document.addEventListener('visibilitychange', () => watch());
+  // also turns off a watch a reloaded or other page left on
+  document.addEventListener('devdock:source', e => { if (e.detail !== 'k8s') return; watch(); if (DevDock.tab === 'containers') render(); });
+  const modeSwitch = () => kubectl() ? `<div class="seg" role="tablist" aria-label="Runtime">${[['docker', 'Docker'], ['k8s', 'Kubernetes']].map(([k, l]) =>
+    `<button class="${state.mode === k ? 'active' : ''}" onclick="DevDockViews.containers.setMode('${k}')">${l}</button>`).join('')}</div>` : '';
+  const ago = ts => ts ? `<span title="${esc(new Date(ts).toLocaleString())}">${timeAgo(Date.parse(ts))}</span>` : '<span class="code">—</span>';
+  const kTable = (head, rows, none) => rows.length ? `<div class="scroll"><table class="img-table"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<div class="empty-view">${none}</div>`;
+  function renderK8s(stats, tools) {
+    const k = DevDock.sourceData.k8s;
+    stats.html = tools.html = '';
+    const opt = (v, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(v)}</option>`;
+    const bar = `<div class="subbar">${modeSwitch()}
+      ${k.contexts?.length ? `<select class="filter-select" aria-label="Context" onchange="DevDockViews.containers.select({ context: this.value })">${k.contexts.map(c => opt(c.name, k.context)).join('')}</select>` : ''}
+      ${k.context ? (k.namespaces ? `<select class="filter-select" aria-label="Namespace" onchange="DevDockViews.containers.select({ namespace: this.value })">${[...new Set([k.namespace, ...k.namespaces])].map(n => opt(n, k.namespace)).join('')}</select>`
+        : `<input class="filter-select" aria-label="Namespace" value="${esc(k.namespace)}" title="${esc(k.nsError || '')}" onchange="DevDockViews.containers.select({ namespace: this.value })">`) : ''}
+      ${k.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}</div>`;
+    if (!k.watching || !k.context) { view.html = bar + `<div class="empty-view">${esc(k.error || 'Reading your kubeconfig…')}</div>`; return; }
+    const q = searchInput.value.trim().toLowerCase();
+    const pods = k.pods.filter(p => hit(q, p.name, p.phase, p.node, p.owner));
+    const deps = k.deployments.filter(d => hit(q, d.name));
+    const bad = p => !['Running', 'Succeeded', 'Completed'].includes(p.phase);
+    view.html = bar + (k.error ? `<div class="empty-view">${esc(k.error)}</div>` : `
+      <h3 class="stat-label">Deployments</h3>
+      ${kTable('<th>Name</th><th>Ready</th><th>Up to date</th><th>Available</th><th class="col-user">Age</th>', deps.map(d => `<tr>
+        <td class="col-name"><span class="trunc">${esc(d.name)}</span></td><td class="code">${d.ready}/${d.desired}</td><td class="code">${d.updated}</td><td class="code">${d.available}</td><td class="col-user">${ago(d.age)}</td></tr>`), 'No deployments in this namespace.')}
+      <h3 class="stat-label">Pods</h3>
+      ${kTable('<th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Node</th><th class="col-user">Age</th>', pods.map(p => `<tr>
+        <td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(p.owner || '')}">${esc(p.name)}</span></span></td>
+        <td><span class="chip ${bad(p) ? 'chip-orphan' : 'chip-live'}">${esc(p.phase)}</span></td><td class="code">${esc(p.ready)}</td><td class="code">${p.restarts}</td>
+        <td><span class="code trunc">${esc(p.node || '—')}</span></td><td class="col-user">${ago(p.age)}</td></tr>`), 'No pods in this namespace.')}`);
+  }
+
   function render() {
     if (DevDock.tab !== 'containers') return;
+    watch();
     const d = DevDock.sourceData.containers;
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
+    if (state.mode === 'k8s' && kubectl()) return renderK8s(stats, tools);
     if (!d?.available) {
       stats.html = tools.html = '';
-      view.html = !d ? '<div class="empty-view">Looking for Docker…</div>' : emptyHero({ title: d.reason,
+      view.html = (d && modeSwitch() ? `<div class="subbar">${modeSwitch()}</div>` : '') + (!d ? '<div class="empty-view">Looking for Docker…</div>' : emptyHero({ title: d.reason,
         text: 'Start your container runtime and its containers, images, volumes and Kubernetes pods show up here on their own.',
-        hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] });
+        hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] }));
       return;
     }
     const r = d.reclaimable;
@@ -246,6 +290,7 @@
     const regions = Live.regions();
     regions.render(view, `
       <div class="subbar">
+        ${modeSwitch()}
         <div class="subtabs" role="tablist">${Object.entries(TABS).map(([k, t], i) => `
         <button role="tab" aria-selected="${k === tab}" onclick="DevDockViews.containers.setTab('${k}')" aria-label="${t.label}" title="${t.label} \u00B7 ${meta[k]}  \u2325${i + 1}">${svg(t.icon, 16)}<span class="tab-label">${t.label}</span></button>`).join('')}
         </div>
@@ -454,7 +499,9 @@
 
   DevDockViews.containers = {
     stopK8s,
-    leave() { cleanupOpen = false; },
+    leave() { cleanupOpen = false; watch(); },
+    setMode(m) { state.mode = m; save(); render(); watch(); },
+    select(sel) { sent = ''; watch(sel); },
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },
     setFilter(f) { state.filter[state.tab] = f; save(); render(); },

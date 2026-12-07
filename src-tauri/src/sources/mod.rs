@@ -55,6 +55,9 @@ pub struct Sources {
     pub k8s: k8s::K8s,
     latest: Mutex<HashMap<&'static str, Arc<str>>>,
     pokes: [Notify; 11],
+    /// k8s scans finished: (when the last finished scan started, ms) and a bell for waiters
+    /// k8s scans: (how many started, the number of the last one finished) and a bell for waiters
+    k8s_done: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64, Notify),
 }
 
 fn idx(id: &str) -> Option<usize> { IDS.iter().position(|x| *x == id) }
@@ -91,6 +94,21 @@ impl Sources {
             "k8s" => self.k8s.action(c, name, p).await,
             _ => Err(ApiErr::gone("Unknown action")),
         };
+        // a manual k8s refresh answers once the rescan is published, so the page's spinner stops on the result
+        // (the loop runs it, so scans stay one at a time; waits for a scan that started after this request)
+        if id == "k8s" && name == "watch" && p["refresh"] == true && r.is_ok() && self.k8s.live() {
+            self.k8s.wake.store(false, std::sync::atomic::Ordering::Relaxed);
+            let want = self.k8s_done.0.load(std::sync::atomic::Ordering::SeqCst) + 1; // the first scan to start after now
+            self.poke("k8s");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                loop {
+                    let bell = self.k8s_done.2.notified();
+                    if self.k8s_done.1.load(std::sync::atomic::Ordering::SeqCst) >= want { break; }
+                    bell.await;
+                }
+            }).await;
+            return r;
+        }
         // show the effect right away; reading what's using the Mac changes nothing
         if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs" && name == "detail" || id == "k8s" && !self.k8s.wake.swap(false, std::sync::atomic::Ordering::Relaxed)) { self.poke(id); }
         r
@@ -151,7 +169,9 @@ impl Sources {
                 tokio::select! { _ = c.hub.joined.notified() => {}, _ = self.pokes[i].notified() => {} }
                 continue;
             }
+            let seq = if id == "k8s" { self.k8s_done.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 } else { 0 };
             self.poll(c, id).await;
+            if id == "k8s" { self.k8s_done.1.store(seq, std::sync::atomic::Ordering::SeqCst); self.k8s_done.2.notify_waiters(); }
             // k8s spawns kubectl only while a page shows it: otherwise sleep until a watch pokes it
             if id == "k8s" && !self.k8s.live() { self.pokes[i].notified().await; continue; }
             tokio::select! {

@@ -1520,6 +1520,8 @@
       tabButtons[next].focus(); // manual activation: Enter or Space selects
     });
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
+    // a shimmer for a first load; later refreshes swap content in place without it
+    window.skeleton = (n = 5) => `<div class="loading-skeleton" aria-busy="true" aria-label="Loading">${'<div class="skeleton-bar"></div>'.repeat(n)}</div>`;
     async function sourceAction(source, action, params, onError) {
       const res = await fetch(`/api/sources/${source}/${action}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),

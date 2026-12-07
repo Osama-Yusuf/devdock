@@ -176,16 +176,28 @@
     (j ? f.command : f.querySelector('input:not([hidden]), select')).focus();
   }
 
-  async function act(id, action) {
-    const j = data().find(x => x.id === id);
-    if (!j) return;
-    const name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
-    if (action === 'delete' && !await confirmDialog(`Delete ${j.kind === 'cron' ? 'this cron line' : j.label}?`, 'A backup is kept in DevDock\'s data folder.', 'Delete')) return;
-    if (action === 'disable' && !await confirmDialog(`Disable ${j.kind === 'cron' ? 'this cron line' : j.label}?`, j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'launchctl bootout: it stops and won\'t run until enabled.', 'Disable')) return;
+  // ask first where it can't be taken back lightly; true to go ahead
+  // one wording for a row's button and the selection bar
+  const WORDING = {
+    delete: { verb: 'Delete', body: () => 'A backup is kept in DevDock\'s data folder.' },
+    disable: { verb: 'Disable', body: (j, n) => n > 1 ? 'They won\'t run until you enable them.'
+      : j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.' },
+  };
+  async function confirmAct(action, jobs) {
+    const w = WORDING[action], j = jobs[0], n = jobs.length;
+    if (!w) return true;
+    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n), w.verb);
+  }
+  async function doAct(j, action) {
+    const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
     const r = action === 'enable' || action === 'disable'
       ? await sourceAction('jobs', 'toggle', { id, enable: action === 'enable' })
       : await sourceAction('jobs', action, { id });
     if (r) showToast(`${{ delete: 'Deleted', enable: 'Enabled', disable: 'Disabled', run: 'Started' }[action]} ${name}`);
+  }
+  async function act(id, action) {
+    const j = data().find(x => x.id === id);
+    if (j && await confirmAct(action, [j])) await doAct(j, action);
   }
 
   const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
@@ -218,14 +230,14 @@
     const acts = editable(j) ? `<div class="bulk-actions">
       <button class="bulk-btn" onclick="DevDockViews.jobs.edit('${esc(j.id)}')">Edit</button>
       ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' && j.loaded ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
-    return `<tr class="app-detail"><td colspan="5">${acts}
+    return `<tr class="app-detail job-detail"><td colspan="5">${acts}
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
       ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
     </td></tr>`;
   }
 
   function rowHTML(j) {
-    return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-id="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="DevDockViews.jobs.toggle(this.dataset.id)">
+    return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[j.scope]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
@@ -252,7 +264,7 @@
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
-      : !all ? '<div class="empty-view">Looking for jobs…</div>' : q ? emptyMatch('jobs')
+      : !all ? skeleton() : q ? emptyMatch('jobs')
       : emptyHero({ title: 'No scheduled jobs here', text: 'launchd agents and daemons and your crontab show up here, with when they run and their logs.' }));
   }
 
@@ -267,7 +279,47 @@
     render();
   }
 
-  const api = { render, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  // rows open on a plain click; ⌘/⇧-clicks and clicks while selecting belong to js/selection.js
+  const host = typeof document !== 'undefined' && document.getElementById?.('jobsView');
+  const opener = e => {
+    const row = e.target.closest?.('tr.job-row');
+    if (!row || e.target.closest('button, a, input')) return;
+    if (e.type === 'keydown') { if (e.key !== 'Enter' && e.key !== ' ') return; e.preventDefault(); }
+    else if (e.metaKey || e.shiftKey || document.body.classList.contains('selecting')) return;
+    toggle(row.dataset.key);
+  };
+  host?.addEventListener?.('click', opener);
+  host?.addEventListener?.('keydown', opener);
+
+  // ── selection (js/selection.js) ──
+  function pick(key) {
+    const j = data().find(x => x.id === key);
+    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[j.scope], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
+  }
+  // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
+  // (crontab ids are line positions: the server rewrites all of them in one go)
+  function bulk(items) {
+    const mine = items.map(i => i.raw).filter(editable);
+    if (!mine.length) return [];
+    const run = (op, verb) => async () => {
+      if (!await confirmAct(op, mine)) return false;
+      const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
+      if (!r) return false;
+      const failed = r.failed || [];
+      showToast(`${verb}d ${r.done}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}`, failed.length ? 'warn' : undefined);
+      // the ones that failed stay selected, to retry or look at
+      if (failed.length) { window.DevDockSelection?.set(failed.map(f => f.id)); return false; }
+    };
+    const acts = [
+      mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },
+      mine.some(j => j.loaded !== false) && { label: 'Disable', run: run('disable', 'Disable') },
+      { label: 'Delete', danger: true, run: run('delete', 'Delete') },
+    ].filter(Boolean);
+    acts.note = `Applies to ${mine.length} of your jobs`;
+    return acts;
+  }
+
+  const api = { render, pick, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

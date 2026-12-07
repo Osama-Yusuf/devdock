@@ -176,7 +176,7 @@ impl Jobs {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
             "detail" => return self.detail(c, p).await,
-            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now,
+            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now, "bulk" => Self::bulk,
             _ => return Err(super::unknown()),
         };
         // demo mode never gets here (server.rs refuses jobs writes), but say no twice
@@ -207,6 +207,15 @@ impl Jobs {
 fn io(e: std::io::Error) -> ApiErr { ApiErr::new(500, e.to_string()) }
 
 pub fn valid_label(l: &str) -> bool { !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+
+/// A crontab line enabled (DevDock's OFF prefix removed) or disabled (prefixed); already so stays as is
+fn cron_toggle_line(l: &str, on: bool) -> String {
+    match l.trim_start().strip_prefix(OFF) {
+        Some(rest) if on => rest.to_string(),
+        None if !on => format!("{OFF}{l}"),
+        _ => l.to_string(),
+    }
+}
 
 fn cron_cmd(c: &str) -> String { c.replace('%', "\\%") }
 
@@ -352,22 +361,10 @@ impl Jobs {
     }
 
     /// Rewrite the one crontab line behind row `id`; every other byte stays. `f` gets the line
-    /// (without its newline) and returns its replacement, or None to drop it
+    /// (without its newline) and returns its replacement; `drop` removes it instead
     fn edit_cron(&self, data: &Path, id: &str, f: impl FnOnce(&str) -> String, drop: bool) -> ApiResult<Value> {
-        let _g = self.cron_lock.lock().unwrap();
-        let old = self.crontab()?;
-        let (mut out, mut f) = (String::with_capacity(old.len()), Some(f));
-        for (i, raw) in old.split_inclusive('\n').enumerate() {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line); // a CRLF ending stays as it was
-            match f.take_if(|_| cron_row(i, line).is_some_and(|r| r["id"] == id)) {
-                Some(f) if !drop => { out += &f(line); out += &raw[line.len()..]; }
-                Some(_) => {}
-                None => out += raw,
-            }
-        }
-        if f.is_some() { return Err(super::gone("The crontab changed: refresh and try again")); }
-        self.set_crontab(data, &old, &out)
+        let f = std::cell::Cell::new(Some(f));
+        self.edit_crons(data, &[id], |l| if drop { None } else { f.take().map(|g| g(l)) }).map(|_| json!({}))
     }
 
     pub fn create(&self, data: &Path, p: &Value) -> ApiResult<Value> {
@@ -448,15 +445,63 @@ impl Jobs {
         Ok(json!({}))
     }
 
+    /// Several crontab lines in one read-modify-write: ids are line-index hashes, so one edit at a
+    /// time would shift every later id. `f` returns a line's replacement, or None to drop it
+    /// Each id is used once (its first matching line); any id left unmatched means the crontab changed
+    /// since it was read, and nothing is written
+    fn edit_crons(&self, data: &Path, ids: &[&str], f: impl Fn(&str) -> Option<String>) -> ApiResult<usize> {
+        let _g = self.cron_lock.lock().unwrap();
+        let old = self.crontab()?;
+        let (mut out, mut n, mut left) = (String::with_capacity(old.len()), 0, ids.to_vec());
+        for (i, raw) in old.split_inclusive('\n').enumerate() {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let hit = cron_row(i, line).and_then(|r| left.iter().position(|id| r["id"] == *id));
+            let Some(k) = hit else { out += raw; continue };
+            left.swap_remove(k);
+            n += 1;
+            if let Some(l) = f(line) { out += &l; out += &raw[line.len()..]; }
+        }
+        if !left.is_empty() { return Err(super::gone("The crontab changed: refresh and try again")); }
+        self.set_crontab(data, &old, &out)?;
+        Ok(n)
+    }
+
+    /// bulk {ids, op: enable|disable|delete}. Every id is checked first (still there, your own, editable) and
+    /// one bad id refuses the batch; then crontab lines change in one write and launchd jobs one by one.
+    /// Answers {done, failed: [{id, error}]}
+    pub fn bulk(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let op = p["op"].as_str().unwrap_or("");
+        if !matches!(op, "enable" | "disable" | "delete") { return Err(ApiErr::bad("Say enable, disable or delete")); }
+        let ids: Vec<&str> = p["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        if ids.is_empty() { return Err(ApiErr::bad("Nothing selected")); }
+        let mut jobs = Vec::new();
+        for id in &ids {
+            let j = self.job(&json!({ "id": id }))?;
+            if j["kind"] != "cron" { self.user_job(&j)?; }
+            jobs.push(j);
+        }
+        let cron: Vec<&str> = jobs.iter().filter(|j| j["kind"] == "cron").filter_map(|j| j["id"].as_str()).collect();
+        let (mut done, mut failed) = (0, vec![]);
+        if !cron.is_empty() {
+            // all or nothing: a crontab that changed refuses the batch before any launchd job is touched
+            done += self.edit_crons(data, &cron, |l| (op != "delete").then(|| cron_toggle_line(l, op == "enable")))?;
+        }
+        for j in jobs.iter().filter(|j| j["kind"] != "cron") {
+            let one = json!({ "id": j["id"], "enable": op == "enable" });
+            match if op == "delete" { self.delete(data, &one) } else { self.toggle(data, &one) } {
+                Ok(_) => done += 1,
+                Err(e) => failed.push(json!({ "id": j["id"], "error": e.to_string() })),
+            }
+        }
+        Ok(json!({ "done": done, "failed": failed }))
+    }
+
     pub fn toggle(&self, data: &Path, p: &Value) -> ApiResult<Value> {
         let j = self.job(p)?;
         let on = p["enable"].as_bool().ok_or_else(|| ApiErr::bad("Say enable true or false"))?;
         if j["kind"] == "cron" {
-            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| match l.trim_start().strip_prefix(OFF) {
-                Some(rest) if on => rest.to_string(),
-                None if !on => format!("{OFF}{l}"),
-                _ => l.to_string(),
-            }, false);
+            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| cron_toggle_line(l, on), false);
         }
         let (label, path) = self.user_job(&j)?;
         // enable/disable also flip launchd's override so the choice survives a login
@@ -681,6 +726,36 @@ mod tests {
         assert!(j.create(&data, &json!({ "scheduler": "cron", "command": "x", "schedule": "* * *" })).is_err());
         assert_eq!(backups(&data), 6);
         assert!(calls.lock().unwrap().iter().all(|c| c.starts_with(CRONTAB)));
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bulk_deletes_two_cron_lines_in_one_write() {
+        let orig = "MAILTO=\"\"\n0 1 * * * /bin/a\n0 2 * * * /bin/b\n0 3 * * * /bin/c\n";
+        let (j, data, calls, cron) = fake("bulk", orig, "");
+        let rows = parse_crontab(orig);
+        *j.last.lock().unwrap() = rows.clone();
+        assert_eq!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], rows[2]["id"]] })).unwrap()["done"], 2);
+        assert_eq!(*cron.lock().unwrap(), "MAILTO=\"\"\n0 2 * * * /bin/b\n");
+        assert_eq!(calls.lock().unwrap().iter().filter(|c| c.ends_with(" -")).count(), 1, "one crontab write");
+        let rows = parse_crontab(&cron.lock().unwrap());
+        *j.last.lock().unwrap() = rows.clone();
+        assert!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], "nope"] })).is_err(), "one unknown id refuses the batch");
+        assert_eq!(*cron.lock().unwrap(), "MAILTO=\"\"\n0 2 * * * /bin/b\n", "and nothing changed");
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_stale_id_refuses_the_batch_and_edits_touch_one_line() {
+        let orig = "0 1 * * * /bin/a\n0 1 * * * /bin/a\n0 2 * * * /bin/b\n";
+        let (j, data, _, cron) = fake("stale", orig, "");
+        let rows = parse_crontab(orig);
+        *j.last.lock().unwrap() = rows.clone();
+        j.toggle(&data, &json!({ "id": rows[0]["id"], "enable": false })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), format!("{OFF}0 1 * * * /bin/a\n0 1 * * * /bin/a\n0 2 * * * /bin/b\n"), "the twin line stays byte for byte");
+        *cron.lock().unwrap() = "0 2 * * * /bin/b\n".into(); // changed behind DevDock's back
+        assert!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], rows[2]["id"]] })).is_err());
+        assert_eq!(*cron.lock().unwrap(), "0 2 * * * /bin/b\n", "nothing written");
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 }

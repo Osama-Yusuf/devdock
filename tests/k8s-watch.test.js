@@ -15,7 +15,7 @@ function load(over = {}) {
     localStorage: { getItem: () => null, setItem() {} },
     searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve({}); },
-    esc: s => String(s), timeAgo: () => '', setViewResult() {},
+    skeleton: () => '<div class="loading-skeleton"><div class="skeleton-bar"></div></div>', esc: s => String(s), timeAgo: () => '', setViewResult() {},
     setInterval: fn => { timers.set(++nextId, fn); return nextId; },
     clearInterval: id => timers.delete(id),
     ...over,
@@ -79,6 +79,7 @@ test('pickers filter by what is typed, prefix matches first', () => {
   assert.deepEqual([...v.comboFilter(list, '')], list);
   assert.deepEqual([...v.comboFilter(list, 'WEB')], ['web', 'web-staging', 'my-web']);
   assert.deepEqual([...v.comboFilter(list, 'zzz')], []);
+  assert.deepEqual([...v.comboFilter(['web-a', 'my-web', 'web'], 'web')], ['web', 'web-a', 'my-web'], 'an exact match ranks first');
 });
 
 test('only the first load shows a loading state; later refreshes swap rows silently', () => {
@@ -91,9 +92,10 @@ test('only the first load shows a loading state; later refreshes swap rows silen
   ctx.DevDock.sourceData.k8s = { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [{ name: 'web-1', phase: 'Running', ready: '1/1', restarts: 0 }], deployments: [{ name: 'web', ready: 1, desired: 1, updated: 1, available: 1 }] };
   v.render();
   assert.doesNotMatch(view.html, /skeleton-bar|Loading|Reading/);
-  assert.match(view.html, /data-key="kp:web-1"/, 'pod rows register for drag-select');
-  assert.match(view.html, /data-key="kd:web"/, 'deployment rows register for drag-select');
-  assert.equal(v.pick('kp:web-1').name, 'web-1');
+  assert.ok(view.html.includes(`data-key="kp:a/default/web-1"`), 'pod rows register for drag-select');
+  assert.ok(view.html.includes(`data-key="kd:a/default/web"`), 'deployment rows register for drag-select');
+  assert.equal(v.pick('kp:a/default/web-1').name, 'web-1');
+  assert.equal(v.pick('kp:b/default/web-1'), null, 'a pick from another context drops out');
   ctx.DevDock.sourceData.k8s = { ...ctx.DevDock.sourceData.k8s, pods: [], podsError: 'Can\'t reach the cluster API. Check your VPN or network.', deploymentsError: 'Can\'t reach the cluster API. Check your VPN or network.' };
   v.render();
   assert.equal(view.html.match(/VPN/g).length, 1, 'one banner, not one per table');
@@ -108,6 +110,8 @@ test('Jobs rows register for drag-select', () => {
   vm.runInNewContext(jsrc, c);
   const j = c.DevDockViews.jobs;
   assert.equal(j.pick('u:a').name, 'com.me.a');
-  assert.deepEqual([...j.bulk([j.pick('u:a')]).map(a => a.label)], ['Disable', 'Delete']);
+  const acts = j.bulk([j.pick('u:a'), j.pick('d:b')]);
+  assert.deepEqual([...acts.map(a => a.label)], ['Disable', 'Delete']);
+  assert.equal(acts.note, 'Applies to 1 of your jobs');
   assert.equal(j.bulk([j.pick('d:b')]).length, 0, 'system jobs get no bulk actions');
 });

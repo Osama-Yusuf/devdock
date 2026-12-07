@@ -91,6 +91,12 @@ impl Sources {
             "k8s" => self.k8s.action(c, name, p).await,
             _ => Err(ApiErr::gone("Unknown action")),
         };
+        // a manual k8s refresh answers once the rescan is published, so the page's spinner stops on the result
+        if id == "k8s" && name == "watch" && p["refresh"] == true && r.is_ok() && self.k8s.live() {
+            self.k8s.wake.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.poll(c, "k8s").await;
+            return r;
+        }
         // show the effect right away; reading what's using the Mac changes nothing
         if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs" && name == "detail" || id == "k8s" && !self.k8s.wake.swap(false, std::sync::atomic::Ordering::Relaxed)) { self.poke(id); }
         r

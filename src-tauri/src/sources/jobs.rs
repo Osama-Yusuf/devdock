@@ -176,7 +176,7 @@ impl Jobs {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
             "detail" => return self.detail(c, p).await,
-            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now,
+            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now, "bulk" => Self::bulk,
             _ => return Err(super::unknown()),
         };
         // demo mode never gets here (server.rs refuses jobs writes), but say no twice
@@ -448,6 +448,48 @@ impl Jobs {
         Ok(json!({}))
     }
 
+    /// Several crontab lines in one read-modify-write: ids are line-index hashes, so one edit at a
+    /// time would shift every later id. `f` returns a line's replacement, or None to drop it
+    fn edit_crons(&self, data: &Path, ids: &[&str], f: impl Fn(&str) -> Option<String>) -> ApiResult<usize> {
+        let _g = self.cron_lock.lock().unwrap();
+        let old = self.crontab()?;
+        let (mut out, mut n) = (String::with_capacity(old.len()), 0);
+        for (i, raw) in old.split_inclusive('\n').enumerate() {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if !cron_row(i, line).is_some_and(|r| ids.iter().any(|id| r["id"] == *id)) { out += raw; continue; }
+            n += 1;
+            if let Some(l) = f(line) { out += &l; out += &raw[line.len()..]; }
+        }
+        if n == 0 { return Err(super::gone("The crontab changed: refresh and try again")); }
+        self.set_crontab(data, &old, &out)?;
+        Ok(n)
+    }
+
+    /// bulk {ids, op: enable|disable|delete}: crontab lines in one write, launchd jobs one by one
+    pub fn bulk(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let op = p["op"].as_str().unwrap_or("");
+        if !matches!(op, "enable" | "disable" | "delete") { return Err(ApiErr::bad("Say enable, disable or delete")); }
+        let ids: Vec<&str> = p["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let jobs: Vec<Value> = self.last.lock().unwrap().iter().filter(|j| ids.iter().any(|id| j["id"] == *id)).cloned().collect();
+        let cron: Vec<&str> = jobs.iter().filter(|j| j["kind"] == "cron").filter_map(|j| j["id"].as_str()).collect();
+        let mut done = 0;
+        if !cron.is_empty() {
+            done += self.edit_crons(data, &cron, |l| match (op, l.trim_start().strip_prefix(OFF)) {
+                ("delete", _) => None,
+                ("enable", Some(rest)) => Some(rest.to_string()),
+                ("disable", None) => Some(format!("{OFF}{l}")),
+                _ => Some(l.to_string()),
+            })?;
+        }
+        for j in jobs.iter().filter(|j| j["kind"] != "cron") {
+            let one = json!({ "id": j["id"], "enable": op == "enable" });
+            if op == "delete" { self.delete(data, &one)?; } else { self.toggle(data, &one)?; }
+            done += 1;
+        }
+        Ok(json!({ "done": done }))
+    }
+
     pub fn toggle(&self, data: &Path, p: &Value) -> ApiResult<Value> {
         let j = self.job(p)?;
         let on = p["enable"].as_bool().ok_or_else(|| ApiErr::bad("Say enable true or false"))?;
@@ -681,6 +723,18 @@ mod tests {
         assert!(j.create(&data, &json!({ "scheduler": "cron", "command": "x", "schedule": "* * *" })).is_err());
         assert_eq!(backups(&data), 6);
         assert!(calls.lock().unwrap().iter().all(|c| c.starts_with(CRONTAB)));
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bulk_deletes_two_cron_lines_in_one_write() {
+        let orig = "MAILTO=\"\"\n0 1 * * * /bin/a\n0 2 * * * /bin/b\n0 3 * * * /bin/c\n";
+        let (j, data, calls, cron) = fake("bulk", orig, "");
+        let rows = parse_crontab(orig);
+        *j.last.lock().unwrap() = rows.clone();
+        assert_eq!(j.bulk(&data, &json!({ "op": "delete", "ids": [rows[0]["id"], rows[2]["id"]] })).unwrap()["done"], 2);
+        assert_eq!(*cron.lock().unwrap(), "MAILTO=\"\"\n0 2 * * * /bin/b\n");
+        assert_eq!(calls.lock().unwrap().iter().filter(|c| c.ends_with(" -")).count(), 1, "one crontab write");
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 }

@@ -176,17 +176,22 @@
     (j ? f.command : f.querySelector('input:not([hidden]), select')).focus();
   }
 
-  async function act(id, action, quiet) {
-    const j = data().find(x => x.id === id);
-    if (!j) return;
-    if (quiet) return action === 'enable' || action === 'disable' ? sourceAction('jobs', 'toggle', { id, enable: action === 'enable' }) : sourceAction('jobs', action, { id });
-    const name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
-    if (action === 'delete' && !await confirmDialog(`Delete ${j.kind === 'cron' ? 'this cron line' : j.label}?`, 'A backup is kept in DevDock\'s data folder.', 'Delete')) return;
-    if (action === 'disable' && !await confirmDialog(`Disable ${j.kind === 'cron' ? 'this cron line' : j.label}?`, j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.', 'Disable')) return;
+  // ask first where it can't be taken back lightly; true to go ahead
+  async function confirmAct(j, action) {
+    if (action === 'delete' && !await confirmDialog(`Delete ${j.kind === 'cron' ? 'this cron line' : j.label}?`, 'A backup is kept in DevDock\'s data folder.', 'Delete')) return false;
+    if (action === 'disable' && !await confirmDialog(`Disable ${j.kind === 'cron' ? 'this cron line' : j.label}?`, j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.', 'Disable')) return false;
+    return true;
+  }
+  async function doAct(j, action) {
+    const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
     const r = action === 'enable' || action === 'disable'
       ? await sourceAction('jobs', 'toggle', { id, enable: action === 'enable' })
       : await sourceAction('jobs', action, { id });
     if (r) showToast(`${{ delete: 'Deleted', enable: 'Enabled', disable: 'Disabled', run: 'Started' }[action]} ${name}`);
+  }
+  async function act(id, action) {
+    const j = data().find(x => x.id === id);
+    if (j && await confirmAct(j, action)) await doAct(j, action);
   }
 
   const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
@@ -253,7 +258,7 @@
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
-      : !all ? '<div class="k8s-loading" aria-busy="true" aria-label="Loading">' + '<div class="skeleton-bar"></div>'.repeat(5) + '</div>' : q ? emptyMatch('jobs')
+      : !all ? skeleton() : q ? emptyMatch('jobs')
       : emptyHero({ title: 'No scheduled jobs here', text: 'launchd agents and daemons and your crontab show up here, with when they run and their logs.' }));
   }
 
@@ -285,21 +290,23 @@
     const j = data().find(x => x.id === key);
     return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[j.scope], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
   }
-  // the same enable / disable / delete a row offers, for your own jobs only, one confirm for all
+  // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
+  // (crontab ids are line positions: the server rewrites all of them in one go)
   function bulk(items) {
     const mine = items.map(i => i.raw).filter(editable);
     if (!mine.length) return [];
-    const run = (action, verb) => async () => {
-      if (action !== 'enable' && !await confirmDialog(`${verb} ${plural(mine.length, 'job')}?`, action === 'delete' ? 'A backup is kept in DevDock\'s data folder.' : 'They won\'t run until enabled.', verb)) return false;
-      let ok = 0;
-      for (const j of mine) if (await act(j.id, action, true)) ok++;
-      showToast(`${verb}d ${plural(ok, 'job')}`);
+    const run = (op, verb) => async () => {
+      if (op !== 'enable' && !await confirmDialog(`${verb} ${plural(mine.length, 'job')}?`, op === 'delete' ? 'A backup is kept in DevDock\'s data folder.' : 'They won\'t run until enabled.', verb)) return false;
+      const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
+      if (r) showToast(`${verb}d ${plural(r.done, 'job')}`);
     };
-    return [
+    const acts = [
       mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },
       mine.some(j => j.loaded !== false) && { label: 'Disable', run: run('disable', 'Disable') },
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
     ].filter(Boolean);
+    acts.note = `Applies to ${mine.length} of your jobs`;
+    return acts;
   }
 
   const api = { render, pick, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };

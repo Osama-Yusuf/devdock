@@ -91,13 +91,30 @@ pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
     (items.iter().take(CAP).map(f).collect(), items.len() > CAP)
 }
 
-fn err(o: &crate::util::Out) -> String {
+#[derive(PartialEq, Debug)]
+enum Fail { Timeout, Network, Auth }
+
+/// One reading of a failed kubectl, for both the message and the 30s backoff
+fn classify(o: &crate::util::Out) -> Option<Fail> {
     let e = o.stderr.trim();
     let has = |ws: &[&str]| ws.iter().any(|w| e.contains(w));
-    if o.code == -1 && matches!(e, "" | "timed out") { "kubectl timed out".into() }
-    else if has(&["context deadline exceeded", "Unable to connect", "i/o timeout"]) { "Can't reach the cluster API. Check your VPN or network.".into() }
-    else if has(&["Unauthorized", "credentials", "exec plugin", "executable", "token"]) { "Couldn't sign in to the cluster (auth plugin failed)".into() }
-    else if e.is_empty() { format!("kubectl exited with {}", o.code) } else { e.lines().last().unwrap_or(e).to_string() }
+    if o.code == -1 && matches!(e, "" | "timed out") { Some(Fail::Timeout) }
+    else if has(&["context deadline exceeded", "Unable to connect", "i/o timeout"]) { Some(Fail::Network) }
+    else if has(&["Unauthorized", "credentials", "exec plugin", "executable", "token"]) { Some(Fail::Auth) }
+    else if o.code == -1 { Some(Fail::Timeout) } else { None }
+}
+
+fn err(o: &crate::util::Out) -> String {
+    let e = o.stderr.trim();
+    let first = e.lines().next().unwrap_or("").trim();
+    match classify(o) {
+        Some(Fail::Timeout) if e.is_empty() || e == "timed out" => "kubectl timed out".into(),
+        Some(Fail::Network) => "Can't reach the cluster API. Check your VPN or network.".into(),
+        Some(Fail::Auth) if e.contains("exec") => format!("Couldn't sign in to the cluster (auth plugin failed): {first}"),
+        Some(Fail::Auth) => format!("Couldn't sign in: {first}"),
+        _ if e.is_empty() => format!("kubectl exited with {}", o.code),
+        _ => e.lines().last().unwrap_or(e).to_string(),
+    }
 }
 
 impl K8s {
@@ -163,8 +180,7 @@ impl K8s {
         // ponytail: whole objects come back; -o jsonpath would cut the payload but loses the JSON we trim here.
         let nss = self.namespaces(&kc, &ctx).await;
         let (po, de) = tokio::join!(get("pods"), get("deployments"));
-        let slow = |o: &crate::util::Out| o.code == -1 || ["Unauthorized", "credentials", "exec plugin", "token"].iter().any(|w| o.stderr.contains(w));
-        if slow(&po) || slow(&de) { self.backoff.store(now_ms() + 30_000, Ordering::Relaxed); }
+        if classify(&po).is_some() || classify(&de).is_some() { self.backoff.store(now_ms() + 30_000, Ordering::Relaxed); }
         let mut out = json!({ "truncated": false });
         for (o, key, f) in [(po, "pods", pod as fn(&Value) -> Value), (de, "deployments", deployment)] {
             if o.code != 0 { out[key] = json!([]); out[format!("{key}Error")] = json!(err(&o)); continue; }
@@ -242,8 +258,9 @@ mod tests {
         assert_eq!(e(-1, ""), "kubectl timed out");
         assert_eq!(e(1, "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout"), "Can't reach the cluster API. Check your VPN or network.");
         assert_eq!(e(-1, "context deadline exceeded"), "Can't reach the cluster API. Check your VPN or network.");
-        assert_eq!(e(1, "error: You must be logged in to the server (Unauthorized)"), "Couldn't sign in to the cluster (auth plugin failed)");
-        assert_eq!(e(1, "getting credentials: exec: executable aws failed with exit code 255"), "Couldn't sign in to the cluster (auth plugin failed)");
+        assert_eq!(e(1, "error: You must be logged in to the server (Unauthorized)"), "Couldn't sign in: error: You must be logged in to the server (Unauthorized)");
+        assert_eq!(e(1, "getting credentials: exec: executable aws failed with exit code 255\nmore"), "Couldn't sign in to the cluster (auth plugin failed): getting credentials: exec: executable aws failed with exit code 255");
+        assert_eq!(classify(&crate::util::Out { code: 1, stderr: "Unable to connect to the server".into(), ..Default::default() }), Some(Fail::Network), "network errors back off too");
         assert_eq!(err(&crate::util::Out { code: -1, stderr: "No such file".into(), ..Default::default() }), "No such file");
     }
 

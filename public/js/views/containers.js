@@ -215,10 +215,10 @@
   const post = (on, extra) => sourceAction('k8s', 'watch', { page: PAGE, on, ...extra }, () => {});
   function watch(extra) {
     const on = DevDock.tab === 'containers' && state.mode === 'k8s' && document.visibilityState === 'visible' && kubectl();
-    if (on === !!timer && !extra) return;
+    if (on === !!timer && !extra) return Promise.resolve();
     if (on && !timer) timer = setInterval(() => post(true), 5000);
     if (!on) { clearInterval(timer); timer = null; }
-    post(on, extra);
+    return post(on, extra);
   }
   document.addEventListener('visibilitychange', () => watch());
   // a picker that had focus kept its old options: show the latest once focus leaves the bar
@@ -227,24 +227,23 @@
     `<button role="tab" aria-selected="${state.mode === k}" class="${state.mode === k ? 'active' : ''}" onclick="DevDockViews.containers.setMode('${k}')">${l}</button>`).join('')}</div>` : '';
   const ago = ts => created(ts && Date.parse(ts));
   const kTable = (head, rows, none) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<div class="empty-view">${none}</div>`;
-  // shown only until the first answer; later 5s refreshes swap the rows in place, no loading state
-  const skeleton = `<div class="k8s-loading" aria-busy="true" aria-label="Loading">${'<div class="skeleton-bar"></div>'.repeat(5)}</div>`;
   const refreshIcon = svg('<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>');
-  let spinning = null; // the k8s data a manual refresh started from; spins until newer data lands
+  let spinning = false; // a manual refresh in flight: the server answers once its rescan is published
 
   // ── searchable pickers (context, namespace): type to filter, ↑↓ Enter to pick, Esc to close ──
   // prefix matches first, then anywhere in the name
   const comboFilter = (list, q) => {
     q = (q || '').trim().toLowerCase();
     if (!q) return list;
-    const m = list.filter(x => x.toLowerCase().includes(q));
-    return [...m.filter(x => x.toLowerCase().startsWith(q)), ...m.filter(x => !x.toLowerCase().startsWith(q))];
+    const rank = x => (x = x.toLowerCase()) === q ? 0 : x.startsWith(q) ? 1 : 2;
+    return list.filter(x => x.toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b));
   };
   const comboOptions = name => { const k = DevDock.sourceData.k8s || {};
     return name === 'context' ? (k.contexts || []).map(c => c.name) : k.namespaces ? [...new Set([k.namespace, ...k.namespaces])] : []; };
-  const combo = (name, label, cur, title = '') => `<div class="combo" data-combo="${name}"><input class="filter-select" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="${label}" spellcheck="false" autocomplete="off" value="${esc(cur || '')}" data-cur="${esc(cur || '')}"${title ? ` title="${esc(title)}"` : ''}><ul class="combo-list" role="listbox" hidden></ul></div>`;
+  const combo = (name, label, cur, title = '', hint = '') => `<div class="combo" data-combo="${name}"><input class="filter-select" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-label="${label}" spellcheck="false" autocomplete="off" value="${esc(cur || '')}" data-cur="${esc(cur || '')}"${title ? ` title="${esc(title)}"` : ''}><ul class="combo-list" role="listbox" hidden></ul>${hint ? `<span class="combo-hint" title="${esc(hint)}">${esc(hint)}</span>` : ''}</div>`;
   let cb = null; // the open picker: { input, list, items, i }
   function comboShow(input, q) {
+    if (cb && cb.input !== input) comboClose(); // one picker open at a time
     const list = input.nextElementSibling, items = comboFilter(comboOptions(input.closest('.combo').dataset.combo), q);
     cb = { input, list, items, i: items.length ? 0 : -1 };
     comboPaint();
@@ -261,7 +260,7 @@
     const name = input.closest('.combo').dataset.combo;
     comboClose();
     input.blur();
-    if (v && v !== input.dataset.cur) watch({ [name]: v });
+    if (v && v !== input.dataset.cur) { window.DevDockSelection?.clear(); watch({ [name]: v }); }
   }
   view.addEventListener('focusin', e => {
     const input = e.target.closest?.('.combo input');
@@ -296,10 +295,9 @@
   function renderK8s(stats, tools) {
     const k = DevDock.sourceData.k8s;
     stats.html = tools.html = '';
-    if (spinning && spinning !== k) spinning = null;
     const bar = `<div class="subbar k8s-bar">${modeSwitch()}
       ${k.contexts?.length ? combo('context', 'Context', k.context) : ''}
-      ${k.context ? combo('namespace', 'Namespace', k.namespace, k.namespaces ? '' : 'Type a namespace and press Enter') : ''}
+      ${k.context ? combo('namespace', 'Namespace', k.namespace, k.namespaces ? '' : 'Type a namespace and press Enter', k.nsError) : ''}
       ${k.selBy && k.selBy !== PAGE ? `<span class="subbar-count">Showing ${esc(k.context)}/${esc(k.namespace)}, picked in another window</span>` : ''}
       ${k.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
       <button class="icon-btn k8s-refresh ${spinning ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></div>`;
@@ -309,7 +307,8 @@
     const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
     const errors = [...new Set([k.error, k.deploymentsError, k.podsError].filter(Boolean))];
     const banner = errors.length ? `<div class="k8s-error" role="alert">${errors.map(esc).join('<br>')}</div>` : '';
-    if (!k.watching || !k.context) return show(banner || skeleton);
+    if (!k.watching || !k.context) return show(banner || skeleton());
+    const kk = `${k.context}/${k.namespace}/`; // a pick belongs to its cluster and namespace
     const q = searchInput.value.trim().toLowerCase();
     const pods = k.pods.filter(p => hit(q, p.name, p.phase, p.node, p.owner));
     const deps = k.deployments.filter(d => hit(q, d.name));
@@ -317,18 +316,17 @@
     const bad = p => !['Running', 'Succeeded', 'Completed'].includes(p.phase);
     const num = n => `<td class="code num">${n}</td>`;
     show(`${banner}
-      ${k.deploymentsError ? '' : `<h3 class="stat-label k8s-h">Deployments</h3>${kTable('<th>Name</th><th>Ready</th><th>Up to date</th><th>Available</th><th class="col-user">Age</th>', deps.map(d => `<tr data-key="kd:${esc(d.name)}">
+      ${k.deploymentsError ? '' : `<h3 class="stat-label k8s-h">Deployments</h3>${kTable('<th>Name</th><th>Ready</th><th>Up to date</th><th>Available</th><th class="col-user">Age</th>', deps.map(d => `<tr data-key="kd:${esc(kk + d.name)}">
         <td class="col-name"><span class="trunc">${esc(d.name)}</span></td><td><span class="chip ${d.ready < d.desired ? 'chip-orphan' : 'chip-live'}">${d.ready}/${d.desired}</span></td>${num(d.updated)}${num(d.available)}<td class="col-user">${ago(d.age)}</td></tr>`), q ? 'No matches' : 'No deployments in this namespace')}`}
-      ${k.podsError ? '' : `<h3 class="stat-label k8s-h">Pods</h3>${kTable('<th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Node</th><th class="col-user">Age</th>', pods.map(p => `<tr data-key="kp:${esc(p.name)}">
+      ${k.podsError ? '' : `<h3 class="stat-label k8s-h">Pods</h3>${kTable('<th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Node</th><th class="col-user">Age</th>', pods.map(p => `<tr data-key="kp:${esc(kk + p.name)}">
         <td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(p.owner || '')}">${esc(p.name)}</span></span></td>
         <td><span class="chip ${bad(p) ? 'chip-orphan' : 'chip-live'}">${esc(p.phase)}</span></td>${num(esc(p.ready))}${num(p.restarts)}
         <td><span class="code trunc">${esc(p.node || '—')}</span></td><td class="col-user">${ago(p.age)}</td></tr>`), q ? 'No matches' : 'No pods in this namespace')}`}`);
   }
-  function refreshK8s() {
-    spinning = DevDock.sourceData.k8s || {};
-    view.querySelector?.('.k8s-refresh')?.classList.add('spinning');
-    watch({ refresh: true });
-    setTimeout(() => { if (spinning) { spinning = null; view.querySelector?.('.k8s-refresh')?.classList.remove('spinning'); } }, 10000);
+  async function refreshK8s() {
+    const btn = () => view.querySelector?.('.k8s-refresh')?.classList;
+    spinning = true; btn()?.add('spinning');
+    try { await watch({ refresh: true }); } finally { spinning = false; btn()?.remove('spinning'); }
   }
 
   function render() {
@@ -516,7 +514,9 @@
   function pick(key) {
     const k = DevDock.sourceData.k8s;
     if (key.startsWith('kp:') || key.startsWith('kd:')) {
-      const pod = key[1] === 'p', name = key.slice(3);
+      const pod = key[1] === 'p', pre = `${key.slice(0, 3)}${k?.context}/${k?.namespace}/`;
+      if (!key.startsWith(pre)) return null; // picked in another context or namespace
+      const name = key.slice(pre.length);
       const r = (pod ? k?.pods : k?.deployments)?.find(x => x.name === name);
       return r && { kind: pod ? 'pod' : 'deployment', name, raw: r, facts: { context: k.context, namespace: k.namespace,
         ...(pod ? { status: r.phase, ready: r.ready, restarts: r.restarts, node: r.node, owner: r.owner } : { ready: `${r.ready}/${r.desired}`, 'up to date': r.updated, available: r.available }) } };

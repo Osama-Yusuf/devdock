@@ -46,7 +46,7 @@ async fn guard(req: Request, next: Next) -> Response {
     // demo pids are made up and may match real processes: never act on them
     let p = req.uri().path();
     if ctx().demo && (["/api/kill", "/api/restart", "/api/logs", "/api/start-server"].iter().any(|x| p.starts_with(x))
-        || (p.starts_with("/api/sources/") && !p.starts_with("/api/sources/home/") && !matches!(p, "/api/sources/jobs/detail" | "/api/sources/k8s/watch" | "/api/sources/machines/act" | "/api/sources/machines/usage" | "/api/sources/machines/portPhone" | "/api/sources/machines/portHealth"))) {
+        || (p.starts_with("/api/sources/") && !p.starts_with("/api/sources/home/") && !matches!(p, "/api/sources/jobs/detail" | "/api/sources/k8s/watch" | "/api/sources/k8s/probe" | "/api/sources/machines/act" | "/api/sources/machines/usage" | "/api/sources/machines/portPhone" | "/api/sources/machines/portHealth"))) {
         return ApiErr::new(403, "Disabled in demo mode").into_response();
     }
     next.run(req).await

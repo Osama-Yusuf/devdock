@@ -4,61 +4,69 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-test('k8s watch is a lease renewed only while Kubernetes mode is on screen', () => {
-  const sent = [], listeners = {}, timers = new Map();
+const src = fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
+function load(over = {}) {
+  const sent = [], listeners = {}, timers = new Map(), view = { html: '' };
   let nextId = 0;
-  const el = () => ({});
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, watching: false } } },
     DevDockViews: {},
-    document: { visibilityState: 'visible', getElementById: el, addEventListener: (t, fn) => { listeners[t] = fn; } },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { listeners[t] = fn; } },
     localStorage: { getItem: () => null, setItem() {} },
     searchInput: { value: '' },
-    sourceAction: (src, action, body) => { sent.push([src, action, body.on]); return Promise.resolve({}); },
-    esc: s => String(s),
+    sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve({}); },
+    esc: s => String(s), timeAgo: () => '', setViewResult() {},
     setInterval: fn => { timers.set(++nextId, fn); return nextId; },
     clearInterval: id => timers.delete(id),
-    setViewResult() {},
+    ...over,
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8'), ctx);
-  const v = ctx.DevDockViews.containers, last = () => sent.at(-1)[2];
-  v.setMode('k8s');
-  assert.deepEqual(sent.at(-1), ['k8s', 'watch', true]);
-  assert.equal(timers.size, 1);
-  const n = sent.length; [...timers.values()][0]();
-  assert.equal(sent.length, n + 1, 'each tick renews the lease, no dedup');
-  v.setMode('docker');
-  assert.equal(last(), false);
+  vm.runInNewContext(src, ctx);
+  const watches = () => sent.filter(s => s[0] === 'watch').map(s => s[1]);
+  return { ctx, v: ctx.DevDockViews.containers, sent, watches, listeners, timers, view };
+}
+
+test('k8s watch is a per-page lease renewed only while Kubernetes mode is on screen', () => {
+  const { ctx, v, watches, listeners, timers, sent } = load();
+  const last = () => watches().at(-1).on;
   v.setMode('k8s');
   assert.equal(last(), true);
-  ctx.DevDock.tab = 'jobs'; v.leave();
+  assert.ok(watches().at(-1).page);
+  assert.equal(sent.filter(s => s[0] === 'probe').length, 1);
+  const n = watches().length;
+  v.render(); v.render();
+  assert.equal(watches().length, n, 'a render alone posts nothing');
+  [...timers.values()][0]();
+  assert.equal(watches().length, n + 1, 'each tick renews the lease');
+  v.setMode('docker');
   assert.equal(last(), false);
   assert.equal(timers.size, 0);
-  const m = sent.length; v.leave();
-  assert.equal(sent.length, m, 'nothing more is sent once off');
+  v.setMode('k8s');
+  ctx.DevDock.tab = 'jobs'; v.leave();
+  assert.equal(last(), false);
+  const m = watches().length; v.leave();
+  assert.equal(watches().length, m, 'nothing more is sent once off');
   ctx.DevDock.tab = 'containers'; v.render();
   assert.equal(last(), true);
   ctx.document.visibilityState = 'hidden'; listeners.visibilitychange();
   assert.equal(last(), false);
 });
 
-test('k8s view keeps its pickers while one has focus', () => {
-  const view = { html: '' };
-  const ctx = {
-    DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [], deployments: [] } } },
-    DevDockViews: {}, localStorage: { getItem: () => JSON.stringify({ mode: 'k8s' }), setItem() {} },
-    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener() {} },
-    searchInput: { value: '' }, sourceAction: () => Promise.resolve({}), esc: s => String(s), timeAgo: () => '', setViewResult() {},
-    setInterval: () => 1, clearInterval() {},
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8'), ctx);
-  ctx.DevDockViews.containers.render();
+test('a focused picker stays put while the tables update', () => {
+  const body = { html: '' };
+  const { ctx, v, view } = load();
+  ctx.localStorage = null;
+  ctx.DevDock.sourceData.k8s = { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [{ name: 'web-1', phase: 'Running', ready: '1/1', restarts: 0 }], deployments: [] };
+  v.setMode('k8s');
   assert.match(view.html, /k8s-bar/);
-  view.html = 'kept';
+  view.html = 'kept'; view.querySelector = () => body;
   ctx.document.activeElement = { closest: sel => sel === '.k8s-bar' };
-  ctx.DevDockViews.containers.render();
+  v.render();
   assert.equal(view.html, 'kept');
-  ctx.document.activeElement = { closest: () => null };
-  ctx.DevDockViews.containers.render();
+  assert.match(body.html, /web-1/);
+  ctx.searchInput.value = 'nothing-like-this';
+  v.render();
+  assert.match(body.html, /No matches/);
+  ctx.document.activeElement = null;
+  v.render();
   assert.match(view.html, /k8s-bar/);
 });

@@ -208,13 +208,16 @@
   // ── Kubernetes mode: kubectl runs only while this is on screen (POST k8s/watch) ──
   const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
   // A lease: renewed every 5s while on screen; the server stops kubectl 15s after the last one
-  let sel = {}, timer = null;
+  // Posts only from the interval (renewal) or when on/off changes or a pick is made; never just from a render
+  const PAGE = Math.random().toString(36).slice(2);
+  let timer = null, probed = false;
+  const post = (on, extra) => sourceAction('k8s', 'watch', { page: PAGE, on, ...extra }, () => {});
   function watch(extra) {
     const on = DevDock.tab === 'containers' && state.mode === 'k8s' && document.visibilityState === 'visible' && kubectl();
-    if (!on && !timer) return;
-    if (on && !timer) timer = setInterval(watch, 5000);
+    if (on === !!timer && !extra) return;
+    if (on && !timer) timer = setInterval(() => post(true), 5000);
     if (!on) { clearInterval(timer); timer = null; }
-    sourceAction('k8s', 'watch', { on, ...sel, ...extra }, () => {});
+    post(on, extra);
   }
   document.addEventListener('visibilitychange', () => watch());
   document.addEventListener('devdock:source', e => { if (e.detail === 'k8s' && DevDock.tab === 'containers') render(); });
@@ -223,35 +226,38 @@
   const ago = ts => ts ? `<span title="${esc(new Date(ts).toLocaleString())}">${timeAgo(Date.parse(ts))}</span>` : '<span class="code">—</span>';
   const kTable = (head, rows, none) => rows.length ? `<div class="scroll"><table class="img-table"><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : `<div class="empty-view">${none}</div>`;
   function renderK8s(stats, tools) {
-    // an open context or namespace picker would close under a re-render: wait for the next update
-    if (document.activeElement?.closest?.('.k8s-bar')) return;
     const k = DevDock.sourceData.k8s;
     stats.html = tools.html = '';
     const opt = (v, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(v)}</option>`;
     const bar = `<div class="subbar k8s-bar">${modeSwitch()}
-      ${k.contexts?.length ? `<select class="filter-select" aria-label="Context" onchange="DevDockViews.containers.select({ context: this.value })">${k.contexts.map(c => opt(c.name, k.context)).join('')}</select>` : ''}
-      ${k.context ? (k.namespaces ? `<select class="filter-select" aria-label="Namespace" onfocus="DevDockViews.containers.select({ refresh: true })" onchange="DevDockViews.containers.select({ namespace: this.value })">${[...new Set([k.namespace, ...k.namespaces])].map(n => opt(n, k.namespace)).join('')}</select>`
-        : `<input class="filter-select" aria-label="Namespace" value="${esc(k.namespace)}" title="${esc(k.nsError || '')}" onchange="DevDockViews.containers.select({ namespace: this.value })">`) : ''}
+      ${k.contexts?.length ? `<select class="filter-select" aria-label="Context" onchange="this.blur();DevDockViews.containers.select({ context: this.value })">${k.contexts.map(c => opt(c.name, k.context)).join('')}</select>` : ''}
+      ${k.context ? (k.namespaces ? `<select class="filter-select" aria-label="Namespace" onfocus="DevDockViews.containers.select({ refresh: true })" onchange="this.blur();DevDockViews.containers.select({ namespace: this.value })">${[...new Set([k.namespace, ...k.namespaces])].map(n => opt(n, k.namespace)).join('')}</select>`
+        : `<input class="filter-select" aria-label="Namespace" value="${esc(k.namespace)}" title="${esc(k.nsError || '')}" onchange="this.blur();DevDockViews.containers.select({ namespace: this.value })">`) : ''}
+      ${k.selBy && k.selBy !== PAGE ? `<span class="subbar-count">Showing ${esc(k.context)}/${esc(k.namespace)} (selected in another window)</span>` : ''}
       ${k.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}</div>`;
-    if (!k.watching || !k.context) { view.html = bar + `<div class="empty-view">${esc(k.error || 'Reading your kubeconfig…')}</div>`; return; }
+    // a focused picker stays as it is (an open one would close): only the tables below it change
+    const keep = document.activeElement?.closest?.('.k8s-bar') && view.querySelector?.('.k8s-body');
+    const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
+    if (!k.watching || !k.context) return show(`<div class="empty-view">${esc(k.error || 'Reading your kubeconfig…')}</div>`);
     const q = searchInput.value.trim().toLowerCase();
     const pods = k.pods.filter(p => hit(q, p.name, p.phase, p.node, p.owner));
     const deps = k.deployments.filter(d => hit(q, d.name));
     setViewResult(pods.length + deps.length, k.pods.length + k.deployments.length);
     const bad = p => !['Running', 'Succeeded', 'Completed'].includes(p.phase);
-    view.html = bar + `
+    show(`
       <h3 class="stat-label">Deployments</h3>
       ${k.deploymentsError ? `<div class="empty-view">${esc(k.deploymentsError)}</div>` : kTable('<th>Name</th><th>Ready</th><th>Up to date</th><th>Available</th><th class="col-user">Age</th>', deps.map(d => `<tr>
-        <td class="col-name"><span class="trunc">${esc(d.name)}</span></td><td class="code">${d.ready}/${d.desired}</td><td class="code">${d.updated}</td><td class="code">${d.available}</td><td class="col-user">${ago(d.age)}</td></tr>`), 'No deployments in this namespace.')}
+        <td class="col-name"><span class="trunc">${esc(d.name)}</span></td><td class="code">${d.ready}/${d.desired}</td><td class="code">${d.updated}</td><td class="code">${d.available}</td><td class="col-user">${ago(d.age)}</td></tr>`), q ? 'No matches' : 'No deployments in this namespace.')}
       <h3 class="stat-label">Pods</h3>
       ${k.podsError ? `<div class="empty-view">${esc(k.podsError)}</div>` : kTable('<th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Node</th><th class="col-user">Age</th>', pods.map(p => `<tr>
         <td class="col-name"><span class="path-cell"><span class="trunc" title="${esc(p.owner || '')}">${esc(p.name)}</span></span></td>
         <td><span class="chip ${bad(p) ? 'chip-orphan' : 'chip-live'}">${esc(p.phase)}</span></td><td class="code">${esc(p.ready)}</td><td class="code">${p.restarts}</td>
-        <td><span class="code trunc">${esc(p.node || '—')}</span></td><td class="col-user">${ago(p.age)}</td></tr>`), 'No pods in this namespace.')}`;
+        <td><span class="code trunc">${esc(p.node || '—')}</span></td><td class="col-user">${ago(p.age)}</td></tr>`), q ? 'No matches' : 'No pods in this namespace.')}`);
   }
 
   function render() {
     if (DevDock.tab !== 'containers') return;
+    if (!probed) { probed = true; sourceAction('k8s', 'probe', {}, () => {}); }
     watch();
     const d = DevDock.sourceData.containers;
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
@@ -502,13 +508,9 @@
 
   DevDockViews.containers = {
     stopK8s,
-    leave() { cleanupOpen = false; watch(); },
+    leave() { cleanupOpen = false; probed = false; watch(); },
     setMode(m) { state.mode = m; save(); render(); watch(); },
-    select(s) {
-      if (s.context) sel = { context: s.context }; // a new context starts at its own namespace
-      if (s.namespace != null) sel.namespace = s.namespace;
-      watch(s.refresh ? { refresh: true } : undefined);
-    },
+    select(s) { watch(s); },
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },
     setFilter(f) { state.filter[state.tab] = f; save(); render(); },

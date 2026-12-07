@@ -6,7 +6,7 @@ use crate::util::{find_bin, home, now_ms, run, ApiResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -21,17 +21,20 @@ struct Cfg { mtimes: Vec<Option<SystemTime>>, contexts: Vec<Value>, current: Str
 
 #[derive(Default)]
 pub struct K8s {
-    /// when a page last said it's looking (ms); 0 = nobody
-    lease: AtomicI64,
+    /// page id -> when it last said it's looking (ms)
+    leases: Mutex<HashMap<String, i64>>,
     /// a watch changed something the loop should scan for now, not at its next tick
     pub wake: AtomicBool,
     /// (when checked, kubectl's path)
     bin: Mutex<(i64, Option<String>)>,
-    /// chosen (context, namespace); empty means the kubeconfig's default
-    sel: Mutex<(String, String)>,
+    /// chosen (context, namespace, by which page); empty means the kubeconfig's default.
+    /// ponytail: one selection for all pages, the latest pick wins; per-page scans if two windows matter
+    sel: Mutex<(String, String, String)>,
+    /// the context the last scan resolved to
+    last_ctx: Mutex<String>,
     cfg: Mutex<Cfg>,
-    /// context -> (when listed, its namespaces); errors are not kept
-    ns: Mutex<HashMap<String, (i64, Vec<String>)>>,
+    /// context -> (when listed, its namespaces or the error), kept a minute
+    ns: Mutex<HashMap<String, (i64, Result<Vec<String>, String>)>>,
 }
 
 fn kubeconfigs() -> Vec<PathBuf> {
@@ -56,6 +59,9 @@ pub fn pod(p: &Value) -> Value {
     let ready = st.iter().filter(|c| c["ready"] == true).count();
     let reason = |c: &Value| c["state"]["waiting"]["reason"].as_str().or_else(|| c["state"]["terminated"]["reason"].as_str()).map(String::from);
     // like kubectl's STATUS column: Init:CrashLoopBackOff, OOMKilled and friends say more than "Running"
+    // native sidecars (restartPolicy Always) keep running: they never "finish" init
+    let sidecar = |c: &Value| p["spec"]["initContainers"].as_array().is_some_and(|a| a.iter().any(|s| s["name"] == c["name"] && s["restartPolicy"] == "Always"));
+    let init: Vec<&Value> = init.iter().filter(|c| !sidecar(c)).collect();
     let pending = init.iter().position(|c| c["state"]["terminated"]["exitCode"] != 0);
     let phase = if !p["metadata"]["deletionTimestamp"].is_null() { "Terminating".to_string() }
         else if let Some(i) = pending { format!("Init:{}", reason(&init[i]).unwrap_or_else(|| format!("{i}/{}", init.len()))) }
@@ -63,7 +69,7 @@ pub fn pod(p: &Value) -> Value {
     let owner = p["metadata"]["ownerReferences"].get(0).map(|o| format!("{}/{}", o["kind"].as_str().unwrap_or(""), o["name"].as_str().unwrap_or("")));
     json!({
         "name": p["metadata"]["name"], "phase": phase, "ready": format!("{ready}/{total}"),
-        "restarts": st.iter().chain(&init).filter_map(|c| c["restartCount"].as_u64()).sum::<u64>(),
+        "restarts": st.iter().chain(list("initContainerStatuses").iter()).filter_map(|c| c["restartCount"].as_u64()).sum::<u64>(),
         "node": p["spec"]["nodeName"], "age": when(p), "owner": owner,
     })
 }
@@ -84,13 +90,18 @@ pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
 
 fn err(o: &crate::util::Out) -> String {
     let e = o.stderr.trim();
-    if o.code == -1 { "kubectl timed out (auth plugin or API server not responding)".into() }
+    if o.code == -1 && matches!(e, "" | "timed out") { "kubectl timed out (auth plugin or API server not responding)".into() }
     else if e.is_empty() { format!("kubectl exited with {}", o.code) } else { e.lines().last().unwrap_or(e).to_string() }
 }
 
 impl K8s {
     /// The page is looking at Kubernetes mode: only then does the loop poll
-    pub fn live(&self) -> bool { live_at(self.lease.load(Ordering::Relaxed), now_ms()) }
+    pub fn live(&self) -> bool {
+        let now = now_ms();
+        let mut l = self.leases.lock().unwrap();
+        l.retain(|_, t| live_at(*t, now));
+        !l.is_empty()
+    }
 
     /// kubectl's path, looked up again at most every minute (or after a watch request)
     fn kubectl(&self) -> Option<String> {
@@ -113,13 +124,14 @@ impl K8s {
     }
 
     async fn namespaces(&self, kc: &str, ctx: &str) -> Result<Vec<String>, String> {
-        if let Some((at, n)) = self.ns.lock().unwrap().get(ctx) { if now_ms() - at < RECHECK_MS { return Ok(n.clone()); } }
+        if let Some((at, n)) = self.ns.lock().unwrap().get(ctx) { if now_ms() - at < RECHECK_MS { return n.clone(); } }
         let o = run(kc, &["--context", ctx, "get", "namespaces", "-o", "json", "--request-timeout=5s"], T).await;
-        if o.code != 0 { return Err(err(&o)); }
-        let v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
-        let n: Vec<String> = v["items"].as_array().map(|a| a.iter().filter_map(|n| n["metadata"]["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+        let n = if o.code != 0 { Err(err(&o)) } else {
+            let v: Value = serde_json::from_str(&o.stdout).unwrap_or(Value::Null);
+            Ok(v["items"].as_array().map(|a| a.iter().filter_map(|n| n["metadata"]["name"].as_str().map(String::from)).collect()).unwrap_or_default())
+        };
         self.ns.lock().unwrap().insert(ctx.to_string(), (now_ms(), n.clone()));
-        Ok(n)
+        n
     }
 
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
@@ -129,8 +141,9 @@ impl K8s {
         if !watching { return Ok(json!({ "kubectl": true, "watching": false })); }
         let (list, cur) = self.config(&kc).await;
         if list.is_empty() { return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": "No contexts in your kubeconfig" })); }
-        let (want_ctx, want_ns) = self.sel.lock().unwrap().clone();
+        let (want_ctx, want_ns, by) = self.sel.lock().unwrap().clone();
         let ctx = [want_ctx.as_str(), cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
+        *self.last_ctx.lock().unwrap() = ctx.clone();
         let ns = if want_ns.is_empty() { list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string() } else { want_ns };
         // two calls, so a forbidden deployments list still shows the pods
         let get = |kind: &'static str| { let (kc, ctx, ns) = (kc.clone(), ctx.clone(), ns.clone());
@@ -148,21 +161,24 @@ impl K8s {
         out["contexts"] = json!(list);
         out["context"] = json!(ctx);
         out["namespace"] = json!(ns);
+        out["selBy"] = json!(by);
         match nss { Ok(n) => out["namespaces"] = json!(n), Err(e) => { out["namespaces"] = Value::Null; out["nsError"] = json!(e); } }
         Ok(out)
     }
 
-    /// watch {on, context?, namespace?, refresh?}: a lease the page renews every ~5s while it looks
+    /// watch {page, on, context?, namespace?, refresh?}: a lease each page renews every ~5s while it looks.
+    /// probe: the page opened Containers; rescan so a newly installed kubectl shows (looked up at most every minute)
     pub async fn action(&self, _c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        if name == "probe" { self.wake.store(true, Ordering::Relaxed); return Ok(json!({})); }
         if name != "watch" { return Err(super::unknown()); }
         let was = self.live();
-        self.lease.store(if p["on"] == true { now_ms() } else { 0 }, Ordering::Relaxed);
-        self.bin.lock().unwrap().0 = 0; // kubectl may have been installed since
+        let page = p["page"].as_str().unwrap_or("").to_string();
+        { let mut l = self.leases.lock().unwrap(); if p["on"] == true { l.insert(page.clone(), now_ms()); } else { l.remove(&page); } }
         let mut s = self.sel.lock().unwrap();
         let before = s.clone();
-        if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); }
-        if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); }
-        if p["refresh"] == true { self.ns.lock().unwrap().remove(&s.0); }
+        if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); s.2 = page.clone(); }
+        if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.2 = page; }
+        if p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
         // a renewal alone waits for the loop's own tick
         if was != self.live() || before != *s || p["refresh"] == true { self.wake.store(true, Ordering::Relaxed); }
         Ok(json!({}))
@@ -192,6 +208,7 @@ mod tests {
         assert_eq!(p(r#"{"status":{"phase":"Pending","initContainerStatuses":[{"restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}"#), "Init:CrashLoopBackOff");
         assert_eq!(p(r#"{"status":{"phase":"Pending","initContainerStatuses":[{"state":{"terminated":{"exitCode":0}}},{"state":{"running":{}}}]}}"#), "Init:1/2");
         assert_eq!(p(r#"{"status":{"phase":"Running","containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}}"#), "OOMKilled");
+        assert_eq!(p(r#"{"spec":{"initContainers":[{"name":"proxy","restartPolicy":"Always"}]},"status":{"phase":"Running","initContainerStatuses":[{"name":"proxy","state":{"running":{}}}],"containerStatuses":[{"state":{"running":{}}}]}}"#), "Running");
         assert_eq!(pod(&json!({ "status": { "initContainerStatuses": [{ "restartCount": 4, "state": { "terminated": { "exitCode": 0 } } }], "containerStatuses": [{ "restartCount": 1 }] } }))["restarts"], 5);
     }
 
@@ -200,7 +217,13 @@ mod tests {
         assert!(live_at(1_000, 1_000 + LEASE_MS - 1));
         assert!(!live_at(1_000, 1_000 + LEASE_MS));
         assert!(!live_at(0, 5));
-        assert!(err(&crate::util::Out { code: -1, ..Default::default() }).contains("timed out"));
+        let k = K8s::default();
+        k.leases.lock().unwrap().extend([("closed".to_string(), now_ms() - LEASE_MS), ("open".to_string(), now_ms())]);
+        assert!(k.live());
+        k.leases.lock().unwrap().remove("open");
+        assert!(!k.live(), "a tab that stopped renewing ends the watch");
+        assert!(err(&crate::util::Out { code: -1, ..Default::default() }).contains("auth plugin"));
+        assert_eq!(err(&crate::util::Out { code: -1, stderr: "No such file".into(), ..Default::default() }), "No such file");
     }
 
     #[test]

@@ -197,3 +197,20 @@ test('k8s row menus: read-only, logs for pods, no -n for nodes', () => {
   assert.doesNotMatch(node, /Logs in terminal| -n /);
   assert.doesNotMatch(pod + node, /delete|scale|Restart/i, 'no mutating actions');
 });
+
+test('a plain click on a row opens its detail; a drag does not', async () => {
+  const { v, sent, fire } = await open();
+  const row = { dataset: { kname: 'web-1' } };
+  const target = { closest: sel => sel === 'tr.k8s-row' ? row : null };
+  fire('view:mousedown', { clientX: 10, clientY: 10, target });
+  fire('view:click', { clientX: 40, clientY: 12, target });
+  assert.equal(v.detailOpen(), null, 'a drag selects, it does not open');
+  fire('view:mousedown', { clientX: 10, clientY: 10, target });
+  fire('view:click', { clientX: 11, clientY: 10, target });
+  assert.equal(v.detailOpen().name, 'web-1');
+  await tick();
+  const asked = sent.filter(s => s[0] === 'object').map(s => s[1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), { context: 'a', namespace: 'default', kind: 'pods', name: 'web-1', view: 'overview' });
+  v.closeDetail();
+  assert.equal(v.detailOpen(), null);
+});

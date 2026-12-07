@@ -909,6 +909,21 @@
     .jobs-table th:nth-child(2) { width: 110px; }
     .jobs-table th:nth-child(3) { width: 220px; }
     .jobs-table th:nth-child(4) { width: 100px; }
+    .jobs-table th:nth-child(6) { width: 56px; }
+    .jobs-sys { display: flex; align-items: center; gap: 6px; font-size: .78rem; color: var(--text-dim); margin-left: auto; cursor: pointer; }
+    .k8s-row { cursor: pointer; }
+    .k8s-title { font-weight: 600; margin: 0 6px; white-space: nowrap; }
+    .k8s-dbody { min-height: 0; }
+    .k8s-pre { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--bg-hover); font: .75rem/1.5 Menlo, monospace; max-height: calc(100vh - 230px); overflow: auto; white-space: pre; }
+    .k8s-pre.wrap { white-space: pre-wrap; word-break: break-word; }
+    .k8s-logbar { gap: 10px; }
+    .k8s-logq, .k8s-logbar select { flex: 1; min-width: 120px; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: .78rem; }
+    .k8s-logbar select { flex: 0 0 auto; min-width: 0; }
+    .k8s-chk { display: flex; align-items: center; gap: 4px; font-size: .78rem; color: var(--text-dim); }
+    .k8s-facts > div { align-items: flex-start; }
+    .k8s-facts details pre { white-space: pre-wrap; font-size: .72rem; }
+    .k8s-ct { margin-bottom: 4px; }
+    .k8s-h { margin: 16px 0 8px; font-size: .8rem; color: var(--text-dim); }
     .job-row { cursor: pointer; }
     .job-detail > td { padding: 12px 16px 16px !important; }
     .job-detail .bulk-actions { margin-bottom: 10px; }

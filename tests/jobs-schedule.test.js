@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { schedule, menuHTML } = require('../public/js/views/jobs.js');
+const { schedule, menuHTML, scoped, filtersFor } = require('../public/js/views/jobs.js');
 
 test('launchd schedules read as plain English', () => {
   assert.equal(schedule({ calendar: { Hour: 3, Minute: 0 } }), 'Daily at 03:00');
@@ -97,4 +97,17 @@ test('job row menus: your jobs can change, system ones only copy and reveal', ()
   const sys = { id: 's', kind: 'launchd', scope: 'daemon', label: 'com.apple.y', path: '/System/Library/LaunchDaemons/com.apple.y.plist', program: '/usr/libexec/y', args: [] };
   assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command']);
   assert.match(menuHTML({ ...user, loaded: false }, 2), />Enable</);
+});
+
+test('jobs default to your own; the system toggle brings the rest back', () => {
+  const all = [{ kind: 'launchd', scope: 'user' }, { kind: 'cron' }, { kind: 'launchd', scope: 'system-agent' }, { kind: 'launchd', scope: 'daemon' }];
+  assert.equal(scoped(all, false).length, 2, 'User and Cron only');
+  assert.equal(scoped(all, true).length, 4);
+  assert.deepEqual(filtersFor(false).map(f => f[0]), ['all', 'user', 'cron']);
+  assert.deepEqual(filtersFor(true).map(f => f[0]), ['all', 'user', 'system-agent', 'daemon', 'cron']);
+});
+
+test("a job id with a quote can't break out of its onclick", () => {
+  const h = menuHTML({ id: "x'y", kind: 'cron', label: 'l', program: 'p' }, 0);
+  assert.match(h, /DevDockViews\.jobs\.edit\(&#39;x\\&#39;y&#39;\)/);
 });

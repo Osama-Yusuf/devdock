@@ -296,7 +296,7 @@
     ss = { root, name, cur, q: '', i: 0 };
     ss.items = ssItems();
     ss.i = Math.max(0, ss.items.findIndex(x => x.v === cur)); // the active row starts on the current value
-        const pop = document.createElement('div');
+    const pop = document.createElement('div');
     pop.className = 'ssel-pop';
     pop.innerHTML = `<label class="ssel-search">${SEARCH}<input placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="Search ${name}s"></label><ul role="listbox"></ul>`;
     root.appendChild(pop);
@@ -405,16 +405,19 @@
   // each row as rendered: search matches what's on screen, not the raw fields
   const prep = (t, r) => ({ r, sub: SUB[t]?.(r), tds: KCOLS[t].map(([, f]) => f(r)) });
   // ⋯ on each row: read-only, the commands pinned to the context and namespace the rows came from
-  const kubectlFor = (t, at) => `kubectl --context ${at.context}${t === 'nodes' ? '' : ` -n ${at.namespace}`}`;
+  const shq = a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${String(a).replace(/'/g, `'\\''`)}'`;
+  const kubectlFor = (t, at) => `kubectl --context ${shq(at.context)}${t === 'nodes' ? '' : ` -n ${shq(at.namespace)}`}`;
   const KIND1 = { pods: 'pod', deployments: 'deployment', statefulsets: 'statefulset', daemonsets: 'daemonset', jobs: 'job', cronjobs: 'cronjob', services: 'service', ingresses: 'ingress', configmaps: 'configmap', secrets: 'secret', nodes: 'node', events: 'event' };
   const copyBtn = (v, what, text) => `<button onclick="copyText(this.dataset.v, '${what}')" data-v="${esc(v)}">${ICON.copy}${text}</button>`;
   const kMenu = (t, r, at, n) => `<td class="actions-cell" style="text-align:right;">${menu(`k8s-${n}`, [
     copyBtn(r.name, 'Name', 'Copy name'),
-    at?.context && copyBtn(`${kubectlFor(t, at)} describe ${KIND1[t] || t}/${r.name}`, 'kubectl command', 'Copy describe command'),
-    t === 'pods' && at?.context && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
+    at?.context && copyBtn(`${kubectlFor(t, at)} describe ${shq(`${KIND1[t] || t}/${r.name}`)}`, 'kubectl command', 'Copy describe command'),
+    `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'describe')" data-v="${esc(r.name)}">${ICON.file}Describe</button>`,
+    t === 'pods' && `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'logs')" data-v="${esc(r.name)}">${ICON.list}Logs</button>`,
+    t === 'pods' && at?.context && !DevDock.sourceData.k8s?.demo && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
   ])}</td>`;
   const kTable = (t, rows, key, none, at) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map(({ r, sub, tds }, n) =>
-    `<tr data-key="${esc(key + r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${kMenu(t, r, at, n)}</tr>`).join('')}</tbody></table></div>`
+    `<tr class="k8s-row" data-key="${esc(key + r.name)}" data-kname="${esc(r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${kMenu(t, r, at, n)}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
       <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
@@ -423,6 +426,7 @@
   function renderK8s(stats, tools) {
     const k = kv();
     stats.html = tools.html = '';
+    if (det) return renderDetail();
     const c = cur();
     lastIn[groupOf(kind)] = kind;
     const bar = `<div class="subbar k8s-bar">${modeSwitch()}
@@ -707,15 +711,123 @@
     return true;
   }
 
+  // ── detail: one resource, read on demand (sources/k8s.rs object). Overview, Describe, YAML, and Logs for pods ──
+  let det = null; // { kind, name, context, namespace, tab, container, previous, q, wrap, data: { tab: answer }, scroll }
+  const DTABS = t => ['overview', 'describe', 'yaml', ...(t === 'pods' ? ['logs'] : [])];
+  const DLABEL = { overview: 'Overview', describe: 'Describe', yaml: 'YAML', logs: 'Logs' };
+  async function loadDetail(tab) {
+    const d = det; if (!d) return;
+    const body = { context: d.context, namespace: d.namespace, kind: d.kind, name: d.name, view: tab };
+    if (tab === 'logs') {
+      d.container ||= containersOf(d.data.overview?.object)[0]?.name || '';
+      Object.assign(body, { container: d.container, previous: d.previous });
+    }
+    d.data[tab] = { loading: true };
+    if (det === d && d.tab === tab) render();
+    let error;
+    const r = await sourceAction('k8s', 'object', body, e => { error = e; });
+    d.data[tab] = r ? (r.error ? { error: r.error } : r) : { error: error || 'Failed' };
+    if (det === d) render();
+  }
+  function openDetail(t, name, tab = 'overview') {
+    window.closeAllMenus?.();
+    const sc = view.querySelector?.('.k8s-body .scroll');
+    det = { kind: t, name, context: page.context, namespace: page.namespace, tab, container: '', previous: false, q: '', wrap: true, data: {}, scroll: sc ? sc.scrollTop : 0 };
+    // overview first: its containers fill the logs picker and pick the first container
+    render();
+    const ov = loadDetail('overview');
+    if (tab !== 'overview') ov.then(() => loadDetail(tab));
+  }
+  function closeDetail() {
+    const top = det?.scroll || 0;
+    det = null;
+    render();
+    const sc = view.querySelector?.('.k8s-body .scroll');
+    if (sc) sc.scrollTop = top;
+  }
+  const containersOf = o => (o?.spec?.containers || o?.spec?.template?.spec?.containers || o?.spec?.jobTemplate?.spec?.template?.spec?.containers || []);
+  const kvChips = m => m && Object.keys(m).length ? Object.entries(m).map(([k, v]) => `<span class="chip chip-mux" title="${esc(k)}=${esc(v)}">${esc(k)}=${esc(v)}</span>`).join(' ') : '<span class="code">—</span>';
+  function overviewHTML(r) {
+    const o = r.object || {}, m = o.metadata || {}, spec = o.spec || {};
+    const row = (k, v) => v ? `<div><span>${k}</span><div>${v}</div></div>` : '';
+    const ann = m.annotations && Object.keys(m.annotations).length ? `<details><summary>${Object.keys(m.annotations).length} annotations</summary><pre>${esc(Object.entries(m.annotations).map(([k, v]) => `${k}: ${v}`).join('\n'))}</pre></details>` : '';
+    const conds = (o.status?.conditions || []).map(c => pill(c.type, c.status === 'True' ? 'ok' : 'warn')).join(' ');
+    const cts = containersOf(o).map(c => `<div class="k8s-ct"><b>${esc(c.name)}</b> <code>${esc(c.image || '')}</code>${(c.ports || []).map(p => ` <span class="chip chip-mux">${esc(p.containerPort)}/${esc(p.protocol || 'TCP')}</span>`).join('')}</div>`).join('');
+    const ports = (spec.ports || []).map(p => `<span class="chip chip-mux">${esc(p.port)}${p.targetPort ? `→${esc(p.targetPort)}` : ''}/${esc(p.protocol || 'TCP')}</span>`).join(' ');
+    const sel = spec.selector?.matchLabels || (spec.selector && !spec.selector.matchExpressions ? spec.selector : null);
+    const owner = (m.ownerReferences || []).map(x => `${x.kind}/${x.name}`).join(', ');
+    const evs = (r.events || []).length ? `<table class="img-table"><tbody>${r.events.map(e => `<tr><td>${pill(e.type, e.type === 'Normal' ? 'ok' : 'warn')}</td><td>${esc(e.reason || '')}</td><td>${esc(e.message || '')}</td><td class="mono">${age(e.age)}</td></tr>`).join('')}</tbody></table>` : '<span class="code">No recent events</span>';
+    return `<div class="app-facts k8s-facts">${row('Kind', esc(o.kind || det.kind))}${row('Namespace', esc(m.namespace || ''))}${row('Created', esc(m.creationTimestamp || ''))}${row('Owner', esc(owner))}
+      ${row('Labels', kvChips(m.labels))}${row('Annotations', ann)}${row('Conditions', conds)}${row('Containers', cts)}${row('Ports', ports)}${row('Selector', sel ? kvChips(sel) : '')}${row('Data', o.data ? kvChips(o.data) : '')}</div>
+      <h4 class="k8s-h">Events</h4>${evs}`;
+  }
+  const logLines = (text, q) => { const lines = (text || '').split('\n'); q = q.trim().toLowerCase(); return q ? lines.filter(l => l.toLowerCase().includes(q)) : lines; };
+  function renderDetail() {
+    const d = det, r = d.data[d.tab] || {}, cts = containersOf(d.data.overview?.object);
+    const tabs = `<div class="subtabs" role="tablist">${DTABS(d.kind).map(t => `<button role="tab" class="txt" aria-selected="${t === d.tab}" data-kd="tab" data-v="${t}">${DLABEL[t]}</button>`).join('')}</div>`;
+    const logBar = d.tab === 'logs' ? `<div class="subbar k8s-logbar">
+      ${cts.length > 1 ? `<select data-kd="container" aria-label="Container">${cts.map(c => `<option${c.name === d.container ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+      <label class="k8s-chk"><input type="checkbox" data-kd="previous"${d.previous ? ' checked' : ''}> Previous</label>
+      <label class="k8s-chk"><input type="checkbox" data-kd="wrap"${d.wrap ? ' checked' : ''}> Wrap</label>
+      <input class="k8s-logq" data-kd="q" placeholder="Filter lines…" value="${esc(d.q)}" spellcheck="false">
+      <button class="bulk-btn" data-kd="copy">Copy</button></div>` : '';
+    const body = r.loading ? skeleton() : r.error ? `<div class="k8s-error" role="alert">${esc(r.error)}</div>`
+      : d.tab === 'overview' ? overviewHTML(r)
+      : `<pre class="k8s-pre${d.wrap || d.tab !== 'logs' ? ' wrap' : ''}">${esc((d.tab === 'logs' ? logLines(r.text, d.q) : [r.text || '']).join('\n'))}</pre>`;
+    view.html = `<div class="k8s-detail"><div class="subbar k8s-bar"><button class="bulk-btn" data-kd="back" title="Back (Esc)">← Back</button>
+      <span class="k8s-title"><span class="code">${esc(d.kind)}/</span>${esc(d.name)}</span>${tabs}
+      <span class="k8s-right"><button class="icon-btn k8s-refresh" title="Refresh" aria-label="Refresh" data-kd="refresh">${refreshIcon}</button></span></div>${logBar}<div class="k8s-dbody">${body}</div></div>`;
+  }
+  // a plain click opens a row; a drag, a text selection, a modifier or a button does not
+  let downAt = null;
+  view.addEventListener('mousedown', e => { downAt = [e.clientX, e.clientY]; });
+  view.addEventListener('click', e => {
+    const kd = e.target.closest?.('[data-kd]');
+    if (det && kd) {
+      const a = kd.dataset.kd;
+      if (a === 'back') closeDetail();
+      else if (a === 'tab') { det.tab = kd.dataset.v; if (!det.data[det.tab]) loadDetail(det.tab); else render(); }
+      else if (a === 'refresh') loadDetail(det.tab);
+      else if (a === 'copy') copyText(logLines(det.data.logs?.text, det.q).join('\n'), 'Logs');
+      return;
+    }
+    const row = e.target.closest?.('tr.k8s-row');
+    if (!row || det || e.target.closest('button, a, input, .actions-cell')) return;
+    const moved = downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4;
+    if (moved || e.metaKey || e.shiftKey || document.body?.classList?.contains('selecting') || String(window.getSelection?.() || '')) return;
+    openDetail(kind, row.dataset.kname);
+  });
+  view.addEventListener('change', e => {
+    const a = det && e.target.dataset?.kd;
+    if (a === 'container') { det.container = e.target.value; loadDetail('logs'); }
+    else if (a === 'previous') { det.previous = e.target.checked; loadDetail('logs'); }
+    else if (a === 'wrap') { det.wrap = e.target.checked; render(); }
+  });
+  // the filter repaints only the lines, so the box keeps focus
+  view.addEventListener('input', e => {
+    if (!det || e.target.dataset?.kd !== 'q') return;
+    det.q = e.target.value;
+    const pre = view.querySelector('.k8s-pre');
+    if (pre) pre.innerHTML = esc(logLines(det.data.logs?.text, det.q).join('\n'));
+  });
+  document.addEventListener('keydown', e => {
+    const modal = [...(document.querySelectorAll?.('.modal-overlay') || [])].some(m => m.offsetParent); // the page keeps hidden ones around
+    if (e.key !== 'Escape' || !det || DevDock.tab !== 'containers' || modal || document.querySelector?.('.actions-menu.open, #floatingMenu.open')) return;
+    if (e.target?.dataset?.kd === 'q' && det.q) return; // Esc in a filled filter is the input's own
+    e.preventDefault(); closeDetail();
+  });
+
   // `kubectl logs -f` in DevDock's terminal, in the context and namespace on screen
   function k8sLogs(pod) {
-    if (page.context) openSession({ kind: 'logs', context: page.context, namespace: page.namespace, pod }, `${pod} · logs`, 'k8s');
+    // the detail view's container when it shows this pod, else every container (kubectl --all-containers)
+    const container = det?.name === pod ? det.container : '';
+    if (page.context) openSession({ kind: 'logs', context: page.context, namespace: page.namespace, pod, container }, `${pod} · logs`, 'k8s');
   }
 
   DevDockViews.containers = {
-    stopK8s, k8sLogs, kMenu,
-    leave() { cleanupOpen = false; probed = false; opened = false; ssClose(); },
-    setMode(m) { ssClose(); state.mode = m; save(); if (m !== 'k8s') opened = false; render(); },
+    stopK8s, k8sLogs, kMenu, openDetail, closeDetail, detailOpen: () => det,
+    leave() { det = null; cleanupOpen = false; probed = false; opened = false; ssClose(); },
+    setMode(m) { ssClose(); det = null; state.mode = m; save(); if (m !== 'k8s') opened = false; render(); },
     k8sMode: () => state.mode === 'k8s',
     refreshK8s, comboFilter, setKind, setGroup,
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,

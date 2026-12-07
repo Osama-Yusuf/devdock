@@ -191,7 +191,8 @@ impl Jobs {
         let path = j["path"].as_str().filter(|x| x.ends_with(".plist")).ok_or_else(|| ApiErr::bad("No plist for this job"))?;
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
         if !Path::new(path).exists() { return Err(ApiErr::gone("It's gone")); }
-        run("/usr/bin/open", &["-R", path], T).await;
+        let o = run("/usr/bin/open", &["-R", path], T).await;
+        if o.code != 0 { return Err(ApiErr::new(500, format!("Couldn't show it in Finder: {}", o.stderr.trim()))); }
         Ok(json!({}))
     }
 

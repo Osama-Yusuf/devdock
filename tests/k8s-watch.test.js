@@ -72,3 +72,42 @@ test('a focused picker stays put while the tables update', () => {
   listeners['view:focusout']({ target: { closest: () => true }, relatedTarget: null });
   assert.match(view.html, /k8s-bar/, 'leaving the bar re-renders it from the latest data');
 });
+
+test('pickers filter by what is typed, prefix matches first', () => {
+  const { v } = load();
+  const list = ['default', 'kube-system', 'web', 'web-staging', 'my-web'];
+  assert.deepEqual([...v.comboFilter(list, '')], list);
+  assert.deepEqual([...v.comboFilter(list, 'WEB')], ['web', 'web-staging', 'my-web']);
+  assert.deepEqual([...v.comboFilter(list, 'zzz')], []);
+});
+
+test('only the first load shows a loading state; later refreshes swap rows silently', () => {
+  const { ctx, v, view } = load();
+  ctx.setTimeout = () => {};
+  ctx.DevDock.sourceData.k8s = { kubectl: true, watching: false };
+  v.setMode('k8s');
+  assert.match(view.html, /skeleton-bar/);
+  assert.doesNotMatch(view.html, /Reading|kubeconfig|…/);
+  ctx.DevDock.sourceData.k8s = { kubectl: true, watching: true, context: 'a', namespace: 'default', contexts: [{ name: 'a' }], namespaces: ['default'], pods: [{ name: 'web-1', phase: 'Running', ready: '1/1', restarts: 0 }], deployments: [{ name: 'web', ready: 1, desired: 1, updated: 1, available: 1 }] };
+  v.render();
+  assert.doesNotMatch(view.html, /skeleton-bar|Loading|Reading/);
+  assert.match(view.html, /data-key="kp:web-1"/, 'pod rows register for drag-select');
+  assert.match(view.html, /data-key="kd:web"/, 'deployment rows register for drag-select');
+  assert.equal(v.pick('kp:web-1').name, 'web-1');
+  ctx.DevDock.sourceData.k8s = { ...ctx.DevDock.sourceData.k8s, pods: [], podsError: 'Can\'t reach the cluster API. Check your VPN or network.', deploymentsError: 'Can\'t reach the cluster API. Check your VPN or network.' };
+  v.render();
+  assert.equal(view.html.match(/VPN/g).length, 1, 'one banner, not one per table');
+  assert.doesNotMatch(view.html, /skeleton-bar/);
+});
+
+test('Jobs rows register for drag-select', () => {
+  const sel = fs.readFileSync(path.join(__dirname, '../public/js/selection.js'), 'utf8');
+  assert.match(sel, /jobs: '#jobsView'/);
+  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
+  const c = { DevDock: { sourceData: { jobs: { jobs: [{ id: 'u:a', kind: 'launchd', scope: 'user', label: 'com.me.a', program: '/bin/a', loaded: true }, { id: 'd:b', kind: 'launchd', scope: 'daemon', label: 'com.x.b' }] } } }, DevDockViews: {}, localStorage: { getItem: () => null } };
+  vm.runInNewContext(jsrc, c);
+  const j = c.DevDockViews.jobs;
+  assert.equal(j.pick('u:a').name, 'com.me.a');
+  assert.deepEqual([...j.bulk([j.pick('u:a')]).map(a => a.label)], ['Disable', 'Delete']);
+  assert.equal(j.bulk([j.pick('d:b')]).length, 0, 'system jobs get no bulk actions');
+});

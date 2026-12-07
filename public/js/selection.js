@@ -11,7 +11,7 @@
 //   DevDockViews[tab].bulk(items) -> [{ label, icon?, danger?, run() }]
 // Selections survive searching: pick what one search finds, search again, add more.
 (function () {
-  const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView' };
+  const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView', jobs: '#jobsView' };
   // where a drag must not start: anything you can click, type in or that floats above the table
   const INTERACTIVE = 'a, button, input, select, textarea, label, [onclick], [contenteditable], .path-link, .pid-copy, .chip-tmux, .actions-menu, .group-header, .modal-overlay, .confirm-overlay, #selDock, .agent-win, .agent-dock, .xterm, .help-panel, header, .toolbar, .tabs, .icon-group';
   const saved = {};

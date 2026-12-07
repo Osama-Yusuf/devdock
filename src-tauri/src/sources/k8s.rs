@@ -93,7 +93,10 @@ pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
 
 fn err(o: &crate::util::Out) -> String {
     let e = o.stderr.trim();
-    if o.code == -1 && matches!(e, "" | "timed out") { "kubectl timed out (auth plugin or API server not responding)".into() }
+    let has = |ws: &[&str]| ws.iter().any(|w| e.contains(w));
+    if o.code == -1 && matches!(e, "" | "timed out") { "kubectl timed out".into() }
+    else if has(&["context deadline exceeded", "Unable to connect", "i/o timeout"]) { "Can't reach the cluster API. Check your VPN or network.".into() }
+    else if has(&["Unauthorized", "credentials", "exec plugin", "executable", "token"]) { "Couldn't sign in to the cluster (auth plugin failed)".into() }
     else if e.is_empty() { format!("kubectl exited with {}", o.code) } else { e.lines().last().unwrap_or(e).to_string() }
 }
 
@@ -235,7 +238,12 @@ mod tests {
         assert!(k.live());
         k.leases.lock().unwrap().remove("open");
         assert!(!k.live(), "a tab that stopped renewing ends the watch");
-        assert!(err(&crate::util::Out { code: -1, ..Default::default() }).contains("auth plugin"));
+        let e = |code, stderr: &str| err(&crate::util::Out { code, stderr: stderr.into(), ..Default::default() });
+        assert_eq!(e(-1, ""), "kubectl timed out");
+        assert_eq!(e(1, "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout"), "Can't reach the cluster API. Check your VPN or network.");
+        assert_eq!(e(-1, "context deadline exceeded"), "Can't reach the cluster API. Check your VPN or network.");
+        assert_eq!(e(1, "error: You must be logged in to the server (Unauthorized)"), "Couldn't sign in to the cluster (auth plugin failed)");
+        assert_eq!(e(1, "getting credentials: exec: executable aws failed with exit code 255"), "Couldn't sign in to the cluster (auth plugin failed)");
         assert_eq!(err(&crate::util::Out { code: -1, stderr: "No such file".into(), ..Default::default() }), "No such file");
     }
 

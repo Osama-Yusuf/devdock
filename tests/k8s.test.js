@@ -4,21 +4,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const src = fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
 function load(over = {}) {
   const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { (listeners['view:' + t] ||= []).push(fn); } };
   let nextId = 0;
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
     DevDockViews: {}, window: {},
-    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => null }) },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
     localStorage: { getItem: () => null, setItem() {} },
     searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve(ctx.respond ? ctx.respond(action, body) : {}); },
     skeleton: () => '<div class="loading-skeleton"><div class="skeleton-bar"></div></div>', esc: s => String(s), timeAgo: () => '', setViewResult() {},
     setInterval: fn => { timers.set(++nextId, fn); return nextId; },
     setTimeout: fn => { timers.set(++nextId, fn); return nextId; },
-    clearInterval: id => timers.delete(id),
+    clearInterval: id => timers.delete(id), clearTimeout: id => timers.delete(id),
     ...over,
   };
   vm.runInNewContext(src, ctx);
@@ -126,7 +126,7 @@ test('pickers filter by what is typed, prefix matches first', () => {
 test('Jobs rows register for drag-select', () => {
   const sel = fs.readFileSync(path.join(__dirname, '../public/js/selection.js'), 'utf8');
   assert.match(sel, /jobs: '#jobsView'/);
-  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
+  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
   const c = { DevDock: { sourceData: { jobs: { jobs: [{ id: 'u:a', kind: 'launchd', scope: 'user', label: 'com.me.a', program: '/bin/a', loaded: true }, { id: 'd:b', kind: 'launchd', scope: 'daemon', label: 'com.x.b' }] } } }, DevDockViews: {}, localStorage: { getItem: () => null } };
   vm.runInNewContext(jsrc, c);
   const j = c.DevDockViews.jobs;
@@ -165,4 +165,58 @@ test('search matches the cells as shown; a failed job reads Failed', async () =>
   ctx.searchInput.value = 'false';
   v.render();
   assert.match(view.html, /No matches/, 'raw fields are not searched');
+});
+
+test('the n picker always has a focused search box that filters as you type', async () => {
+  const { ctx, fire, view } = await open({ namespaces: ['default', 'web', 'kube-system'] });
+  let focused = null;
+  const input = { focus() { focused = input; } }, ul = { children: [], innerHTML: '' };
+  ctx.document.createElement = () => ({ set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, querySelector: q => q === 'input' ? input : null });
+  let pop;
+  const root = { dataset: { ssel: 'namespace' }, classList: { add() {}, remove() {} }, appendChild(el) { pop = el; }, contains: () => true,
+    querySelector: q => q === 'ul' ? ul : q === '.ssel-btn' ? { setAttribute() {}, focus() {} } : null };
+  view.querySelector = sel => sel.includes('"namespace"') ? root : null;
+  fire('keydown', { key: 'n', target: { closest: () => null }, preventDefault() {} });
+  assert.match(pop.html, /class="ssel-search"/, 'search box with only 3 options');
+  assert.equal(focused, input, 'focused on open');
+  assert.equal((ul.innerHTML.match(/role="option"/g) || []).length, 3);
+  input.value = 'kube';
+  fire('view:input', { target: { value: 'kube', closest: s => s === '.ssel-search' ? {} : null } });
+  assert.equal((ul.innerHTML.match(/role="option"/g) || []).length, 1);
+  assert.match(ul.innerHTML, /kube-system/);
+});
+
+test('k8s row menus: read-only, logs for pods, no -n for nodes', () => {
+  const { v } = load({ copyText() {} });
+  const at = { context: 'prod', namespace: 'web' };
+  const pod = v.kMenu('pods', { name: 'web-1' }, at, 0), node = v.kMenu('nodes', { name: 'n1' }, at, 1);
+  assert.match(pod, /Copy name/);
+  assert.match(pod, /kubectl --context prod -n web describe pod\/web-1/);
+  assert.match(pod, /Logs in terminal/);
+  assert.match(node, /kubectl --context prod describe node\/n1/);
+  assert.doesNotMatch(node, /Logs in terminal| -n /);
+  assert.doesNotMatch(pod + node, /delete|scale|Restart/i, 'no mutating actions');
+});
+
+test('a plain click on a row opens its detail; a drag does not', async () => {
+  const { v, sent, fire, timers } = await open();
+  const run = () => { const fns = [...timers.values()]; timers.clear(); fns.forEach(f => f()); };
+  const row = { dataset: { kname: 'web-1' } };
+  const target = { closest: sel => sel === 'tr.k8s-row' ? row : null };
+  fire('view:mousedown', { clientX: 10, clientY: 10, target });
+  fire('view:click', { clientX: 40, clientY: 12, target, detail: 1 }); run();
+  assert.equal(v.detailOpen(), null, 'a drag selects, it does not open');
+  fire('view:mousedown', { clientX: 10, clientY: 10, target });
+  fire('view:click', { clientX: 11, clientY: 10, target, detail: 1 });
+  fire('view:dblclick', {}); fire('view:click', { clientX: 11, clientY: 10, target, detail: 2 }); run();
+  assert.equal(v.detailOpen(), null, 'a double-click selects text');
+  fire('view:click', { clientX: 11, clientY: 10, target, detail: 1 });
+  assert.equal(v.detailOpen(), null, 'not yet: a second click may follow');
+  run();
+  assert.equal(v.detailOpen().name, 'web-1');
+  await tick();
+  const asked = sent.filter(s => s[0] === 'object').map(s => s[1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), { context: 'a', namespace: 'default', kind: 'pods', name: 'web-1', view: 'overview' });
+  v.closeDetail();
+  assert.equal(v.detailOpen(), null);
 });

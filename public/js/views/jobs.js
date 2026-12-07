@@ -101,7 +101,7 @@
 
   // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job edits X;
   // any other argv is shown shell-quoted and left alone (it is never parsed back)
-  const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+  const { shq: quote, rowMenu } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
   function commandOf(j) {
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
@@ -195,6 +195,7 @@
       : await sourceAction('jobs', action, { id });
     if (r) showToast(`${{ delete: 'Deleted', enable: 'Enabled', disable: 'Disabled', run: 'Started' }[action]} ${name}`);
   }
+  async function reveal(id) { await sourceAction('jobs', 'reveal', { id }); } // a failure toasts from sourceAction
   async function act(id, action) {
     const j = data().find(x => x.id === id);
     if (j && await confirmAct(action, [j])) await doAct(j, action);
@@ -204,9 +205,13 @@
   const SCOPE = { user: 'User', 'system-agent': 'System agent', daemon: 'Daemon' };
   const data = () => DevDock.sourceData.jobs?.jobs || [];
   const group = j => j.kind === 'cron' ? 'cron' : j.scope;
-  let filter = 'all', open = null;
+  let filter = 'all', open = null, showSystem = false;
   const details = new Map();
-  try { filter = localStorage.getItem('devdock:jobs-filter') || 'all'; } catch {}
+  try { filter = localStorage.getItem('devdock:jobs-filter') || 'all'; showSystem = localStorage.getItem('devdock:jobs-system') === '1'; } catch {}
+  // your own jobs (User and Cron) unless system ones are asked for
+  const SYSTEM = ['system-agent', 'daemon'];
+  const scoped = (all, sys) => sys ? all : all.filter(j => !SYSTEM.includes(group(j)));
+  const filtersFor = sys => sys ? FILTERS : FILTERS.filter(f => !SYSTEM.includes(f[0]));
 
   // a non-zero exit while not running; negative is a signal (launchd stopping it), not a failure
   const failed = j => !j.pid && j.lastExit > 0;
@@ -226,29 +231,51 @@
     const fact = (k, v) => v ? `<div><span>${k}</span><code title="${esc(v)}">${esc(v)}</code></div>` : '';
     const pre = (title, text) => `<div class="job-pre"><span>${title}</span><pre>${esc(text || '')}</pre></div>`;
     const log = (k, title) => j.kind === 'launchd' ? pre(title, j[k] ? (d ? d.error || d[k] || '(empty)' : 'Loading…') : 'No log configured') : '';
-    const b = (a, l) => `<button class="bulk-btn" onclick="DevDockViews.jobs.act('${esc(j.id)}','${a}')">${l}</button>`;
-    const acts = editable(j) ? `<div class="bulk-actions">
-      <button class="bulk-btn" onclick="DevDockViews.jobs.edit('${esc(j.id)}')">Edit</button>
-      ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' && j.loaded ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
-    return `<tr class="app-detail job-detail"><td colspan="5">${acts}
+    const acts = `<div class="bulk-actions">${actionsOf(j).map(x => actBtn(x, 'bulk-btn')).join('')}</div>`;
+    return `<tr class="app-detail job-detail"><td colspan="6">${acts}
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
       ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
     </td></tr>`;
   }
 
-  function rowHTML(j) {
+  // what a job offers, for both its ⋯ menu and its open detail: [label, onclick, class, data-v].
+  // The id rides in data-id, never inside the script.
+  function actionsOf(j) {
+    const a = (act, l, cls = '') => [l, `DevDockViews.jobs.act(this.dataset.id,'${act}')`, cls];
+    return [
+      editable(j) && ['Edit', 'DevDockViews.jobs.edit(this.dataset.id)'],
+      editable(j) && (j.loaded === false ? a('enable', 'Enable') : a('disable', 'Disable')),
+      editable(j) && j.kind === 'launchd' && j.loaded && a('run', 'Run now'),
+      j.kind === 'launchd' && j.path && ['Show plist in Finder', 'DevDockViews.jobs.reveal(this.dataset.id)'],
+      ['Copy label', `copyText(this.dataset.v, 'Label')`, '', j.label],
+      j.program && ['Copy command', `copyText(this.dataset.v, 'Command')`, '', commandOf(j).text],
+      editable(j) && a('delete', 'Delete', 'danger'),
+    ].filter(Boolean).map(x => Object.assign(x, { id: j.id }));
+  }
+  const actBtn = (x, base = '') => { const [l, on, cls = '', v] = x;
+    return `<button class="${base} ${cls}" onclick="${escape(on)}" data-id="${escape(x.id)}"${v != null ? ` data-v="${escape(v)}"` : ''}>${l}</button>`; };
+
+  // the row's ⋯, the same markup as every other tab's
+  function menuHTML(j, n) {
+    const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items)}</td>`;
+  }
+
+  function rowHTML(j, n) {
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[j.scope]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
       <td>${status(j)}</td>
       <td class="col-path"><span class="code trunc" title="${esc(j.program)}">${esc(j.program || '—')}</span></td>
+      ${menuHTML(j, n)}
     </tr>${open === j.id ? detailHTML(j) : ''}`;
   }
 
   function render() {
     if (DevDock.tab !== 'jobs') return;
-    const all = DevDock.sourceData.jobs?.jobs;
+    const all = DevDock.sourceData.jobs?.jobs && scoped(DevDock.sourceData.jobs.jobs, showSystem);
+    if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
       && (!q || [j.label, j.program, j.path, schedule(j.schedule, j.scope)].join(' ').toLowerCase().includes(q)));
@@ -258,10 +285,11 @@
       <div class="stat"><span class="stat-value">${all.filter(failed).length}</span><span class="stat-label">failed</span></div>` : '';
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
-    const seg = `<div class="subbar"><div class="subtabs" role="tablist">${FILTERS.map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div></div>`;
+    const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
+      <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show system jobs</label></div>`;
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
-        <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th></tr></thead>
+        <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
       : !all ? skeleton() : q ? emptyMatch('jobs')
@@ -319,7 +347,7 @@
     return acts;
   }
 
-  const api = { render, pick, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

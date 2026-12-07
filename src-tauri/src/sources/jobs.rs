@@ -176,12 +176,24 @@ impl Jobs {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
             "detail" => return self.detail(c, p).await,
+            "reveal" => return self.reveal(c, p).await,
             "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now, "bulk" => Self::bulk,
             _ => return Err(super::unknown()),
         };
         // demo mode never gets here (server.rs refuses jobs writes), but say no twice
         if c.demo { return Err(ApiErr::new(403, "Disabled in demo mode")); }
         tokio::task::block_in_place(|| w(self, &c.data, p))
+    }
+
+    /// Show the job's plist in Finder
+    async fn reveal(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        let j = self.job(p)?;
+        let path = j["path"].as_str().filter(|x| x.ends_with(".plist")).ok_or_else(|| ApiErr::bad("No plist for this job"))?;
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        if !Path::new(path).exists() { return Err(ApiErr::gone("It's gone")); }
+        let o = run("/usr/bin/open", &["-R", path], T).await;
+        if o.code != 0 { return Err(ApiErr::new(500, format!("Couldn't show it in Finder: {}", o.stderr.trim()))); }
+        Ok(json!({}))
     }
 
     async fn detail(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {

@@ -13,7 +13,7 @@
 (function () {
   const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView', jobs: '#jobsView' };
   // where a drag must not start: anything you can click, type in or that floats above the table
-  const INTERACTIVE = 'a, button, input, select, textarea, label, [onclick], [contenteditable], .path-link, .pid-copy, .chip-tmux, .actions-menu, .combo-list, pre, .job-detail, .group-header, .modal-overlay, .confirm-overlay, #selDock, .agent-win, .agent-dock, .xterm, .help-panel, header, .toolbar, .tabs, .icon-group';
+  const INTERACTIVE = 'a, button, input, select, textarea, label, [onclick], [contenteditable], .path-link, .pid-copy, .chip-tmux, .actions-menu, .ssel-pop, pre, .job-detail, .group-header, .modal-overlay, .confirm-overlay, #selDock, .agent-win, .agent-dock, .xterm, .help-panel, header, .toolbar, .tabs, .icon-group';
   const saved = {};
   const cleanup = Live.delayedCleanup();
   let sel = new Map(); // key -> whether a pattern chip selected it from the current page
@@ -341,7 +341,7 @@
   // Agent marks: a colored initial, not a logo
   function glyph(id) { return `<span class="agent-glyph g-${id}">${{ claude: '✻', codex: '◎', opencode: '⌬' }[id] || '✦'}</span>`; }
   window.DevDockGlyph = glyph;
-  window.DevDockSelection = { clear, items, set, get size() { return sel.size; } };
+  window.DevDockSelection = { clear, items, set, blocked: overlayOpen, get size() { return sel.size; } };
 
   // ── Pattern chips: groups worth acting on together ───────────────
   // A view lists rules; each rule maps an item to a group ({ id, label, title, min }) or

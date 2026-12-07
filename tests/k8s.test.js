@@ -1,0 +1,168 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const src = fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
+function load(over = {}) {
+  const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { (listeners['view:' + t] ||= []).push(fn); } };
+  let nextId = 0;
+  const ctx = {
+    DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
+    DevDockViews: {}, window: {},
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => null }) },
+    localStorage: { getItem: () => null, setItem() {} },
+    searchInput: { value: '' },
+    sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve(ctx.respond ? ctx.respond(action, body) : {}); },
+    skeleton: () => '<div class="loading-skeleton"><div class="skeleton-bar"></div></div>', esc: s => String(s), timeAgo: () => '', setViewResult() {},
+    setInterval: fn => { timers.set(++nextId, fn); return nextId; },
+    setTimeout: fn => { timers.set(++nextId, fn); return nextId; },
+    clearInterval: id => timers.delete(id),
+    ...over,
+  };
+  vm.runInNewContext(src, ctx);
+  const fetches = () => sent.filter(s => s[0] === 'fetch').map(s => s[1]);
+  const fire = (t, e) => (listeners[t] || []).forEach(fn => fn(e));
+  return { ctx, v: ctx.DevDockViews.containers, sent, fetches, fire, timers, view };
+}
+
+const tick = () => new Promise(r => setImmediate(r));
+const ROWS = {
+  pods: [{ name: 'web-1', phase: 'Running', ready: '1/1', restarts: 0, node: 'n1', owner: 'ReplicaSet/web-5d', age: '2026-01-01T00:00:00Z' }],
+  services: [{ name: 'web', type: 'LoadBalancer', clusterIP: '10.0.0.1', externalIP: '1.2.3.4', ports: '443/TCP', selector: 'app=web', age: null }],
+  jobs: [{ name: 'a', completions: '0/1', failed: true, start: '2026-01-01T00:00:00Z', end: '2026-01-01T00:01:00Z' }, { name: 'b', completions: '1/1', failed: false, start: null, end: '2026-01-01T00:00:00Z' }],
+};
+// a fetch answers with rows for the kind, context and namespace it asked for
+const answer = (over = {}) => (action, b) => action === 'fetch' ? { kind: b.kind, context: b.context || 'a', namespace: b.namespace || 'default', namespaces: ['default', 'web'], rows: ROWS[b.kind] || [], at: Date.now(), ...over } : {};
+async function open(over) { const t = load(); t.ctx.respond = answer(over); t.v.setMode('k8s'); await tick(); return t; }
+
+test('kubectl runs once on opening Kubernetes mode, and nothing polls after', async () => {
+  const { v, fetches, timers, sent, fire, ctx } = await open();
+  assert.equal(JSON.stringify(fetches()), JSON.stringify([{ kind: 'pods', context: '', namespace: '' }]), 'the first fetch takes the kubeconfig default');
+  assert.equal(sent.filter(s => s[0] === 'probe').length, 1);
+  v.render(); v.render(); fire('visibilitychange');
+  assert.equal(fetches().length, 1, 'renders and focus changes run nothing');
+  assert.equal(timers.size, 0, 'no timer or poll after the first load');
+  v.refreshK8s(); await tick();
+  assert.equal(JSON.stringify(fetches().at(-1)), JSON.stringify({ kind: 'pods', context: 'a', namespace: 'default', refresh: true }), 'the page sends its own pick');
+  ctx.DevDock.tab = 'jobs'; v.leave(); ctx.DevDock.tab = 'containers'; v.render();
+  assert.equal(fetches().length, 2, 'fresh rows: coming back does not refetch');
+});
+
+test('a tab switch fetches only that type, once; a group remembers its type', async () => {
+  const { v, fetches, view } = await open();
+  v.setKind('services'); v.setKind('services'); await tick();
+  v.setGroup('Cluster');
+  assert.match(view.html, /skeleton-bar/, 'a type never fetched shows the skeleton');
+  await tick();
+  assert.deepEqual(fetches().map(f => f.kind), ['pods', 'services', 'nodes'], 'inactive types are never fetched');
+  v.setGroup('Network');
+  assert.equal(fetches().length, 3, 'cached services show without a fetch');
+  assert.match(view.html, /10\.0\.0\.1/);
+});
+
+test('one column spec renders every type, with counts only for types fetched', async () => {
+  const { v, view, ctx } = await open();
+  assert.match(view.html, /Pods<span class="seg-n">1<\/span>/);
+  assert.doesNotMatch(view.html, /Deployments<span class="seg-n">/, 'no count before a type is fetched');
+  assert.ok(view.html.includes('data-key="k8s:pods:a/default/web-1"'), 'rows register for drag-select');
+  assert.match(view.html, /ReplicaSet\/web-5d/, 'the owner line under the name');
+  assert.equal(v.pick('k8s:pods:a/default/web-1').facts.node, 'n1');
+  assert.equal(v.pick('k8s:pods:b/default/web-1'), null, 'a pick from another context drops out');
+  v.setKind('services'); await tick();
+  for (const h of ['Type', 'Cluster IP', 'External IP', 'Ports', 'Age']) assert.ok(view.html.includes(`>${h}</th>`), h);
+  assert.match(view.html, /app=web/);
+  ctx.respond = answer({ rows: [], rowsError: 'Can\'t reach the cluster API. Check your VPN or network.' });
+  v.refreshK8s(); await tick();
+  assert.equal(view.html.match(/VPN/g).length, 1, 'one banner');
+});
+
+test('a refresh with rows on screen keeps them up; another window\'s pick never reaches this page', async () => {
+  const { v, view, ctx } = await open();
+  let release;
+  ctx.respond = (a, b) => new Promise(r => { release = () => r(answer()(a, b)); });
+  v.refreshK8s(); v.render();
+  assert.doesNotMatch(view.html, /skeleton-bar/, 'a refresh keeps the rows up');
+  assert.match(view.html, /web-1/);
+  assert.match(view.html, /k8s-refresh spinning/, 'the spinner runs while a fetch is pending');
+  ctx.DevDock.sourceData.k8s = { ...ctx.DevDock.sourceData.k8s, kind: 'nodes', context: 'b', rows: [] }; // the published source never carries rows
+  v.render();
+  assert.match(view.html, /web-1/);
+  release(); await tick();
+  assert.doesNotMatch(view.html, /k8s-refresh spinning/);
+});
+
+test('c and n open their picker, but not while typing, held, or under a dialog', async () => {
+  const { ctx, fire, view } = await open();
+  const opened = [];
+  const btn = { setAttribute() {}, focus() {} };
+  view.querySelector = sel => { const m = sel.match(/data-ssel="(\w+)"/); if (!m) return null; opened.push(m[1]);
+    return { dataset: { ssel: m[1] }, classList: { add() {}, remove() {} }, appendChild() {}, contains: () => false, querySelector: q => q === '.ssel-btn' ? btn : q === 'ul' ? { children: [] } : null }; };
+  const key = (k, target = { closest: () => null }, mods = {}) => fire('keydown', { key: k, target, preventDefault() {}, ...mods });
+  key('c');
+  assert.deepEqual(opened, ['context']);
+  fire('mousedown', { target: {} });
+  key('n');
+  assert.deepEqual(opened, ['context', 'namespace']);
+  fire('mousedown', { target: {} });
+  key('c', { closest: s => s.includes('input') });
+  key('n', undefined, { metaKey: true });
+  key('c', undefined, { repeat: true });
+  ctx.window.DevDockSelection = { blocked: () => true };
+  key('c');
+  assert.equal(opened.length, 2, 'ignored in an input, with a modifier, on repeat or under an overlay');
+});
+
+test('pickers filter by what is typed, prefix matches first', () => {
+  const { v } = load();
+  const list = ['default', 'kube-system', 'web', 'web-staging', 'my-web'];
+  assert.deepEqual([...v.comboFilter(list, '')], list);
+  assert.deepEqual([...v.comboFilter(list, 'WEB')], ['web', 'web-staging', 'my-web']);
+  assert.deepEqual([...v.comboFilter(list, 'zzz')], []);
+  assert.deepEqual([...v.comboFilter(['web-a', 'my-web', 'web'], 'web')], ['web', 'web-a', 'my-web'], 'an exact match ranks first');
+});
+
+test('Jobs rows register for drag-select', () => {
+  const sel = fs.readFileSync(path.join(__dirname, '../public/js/selection.js'), 'utf8');
+  assert.match(sel, /jobs: '#jobsView'/);
+  const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
+  const c = { DevDock: { sourceData: { jobs: { jobs: [{ id: 'u:a', kind: 'launchd', scope: 'user', label: 'com.me.a', program: '/bin/a', loaded: true }, { id: 'd:b', kind: 'launchd', scope: 'daemon', label: 'com.x.b' }] } } }, DevDockViews: {}, localStorage: { getItem: () => null } };
+  vm.runInNewContext(jsrc, c);
+  const j = c.DevDockViews.jobs;
+  assert.equal(j.pick('u:a').name, 'com.me.a');
+  const acts = j.bulk([j.pick('u:a'), j.pick('d:b')]);
+  assert.deepEqual([...acts.map(a => a.label)], ['Disable', 'Delete']);
+  assert.equal(acts.note, 'Applies to 1 of your jobs');
+  assert.equal(j.bulk([j.pick('d:b')]).length, 0, 'system jobs get no bulk actions');
+});
+
+
+test('⌥← ⌥→ switch the group; ⌥1–9 numbers only the type tabs', async () => {
+  const { fire, fetches, view } = await open();
+  const alt = code => fire('keydown', { code, key: '', altKey: true, target: { closest: () => null }, preventDefault() {} });
+  alt('ArrowRight'); await tick();
+  assert.equal(fetches().at(-1).kind, 'services');
+  alt('BracketLeft');
+  alt('ArrowLeft'); await tick();
+  assert.equal(fetches().at(-1).kind, 'nodes', 'wraps to Cluster');
+  const n = fetches().length;
+  fire('keydown', { code: 'ArrowRight', key: '', altKey: true, target: { closest: s => s.includes('input') }, preventDefault() {} });
+  assert.equal(fetches().length, n, 'not while typing');
+  const keys = fs.readFileSync(path.join(__dirname, '../public/js/keys.js'), 'utf8');
+  assert.match(keys, /\.subtabs:not\(\.k8s-groups\) \[role="tab"\]/);
+  assert.match(view.html, /class="subtabs k8s-groups"/);
+});
+
+test('search matches the cells as shown; a failed job reads Failed', async () => {
+  const { ctx, v, view } = await open();
+  v.setKind('jobs'); await tick();
+  assert.match(view.html, /kpill-bad">Failed/);
+  assert.match(view.html, />1m</, 'a fixed duration');
+  ctx.searchInput.value = 'failed';
+  v.render();
+  assert.ok(view.html.includes('data-key="k8s:jobs:a/default/a"') && !view.html.includes('data-key="k8s:jobs:a/default/b"'));
+  ctx.searchInput.value = 'false';
+  v.render();
+  assert.match(view.html, /No matches/, 'raw fields are not searched');
+});

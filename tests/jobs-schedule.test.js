@@ -29,3 +29,30 @@ test('cron lines read as plain English', () => {
   assert.equal(schedule({ cron: '0 18 * * 5' }), 'Every Friday at 18:00');
   assert.equal(schedule({ cron: '0 0 1,15 * *' }), 'cron 0 0 1,15 * *');
 });
+
+const { toSchedule, fromSchedule } = require('../public/js/views/jobs.js');
+
+test('form presets map to plist keys and cron expressions', () => {
+  const cases = [
+    [{ kind: 'minutes', n: '15' }, { StartInterval: 900 }, '*/15 * * * *'],
+    [{ kind: 'hourly', minute: '5' }, { StartCalendarInterval: { Minute: 5 } }, '5 * * * *'],
+    [{ kind: 'daily', time: '03:30' }, { StartCalendarInterval: { Hour: 3, Minute: 30 } }, '30 3 * * *'],
+    [{ kind: 'weekly', weekday: '1', time: '09:00' }, { StartCalendarInterval: { Weekday: 1, Hour: 9, Minute: 0 } }, '0 9 * * 1'],
+    [{ kind: 'login' }, { RunAtLoad: true }, '@reboot'],
+    [{ kind: 'cron', expr: ' 0 4 * * 1-5 ' }, null, '0 4 * * 1-5'],
+  ];
+  for (const [p, plist, cron] of cases) {
+    assert.deepEqual(toSchedule(p, 'launchd'), plist, p.kind);
+    assert.equal(toSchedule(p, 'cron'), cron, p.kind);
+  }
+});
+
+test('a row prefills the form, round-tripping through toSchedule', () => {
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 900 } }), { kind: 'minutes', n: 15 });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { calendar: { Weekday: 1, Hour: 9, Minute: 0 } } }), { kind: 'weekly', weekday: 1, time: '09:00' });
+  assert.deepEqual(toSchedule(fromSchedule({ kind: 'launchd', schedule: { calendar: { Hour: 3, Minute: 5 } } }), 'launchd'), { StartCalendarInterval: { Hour: 3, Minute: 5 } });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true } }), { kind: 'login' });
+  assert.deepEqual(fromSchedule({ kind: 'cron', schedule: { cron: '@daily' } }), { kind: 'cron', expr: '@daily' });
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 45 } }).kind, 'keep');
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true, keepAlive: true } }).kind, 'keep');
+});

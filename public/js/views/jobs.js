@@ -1,5 +1,6 @@
-// Jobs tab: launchd agents and daemons and the crontab (sources/jobs.rs). Read-only.
-// A row opens to show `launchctl print` and the tail of its logs.
+// Jobs tab: launchd agents and daemons and the crontab (sources/jobs.rs).
+// A row opens to show `launchctl print` and the tail of its logs. Your own LaunchAgents and
+// crontab lines can be created, edited, enabled or disabled, run and deleted from a small form.
 (function () {
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const pad = n => String(n).padStart(2, '0');
@@ -59,6 +60,102 @@
     return parts.join(' · ') || 'On demand';
   }
 
+  // The form's schedule presets as what the scheduler stores: plist keys for launchd, an expression for cron.
+  // null: that preset doesn't fit (a raw cron expression on launchd)
+  function toSchedule(p, scheduler) {
+    const [h, m] = String(p.time || '0:0').split(':').map(Number);
+    if (scheduler === 'cron') return {
+      minutes: `*/${p.n} * * * *`, hourly: `${p.minute} * * * *`, daily: `${m} ${h} * * *`,
+      weekly: `${m} ${h} * * ${p.weekday}`, login: '@reboot', cron: (p.expr || '').trim(),
+    }[p.kind] ?? null;
+    return {
+      minutes: { StartInterval: p.n * 60 }, hourly: { StartCalendarInterval: { Minute: +p.minute } },
+      daily: { StartCalendarInterval: { Hour: h, Minute: m } },
+      weekly: { StartCalendarInterval: { Weekday: +p.weekday, Hour: h, Minute: m } }, login: { RunAtLoad: true },
+    }[p.kind] ?? null;
+  }
+
+  // A row's schedule as a preset, for the edit form. Anything the presets can't say is 'keep'
+  function fromSchedule(j) {
+    const s = j.schedule || {}, time = c => `${pad(c.Hour)}:${pad(c.Minute)}`;
+    if (j.kind === 'cron') return { kind: 'cron', expr: s.cron };
+    const keys = Object.keys(s);
+    if (keys.length !== 1) return { kind: 'keep' };
+    if (s.interval && s.interval % 60 === 0) return { kind: 'minutes', n: s.interval / 60 };
+    if (s.runAtLoad) return { kind: 'login' };
+    const c = s.calendar, ck = c && !Array.isArray(c) ? Object.keys(c).sort().join() : '';
+    if (ck === 'Minute') return { kind: 'hourly', minute: c.Minute };
+    if (ck === 'Hour,Minute') return { kind: 'daily', time: time(c) };
+    if (ck === 'Hour,Minute,Weekday') return { kind: 'weekly', weekday: c.Weekday, time: time(c) };
+    return { kind: 'keep' };
+  }
+
+  const editable = j => j.kind === 'cron' || (j.kind === 'launchd' && j.scope === 'user');
+  const PRESETS = [['minutes', 'Every N minutes'], ['hourly', 'Hourly'], ['daily', 'Daily at'], ['weekly', 'Weekly'], ['login', 'At login'], ['cron', 'Cron expression']];
+
+  function form(j) {
+    const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
+    const p = Object.assign({ n: 15, minute: 0, time: '09:00', weekday: 1, expr: '0 * * * *' }, j ? fromSchedule(j) : { kind: 'daily' });
+    const el = document.createElement('div');
+    el.className = 'modal-overlay';
+    el.style.display = 'flex';
+    const opt = (v, l, on) => `<option value="${v}"${on ? ' selected' : ''}>${l}</option>`;
+    el.html = `<form class="modal job-form" role="dialog" aria-label="${j ? 'Edit job' : 'New job'}">
+      <div class="modal-header"><div class="modal-title">${j ? 'Edit job' : 'New job'}</div><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
+      ${j ? '' : `<label>Scheduler<select name="scheduler">${schedulers.map(x => opt(x, x === 'cron' ? 'cron (your crontab)' : 'launchd (a LaunchAgent)')).join('')}</select></label>`}
+      <label data-for="launchd">Label<input name="label" required pattern="[A-Za-z0-9._\-]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
+      <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(j?.program || '')}"></label>
+      <label>Schedule<select name="kind">${p.kind === 'keep' ? opt('keep', `Keep: ${esc(schedule(j.schedule, j.scope))}`, true) : ''}${PRESETS.map(([k, l]) => opt(k, l, p.kind === k)).join('')}</select></label>
+      <div class="job-when">
+        <label data-kind="minutes">Every<input name="n" type="number" min="1" max="1440" value="${p.n}"> minutes</label>
+        <label data-kind="hourly">At minute<input name="minute" type="number" min="0" max="59" value="${p.minute}"></label>
+        <label data-kind="weekly">On<select name="weekday">${DAYS.slice(0, 7).map((d, i) => opt(i, d, +p.weekday === i)).join('')}</select></label>
+        <label data-kind="daily weekly">At<input name="time" type="time" value="${p.time}"></label>
+        <label data-kind="cron">Expression<input name="expr" class="code" value="${esc(p.expr || '')}" placeholder="m h dom mon dow"></label>
+      </div>
+      <div class="job-form-err" role="alert"></div>
+      <div class="modal-footer"><button type="button" class="btn-cancel" data-close>Cancel</button><button class="btn-primary">${j ? 'Save' : 'Create'}</button></div>
+    </form>`;
+    const f = el.querySelector('form');
+    const scheduler = () => j ? j.kind : f.scheduler.value;
+    const sync = () => {
+      f.querySelector('[data-for]').hidden = scheduler() !== 'launchd';
+      f.label.required = !j && scheduler() === 'launchd';
+      f.querySelector('option[value="cron"]').hidden = scheduler() !== 'cron';
+      if (scheduler() !== 'cron' && f.kind.value === 'cron') f.kind.value = 'daily';
+      f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(f.kind.value); });
+    };
+    f.onchange = sync;
+    const close = () => el.remove();
+    el.querySelectorAll('[data-close]').forEach(b => { b.onclick = close; });
+    el.onkeydown = e => { if (e.key === 'Escape') close(); };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(f));
+      const sched = v.kind === 'keep' ? null : toSchedule(v, scheduler());
+      const body = { command: v.command, schedule: sched };
+      if (j) body.id = j.id; else Object.assign(body, { scheduler: v.scheduler, label: v.label });
+      const err = f.querySelector('.job-form-err');
+      const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; });
+      if (ok) { close(); showToast(j ? 'Job saved' : 'Job created'); }
+    };
+    document.body.appendChild(el);
+    sync();
+    (j ? f.command : f.querySelector('input:not([hidden]), select')).focus();
+  }
+
+  async function act(id, action) {
+    const j = data().find(x => x.id === id);
+    if (!j) return;
+    const name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
+    if (action === 'delete' && !await confirmDialog(`Delete ${j.kind === 'cron' ? 'this cron line' : j.label}?`, 'A backup is kept in DevDock\'s data folder.', 'Delete')) return;
+    if (action === 'disable' && !await confirmDialog(`Disable ${j.kind === 'cron' ? 'this cron line' : j.label}?`, j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'launchctl bootout: it stops and won\'t run until enabled.', 'Disable')) return;
+    const r = action === 'enable' || action === 'disable'
+      ? await sourceAction('jobs', 'toggle', { id, enable: action === 'enable' })
+      : await sourceAction('jobs', action, { id });
+    if (r) showToast(`${{ delete: 'Deleted', enable: 'Enabled', disable: 'Disabled', run: 'Started' }[action]} ${name}`);
+  }
+
   const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
   const SCOPE = { user: 'User', 'system-agent': 'System agent', daemon: 'Daemon' };
   const data = () => DevDock.sourceData.jobs?.jobs || [];
@@ -74,6 +171,7 @@
     if (j.pid) return `<span class="chip chip-live" title="PID ${j.pid}">running</span>`;
     if (failed(j)) return `<span class="chip chip-dup" title="It last exited with status ${j.lastExit}">exit ${esc(String(j.lastExit))}</span>`;
     if (j.lastExit < 0) return `<span class="code" title="Last stopped by signal ${-j.lastExit}">stopped</span>`;
+    if (j.loaded === false && j.kind === 'cron') return '<span class="chip chip-idle" title="Commented out by DevDock">disabled</span>';
     if (j.loaded === false) return '<span class="chip chip-idle" title="Not in launchctl list">not loaded</span>';
     if (j.loaded == null) return '<span class="code" title="Daemons run as root: only their plist can be read">—</span>';
     return '<span class="code">loaded</span>';
@@ -84,7 +182,11 @@
     const fact = (k, v) => v ? `<div><span>${k}</span><code title="${esc(v)}">${esc(v)}</code></div>` : '';
     const pre = (title, text) => `<div class="job-pre"><span>${title}</span><pre>${esc(text || '')}</pre></div>`;
     const log = (k, title) => j.kind === 'launchd' ? pre(title, j[k] ? (d ? d.error || d[k] || '(empty)' : 'Loading…') : 'No log configured') : '';
-    return `<tr class="app-detail"><td colspan="5">
+    const b = (a, l) => `<button class="bulk-btn" onclick="DevDockViews.jobs.act('${esc(j.id)}','${a}')">${l}</button>`;
+    const acts = editable(j) ? `<div class="bulk-actions">
+      <button class="bulk-btn" onclick="DevDockViews.jobs.edit('${esc(j.id)}')">Edit</button>
+      ${j.loaded === false ? b('enable', 'Enable') : b('disable', 'Disable')}${j.kind === 'launchd' ? b('run', 'Run now') : ''}${b('delete', 'Delete')}</div>` : '';
+    return `<tr class="app-detail"><td colspan="5">${acts}
       <div class="app-facts">${fact('Plist', j.path)}${fact('Program', j.program)}${fact('Stdout', j.stdout)}${fact('Stderr', j.stderr)}</div>
       ${j.kind === 'launchd' ? pre('launchctl print', d ? d.error || d.print : 'Loading…') : ''}${log('stdout', 'Output (tail)')}${log('stderr', 'Errors (tail)')}
     </td></tr>`;
@@ -110,7 +212,7 @@
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
       <div class="stat"><span class="stat-value">${all.filter(j => j.pid).length}</span><span class="stat-label">running</span></div>
       <div class="stat"><span class="stat-value">${all.filter(failed).length}</span><span class="stat-label">failed</span></div>` : '';
-    document.getElementById('viewTools').html = '';
+    document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${FILTERS.map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div></div>`;
     document.getElementById('jobsView').html = seg + (list.length ? `
@@ -133,7 +235,7 @@
     render();
   }
 
-  const api = { render, toggle, schedule, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, toggle, schedule, toSchedule, fromSchedule, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

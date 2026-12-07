@@ -1,6 +1,6 @@
-//! Kubernetes mode of the Containers tab: pods and deployments of one context and namespace, via kubectl.
+//! Kubernetes mode of the Containers tab: one resource type of one context and namespace, via kubectl.
 //! Read-only, and the kubeconfig is never written: the chosen context and namespace live here and go
-//! out as --context / -n. Nothing runs unless the page says it's watching (see Sources::run).
+//! out as --context / -n. kubectl runs only when the page asks (a fetch): no polling.
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, run, ApiResult};
 use serde_json::{json, Value};
@@ -12,8 +12,6 @@ use std::time::{Duration, SystemTime};
 
 const T: Duration = Duration::from_secs(8);
 pub const CAP: usize = 500;
-/// a page renews its watch every ~5s; a closed or killed tab stops kubectl after this
-pub const LEASE_MS: i64 = 15_000;
 const RECHECK_MS: i64 = 60_000;
 
 #[derive(Default)]
@@ -21,25 +19,22 @@ struct Cfg { mtimes: Vec<Option<SystemTime>>, contexts: Vec<Value>, current: Str
 
 #[derive(Default)]
 pub struct K8s {
-    /// page id -> when it last said it's looking (ms)
-    leases: Mutex<HashMap<String, i64>>,
-    /// a watch changed something the loop should scan for now, not at its next tick
-    pub wake: AtomicBool,
+    /// a fetch asked for the next scan to run kubectl; nothing else does
+    want: AtomicBool,
     /// (when checked, kubectl's path)
     bin: Mutex<(i64, Option<String>)>,
-    /// chosen (context, namespace, by which page); empty means the kubeconfig's default.
+    /// chosen (context, namespace, by which page, the context that namespace was picked in); empty means the kubeconfig's default.
     /// ponytail: one selection for all pages, the latest pick wins; per-page scans if two windows matter
-    /// (context, namespace, by which page, the context that namespace was picked in)
     sel: Mutex<(String, String, String, String)>,
-    /// after an auth or timeout error, poll every 30s instead of 5s (ms until)
-    backoff: std::sync::atomic::AtomicI64,
+    /// the resource type the page shows (one of KINDS); empty means pods
+    kind: Mutex<String>,
     /// the context the last scan resolved to
     last_ctx: Mutex<String>,
+    /// the last fetch's result, republished by scans nobody asked kubectl for
+    last: Mutex<Value>,
     cfg: Mutex<Cfg>,
     /// context -> (when listed, its namespaces or the error), kept a minute
     ns: Mutex<HashMap<String, (i64, Result<Vec<String>, String>)>>,
-    /// when the namespace picker last asked for a fresh list (ms): at most every 30s
-    ns_asked: std::sync::atomic::AtomicI64,
 }
 
 fn kubeconfigs() -> Vec<PathBuf> {
@@ -87,6 +82,84 @@ pub fn deployment(d: &Value) -> Value {
     })
 }
 
+pub fn daemonset(d: &Value) -> Value {
+    let n = |k: &str| d["status"][k].as_u64().unwrap_or(0);
+    json!({ "name": d["metadata"]["name"], "desired": n("desiredNumberScheduled"), "current": n("currentNumberScheduled"), "ready": n("numberReady"), "age": when(d) })
+}
+
+/// duration is the page's to work out from start and end (end null: still running)
+pub fn job(j: &Value) -> Value {
+    json!({ "name": j["metadata"]["name"], "completions": format!("{}/{}", j["status"]["succeeded"].as_u64().unwrap_or(0), j["spec"]["completions"].as_u64().unwrap_or(1)),
+        "start": j["status"]["startTime"], "end": j["status"]["completionTime"], "age": when(j) })
+}
+
+pub fn cronjob(j: &Value) -> Value {
+    json!({ "name": j["metadata"]["name"], "schedule": j["spec"]["schedule"], "suspend": j["spec"]["suspend"].as_bool().unwrap_or(false),
+        "lastSchedule": j["status"]["lastScheduleTime"], "age": when(j) })
+}
+
+/// load balancer ingress points: ip or hostname
+fn lb(x: &Value) -> Vec<String> {
+    x["status"]["loadBalancer"]["ingress"].as_array().map(|a| a.iter().filter_map(|i| i["ip"].as_str().or(i["hostname"].as_str()).map(String::from)).collect()).unwrap_or_default()
+}
+
+pub fn service(s: &Value) -> Value {
+    let mut ext = lb(s);
+    ext.extend(s["spec"]["externalIPs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)));
+    let ports: Vec<String> = s["spec"]["ports"].as_array().into_iter().flatten().map(|p| {
+        let proto = p["protocol"].as_str().unwrap_or("TCP");
+        match p["nodePort"].as_u64() { Some(n) => format!("{}:{n}/{proto}", p["port"]), None => format!("{}/{proto}", p["port"]) }
+    }).collect();
+    json!({ "name": s["metadata"]["name"], "type": s["spec"]["type"], "clusterIP": s["spec"]["clusterIP"], "externalIP": ext.join(","), "ports": ports.join(","), "age": when(s) })
+}
+
+pub fn ingress(i: &Value) -> Value {
+    let class = i["spec"]["ingressClassName"].as_str().or(i["metadata"]["annotations"]["kubernetes.io/ingress.class"].as_str());
+    let hosts: Vec<&str> = i["spec"]["rules"].as_array().into_iter().flatten().filter_map(|r| r["host"].as_str()).collect();
+    json!({ "name": i["metadata"]["name"], "class": class, "hosts": hosts.join(","), "address": lb(i).join(","), "age": when(i) })
+}
+
+fn keys(x: &Value, fields: &[&str]) -> usize { fields.iter().map(|f| x[*f].as_object().map_or(0, |o| o.len())).sum() }
+
+pub fn configmap(c: &Value) -> Value { json!({ "name": c["metadata"]["name"], "keys": keys(c, &["data", "binaryData"]), "age": when(c) }) }
+
+/// a count of keys, never the values
+pub fn secret(s: &Value) -> Value { json!({ "name": s["metadata"]["name"], "type": s["type"], "keys": keys(s, &["data", "stringData"]), "age": when(s) }) }
+
+pub fn node(n: &Value) -> Value {
+    let ready = n["status"]["conditions"].as_array().into_iter().flatten().find(|c| c["type"] == "Ready").map_or(false, |c| c["status"] == "True");
+    let mut status = if ready { "Ready" } else { "NotReady" }.to_string();
+    if n["spec"]["unschedulable"] == true { status += ",SchedulingDisabled"; }
+    let roles: Vec<&str> = n["metadata"]["labels"].as_object().into_iter().flatten().filter_map(|(k, _)| k.strip_prefix("node-role.kubernetes.io/")).collect();
+    json!({ "name": n["metadata"]["name"], "status": status, "roles": if roles.is_empty() { "<none>".to_string() } else { roles.join(",") }, "version": n["status"]["nodeInfo"]["kubeletVersion"], "age": when(n) })
+}
+
+/// when an event last happened: its age column and its sort key
+fn last_seen(e: &Value) -> Value {
+    [&e["lastTimestamp"], &e["eventTime"], &e["series"]["lastObservedTime"], &e["metadata"]["creationTimestamp"]].into_iter().find(|v| v.is_string()).cloned().unwrap_or(Value::Null)
+}
+
+pub fn event(e: &Value) -> Value {
+    let o = &e["involvedObject"];
+    json!({ "name": e["metadata"]["name"], "type": e["type"], "reason": e["reason"], "object": format!("{}/{}", o["kind"].as_str().unwrap_or(""), o["name"].as_str().unwrap_or("")),
+        "message": e["message"], "age": last_seen(e) })
+}
+
+/// (kubectl resource, cluster scoped, trimmer)
+pub const KINDS: [(&str, bool, fn(&Value) -> Value); 12] = [
+    ("pods", false, pod), ("deployments", false, deployment), ("statefulsets", false, deployment), ("daemonsets", false, daemonset),
+    ("jobs", false, job), ("cronjobs", false, cronjob), ("services", false, service), ("ingresses", false, ingress),
+    ("configmaps", false, configmap), ("secrets", false, secret), ("nodes", true, node), ("events", false, event),
+];
+
+/// A `get … -o json` List, trimmed and capped: (rows, truncated). Events newest first, before the cap.
+pub fn rows(kind: &str, f: fn(&Value) -> Value, mut v: Value) -> (Vec<Value>, bool) {
+    if kind == "events" {
+        if let Some(a) = v["items"].as_array_mut() { a.sort_by_key(|e| std::cmp::Reverse(last_seen(e).as_str().unwrap_or("").to_string())); }
+    }
+    trim(&v, f)
+}
+
 /// A `get … -o json` List, trimmed and capped: (rows, truncated)
 pub fn trim(v: &Value, f: fn(&Value) -> Value) -> (Vec<Value>, bool) {
     let items = v["items"].as_array().map(|a| a.as_slice()).unwrap_or_default();
@@ -126,17 +199,7 @@ fn err(o: &crate::util::Out) -> String {
 }
 
 impl K8s {
-    /// The page is looking at Kubernetes mode: only then does the loop poll
-    pub fn backing_off(&self) -> bool { now_ms() < self.backoff.load(Ordering::Relaxed) }
-
-    pub fn live(&self) -> bool {
-        let now = now_ms();
-        let mut l = self.leases.lock().unwrap();
-        l.retain(|_, t| live_at(*t, now));
-        !l.is_empty()
-    }
-
-    /// kubectl's path, looked up again at most every minute (or after a watch request)
+    /// kubectl's path, looked up again at most every minute (or after a probe)
     fn kubectl(&self) -> Option<String> {
         let mut b = self.bin.lock().unwrap();
         if now_ms() - b.0 >= RECHECK_MS { *b = (now_ms(), find_bin("kubectl")); }
@@ -168,67 +231,69 @@ impl K8s {
         n
     }
 
+    /// Runs kubectl only when a fetch asked for it; otherwise republishes the last result (a probe, a new page)
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
-        let watching = self.live();
-        if c.demo { let mut d = crate::demo::get("k8s"); d["watching"] = json!(watching); return Ok(d); }
+        let want = self.want.swap(false, Ordering::Relaxed);
+        if c.demo {
+            let mut d = crate::demo::get("k8s");
+            let kind = self.kind.lock().unwrap().clone();
+            let kind = if kind.is_empty() { "pods".to_string() } else { kind };
+            d["rows"] = d["kinds"][&kind].clone();
+            d["kind"] = json!(kind);
+            d["kinds"] = Value::Null;
+            d["at"] = json!(now_ms());
+            return Ok(d);
+        }
         let Some(kc) = self.kubectl() else { return Ok(json!({ "kubectl": false })) };
-        if !watching { return Ok(json!({ "kubectl": true, "watching": false })); }
-        let (list, cur) = match self.config(&kc).await { Ok(x) => x, Err(e) => return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": e })) };
-        if list.is_empty() { return Ok(json!({ "kubectl": true, "watching": true, "contexts": [], "error": "No contexts in your kubeconfig" })); }
+        if !want { let mut l = self.last.lock().unwrap().clone(); if l.is_null() { l = json!({}); } l["kubectl"] = json!(true); return Ok(l); }
+        let out = self.fetch(&kc).await;
+        *self.last.lock().unwrap() = out.clone();
+        Ok(out)
+    }
+
+    async fn fetch(&self, kc: &str) -> Value {
+        let at = now_ms();
+        let (list, cur) = match self.config(kc).await { Ok(x) => x, Err(e) => return json!({ "kubectl": true, "contexts": [], "error": e, "at": at }) };
+        if list.is_empty() { return json!({ "kubectl": true, "contexts": [], "error": "No contexts in your kubeconfig", "at": at }); }
         let (want_ctx, mut want_ns, by, ns_ctx) = self.sel.lock().unwrap().clone();
         let ctx = [want_ctx.as_str(), cur.as_str()].into_iter().find(|n| list.iter().any(|x| x["name"] == *n)).unwrap_or_else(|| list[0]["name"].as_str().unwrap_or("")).to_string();
         *self.last_ctx.lock().unwrap() = ctx.clone();
         if ns_ctx != ctx { want_ns.clear(); } // a namespace picked in another context: use this one's default
         let ns = if want_ns.is_empty() { list.iter().find(|x| x["name"] == ctx).and_then(|x| x["namespace"].as_str()).unwrap_or("default").to_string() } else { want_ns };
-        // two calls, so a forbidden deployments list still shows the pods
-        let get = |kind: &'static str| { let (kc, ctx, ns) = (kc.clone(), ctx.clone(), ns.clone());
-            async move { run(&kc, &["--context", &ctx, "-n", &ns, "get", kind, "-o", "json", "--request-timeout=5s"], T).await } };
+        let kind = self.kind.lock().unwrap().clone();
+        let (kind, cluster, f) = KINDS.iter().find(|k| k.0 == kind).copied().unwrap_or(KINDS[0]);
         // Each kubectl runs the exec auth plugin (aws, gcloud…) again: plugins can't be shared across processes.
-        // So namespaces (cached per context for a minute) go first, then the two lists side by side, at most 2 at once.
+        // So namespaces (cached per context for a minute) go first, then the one list the page shows.
         // ponytail: whole objects come back; -o jsonpath would cut the payload but loses the JSON we trim here.
-        let nss = self.namespaces(&kc, &ctx).await;
-        let (po, de) = tokio::join!(get("pods"), get("deployments"));
-        if classify(&po).is_some() || classify(&de).is_some() { self.backoff.store(now_ms() + 30_000, Ordering::Relaxed); }
-        let mut out = json!({ "truncated": false });
-        for (o, key, f) in [(po, "pods", pod as fn(&Value) -> Value), (de, "deployments", deployment)] {
-            if o.code != 0 { out[key] = json!([]); out[format!("{key}Error")] = json!(err(&o)); continue; }
-            let (rows, t) = trim(&serde_json::from_str(&o.stdout).unwrap_or(Value::Null), f);
-            out[key] = json!(rows);
-            if t { out["truncated"] = json!(true); }
+        let nss = self.namespaces(kc, &ctx).await;
+        let mut args = vec!["--context", &ctx, "get", kind, "-o", "json", "--request-timeout=5s"];
+        if !cluster { args.extend(["-n", &ns]); }
+        let o = run(kc, &args, T).await;
+        let mut out = json!({ "kubectl": true, "kind": kind, "rows": [], "truncated": false, "contexts": list, "context": ctx, "namespace": ns, "selBy": by, "at": at });
+        if o.code != 0 { out["rowsError"] = json!(err(&o)); } else {
+            let (rows, t) = rows(kind, f, serde_json::from_str(&o.stdout).unwrap_or(Value::Null));
+            out["rows"] = json!(rows);
+            out["truncated"] = json!(t);
         }
-        out["kubectl"] = json!(true);
-        out["watching"] = json!(true);
-        out["contexts"] = json!(list);
-        out["context"] = json!(ctx);
-        out["namespace"] = json!(ns);
-        out["selBy"] = json!(by);
         match nss { Ok(n) => out["namespaces"] = json!(n), Err(e) => { out["namespaces"] = Value::Null; out["nsError"] = json!(e); } }
-        Ok(out)
+        out
     }
 
-    /// watch {page, on, context?, namespace?, refresh?}: a lease each page renews every ~5s while it looks.
-    /// probe: the page opened Containers; rescan so a newly installed kubectl shows (looked up at most every minute)
+    /// fetch {page, context?, namespace?, kind?, refresh?}: one scan, answered once it's published.
+    /// probe: the page opened Containers; republish so a newly installed kubectl shows (no kubectl get)
     pub async fn action(&self, _c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        if name == "probe" { { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } } self.wake.store(true, Ordering::Relaxed); return Ok(json!({})); }
-        if name != "watch" { return Err(super::unknown()); }
-        let was = self.live();
+        if name == "probe" { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } return Ok(json!({})); }
+        if name != "fetch" { return Err(super::unknown()); }
         let page = p["page"].as_str().unwrap_or("").to_string();
-        { let mut l = self.leases.lock().unwrap(); if p["on"] == true { l.insert(page.clone(), now_ms()); } else { l.remove(&page); } }
+        if let Some(k) = p["kind"].as_str() { if KINDS.iter().any(|x| x.0 == k) { *self.kind.lock().unwrap() = k.to_string(); } }
         let mut s = self.sel.lock().unwrap();
-        let before = s.clone();
         if let Some(c) = p["context"].as_str() { if c != s.0 && p["namespace"].is_null() { s.1.clear(); } s.0 = c.to_string(); s.2 = page.clone(); }
         if let Some(n) = p["namespace"].as_str() { s.1 = n.trim().to_string(); s.3 = if s.0.is_empty() { self.last_ctx.lock().unwrap().clone() } else { s.0.clone() }; s.2 = page; }
-        // the namespace picker opening: a fresh list at most every 30s, never while backing off
-        let ns_fresh = p["nsRefresh"] == true && !self.backing_off() && now_ms() - self.ns_asked.load(Ordering::Relaxed) >= 30_000;
-        if ns_fresh { self.ns_asked.store(now_ms(), Ordering::Relaxed); }
-        if ns_fresh || p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
-        // a renewal alone waits for the loop's own tick
-        if was != self.live() || before != *s || p["refresh"] == true || ns_fresh { self.wake.store(true, Ordering::Relaxed); }
+        if p["refresh"] == true { let c = self.last_ctx.lock().unwrap().clone(); self.ns.lock().unwrap().remove(&c); }
+        self.want.store(true, Ordering::Relaxed);
         Ok(json!({}))
     }
 }
-
-pub fn live_at(lease: i64, now: i64) -> bool { lease > 0 && now - lease < LEASE_MS }
 
 #[cfg(test)]
 mod tests {
@@ -256,15 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_expires_after_15s_and_a_timeout_says_so() {
-        assert!(live_at(1_000, 1_000 + LEASE_MS - 1));
-        assert!(!live_at(1_000, 1_000 + LEASE_MS));
-        assert!(!live_at(0, 5));
-        let k = K8s::default();
-        k.leases.lock().unwrap().extend([("closed".to_string(), now_ms() - LEASE_MS), ("open".to_string(), now_ms())]);
-        assert!(k.live());
-        k.leases.lock().unwrap().remove("open");
-        assert!(!k.live(), "a tab that stopped renewing ends the watch");
+    fn kubectl_errors_read_plainly() {
         let e = |code, stderr: &str| err(&crate::util::Out { code, stderr: stderr.into(), ..Default::default() });
         assert_eq!(e(-1, ""), "kubectl timed out");
         assert_eq!(e(1, "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout"), "Can't reach the cluster API. Check your VPN or network.");
@@ -278,6 +335,44 @@ mod tests {
         assert_eq!(e(1, "Unable to connect to the server: dial tcp: lookup api.example.com: no such host"), "Can't reach the cluster API: no such host");
         assert_eq!(e(1, "dial tcp 10.0.0.1:443: connect: connection refused"), "Can't reach the cluster API. Check your VPN or network.");
         assert_eq!(err(&crate::util::Out { code: -1, stderr: "No such file".into(), ..Default::default() }), "No such file");
+    }
+
+    #[test]
+    fn each_kind_is_trimmed_to_its_columns() {
+        let t = |k: &str, v: Value| (KINDS.iter().find(|x| x.0 == k).unwrap().2)(&v);
+        let age = "2026-01-01T00:00:00Z";
+        let m = |name: &str| json!({ "name": name, "creationTimestamp": age });
+        assert_eq!(t("statefulsets", json!({ "metadata": m("db"), "spec": { "replicas": 3 }, "status": { "readyReplicas": 3, "updatedReplicas": 3, "availableReplicas": 3 } })),
+            json!({ "name": "db", "ready": 3, "desired": 3, "updated": 3, "available": 3, "age": age }));
+        assert_eq!(t("daemonsets", json!({ "metadata": m("log"), "status": { "desiredNumberScheduled": 2, "currentNumberScheduled": 2, "numberReady": 1 } })),
+            json!({ "name": "log", "desired": 2, "current": 2, "ready": 1, "age": age }));
+        assert_eq!(t("jobs", json!({ "metadata": m("mig"), "spec": { "completions": 1 }, "status": { "succeeded": 1, "startTime": "a", "completionTime": "b" } })),
+            json!({ "name": "mig", "completions": "1/1", "start": "a", "end": "b", "age": age }));
+        assert_eq!(t("cronjobs", json!({ "metadata": m("nightly"), "spec": { "schedule": "0 3 * * *", "suspend": true }, "status": { "lastScheduleTime": "c" } })),
+            json!({ "name": "nightly", "schedule": "0 3 * * *", "suspend": true, "lastSchedule": "c", "age": age }));
+        assert_eq!(t("services", json!({ "metadata": m("web"), "spec": { "type": "LoadBalancer", "clusterIP": "10.0.0.1", "ports": [{ "port": 80, "protocol": "TCP", "nodePort": 30080 }, { "port": 53, "protocol": "UDP" }] },
+            "status": { "loadBalancer": { "ingress": [{ "hostname": "lb.example.com" }] } } })),
+            json!({ "name": "web", "type": "LoadBalancer", "clusterIP": "10.0.0.1", "externalIP": "lb.example.com", "ports": "80:30080/TCP,53/UDP", "age": age }));
+        assert_eq!(t("ingresses", json!({ "metadata": m("web"), "spec": { "ingressClassName": "nginx", "rules": [{ "host": "a.io" }, { "host": "b.io" }] }, "status": { "loadBalancer": { "ingress": [{ "ip": "1.2.3.4" }] } } })),
+            json!({ "name": "web", "class": "nginx", "hosts": "a.io,b.io", "address": "1.2.3.4", "age": age }));
+        assert_eq!(t("configmaps", json!({ "metadata": m("cfg"), "data": { "a": "1", "b": "2" }, "binaryData": { "c": "AA==" } })), json!({ "name": "cfg", "keys": 3, "age": age }));
+        assert_eq!(t("nodes", json!({ "metadata": { "name": "n1", "creationTimestamp": age, "labels": { "node-role.kubernetes.io/control-plane": "" } }, "spec": { "unschedulable": true },
+            "status": { "conditions": [{ "type": "Ready", "status": "True" }], "nodeInfo": { "kubeletVersion": "v1.31.0" } } })),
+            json!({ "name": "n1", "status": "Ready,SchedulingDisabled", "roles": "control-plane", "version": "v1.31.0", "age": age }));
+        let ev = |n: &str, ts: &str| json!({ "metadata": m(n), "type": "Warning", "reason": "BackOff", "involvedObject": { "kind": "Pod", "name": "web-1" }, "message": "restarting", "lastTimestamp": ts });
+        let (r, _) = rows("events", event, json!({ "items": [ev("old", "2026-01-01T00:00:00Z"), ev("new", "2026-01-02T00:00:00Z")] }));
+        assert_eq!(r[0], json!({ "name": "new", "type": "Warning", "reason": "BackOff", "object": "Pod/web-1", "message": "restarting", "age": "2026-01-02T00:00:00Z" }), "events come newest first");
+        assert_eq!(KINDS.iter().filter(|k| k.1).map(|k| k.0).collect::<Vec<_>>(), ["nodes"], "only nodes skip -n");
+    }
+
+    #[test]
+    fn secrets_never_carry_their_values() {
+        let v = json!({ "items": [{ "metadata": { "name": "db", "creationTimestamp": "t", "annotations": { "kubectl.kubernetes.io/last-applied-configuration": "{\"data\":{\"password\":\"aHVudGVyMg==\"}}" } },
+            "type": "Opaque", "data": { "password": "aHVudGVyMg==", "user": "YWRtaW4=" }, "stringData": { "note": "plain-value" } }] });
+        let (r, _) = rows("secrets", secret, v);
+        assert_eq!(r[0], json!({ "name": "db", "type": "Opaque", "keys": 3, "age": "t" }));
+        let out = serde_json::to_string(&r).unwrap();
+        for leak in ["aHVudGVyMg==", "YWRtaW4=", "plain-value", "password", "\"data\"", "stringData", "annotations"] { assert!(!out.contains(leak), "{leak} leaked: {out}"); }
     }
 
     #[test]

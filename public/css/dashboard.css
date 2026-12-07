@@ -2817,3 +2817,14 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
 .ph-note b { color: var(--text); }
 /* Storage: the disk picker, a small pill rather than a full-width bar */
 .st-vol { width: auto; align-self: flex-start; max-width: 100%; padding-top: 4px; padding-bottom: 4px; border-radius: 999px; }
+
+    /* Jobs: new/edit form */
+    .job-form { max-width: 460px; display: flex; flex-direction: column; gap: 12px; }
+    .job-form .modal-header { margin-bottom: 4px; }
+    .job-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--text-muted); }
+    .job-form input, .job-form select { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text); font: inherit; font-size: 0.85rem; }
+    .job-form [hidden] { display: none; }
+    .job-when { display: flex; gap: 10px; flex-wrap: wrap; }
+    .job-when label { flex: 1; min-width: 120px; }
+    .job-form-err { color: var(--red, #ef4444); font-size: 0.78rem; min-height: 1em; }
+    .job-hint { font-size: 0.72rem; color: var(--text-dim); }

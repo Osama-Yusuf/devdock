@@ -29,3 +29,63 @@ test('cron lines read as plain English', () => {
   assert.equal(schedule({ cron: '0 18 * * 5' }), 'Every Friday at 18:00');
   assert.equal(schedule({ cron: '0 0 1,15 * *' }), 'cron 0 0 1,15 * *');
 });
+
+const { toSchedule, fromSchedule } = require('../public/js/views/jobs.js');
+
+test('form presets map to plist keys and cron expressions', () => {
+  const cases = [
+    [{ kind: 'minutes', n: '15' }, { StartInterval: 900 }, '*/15 * * * *'],
+    [{ kind: 'hourly', minute: '5' }, { StartCalendarInterval: { Minute: 5 } }, '5 * * * *'],
+    [{ kind: 'daily', time: '03:30' }, { StartCalendarInterval: { Hour: 3, Minute: 30 } }, '30 3 * * *'],
+    [{ kind: 'weekly', weekday: '1', time: '09:00' }, { StartCalendarInterval: { Weekday: 1, Hour: 9, Minute: 0 } }, '0 9 * * 1'],
+    [{ kind: 'login' }, { RunAtLoad: true }, null],
+    [{ kind: 'boot' }, null, '@reboot'],
+    [{ kind: 'cron', expr: ' 0 4 * * 1-5 ' }, null, '0 4 * * 1-5'],
+  ];
+  for (const [p, plist, cron] of cases) {
+    assert.deepEqual(toSchedule(p, 'launchd'), plist, p.kind);
+    assert.equal(toSchedule(p, 'cron'), cron, p.kind);
+  }
+});
+
+test('a row prefills the form, round-tripping through toSchedule', () => {
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 900 } }), { kind: 'minutes', n: 15 });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { calendar: { Weekday: 1, Hour: 9, Minute: 0 } } }), { kind: 'weekly', weekday: 1, time: '09:00' });
+  assert.deepEqual(toSchedule(fromSchedule({ kind: 'launchd', schedule: { calendar: { Hour: 3, Minute: 5 } } }), 'launchd'), { StartCalendarInterval: { Hour: 3, Minute: 5 } });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true } }), { kind: 'login' });
+  assert.deepEqual(fromSchedule({ kind: 'cron', schedule: { cron: '@daily' } }), { kind: 'cron', expr: '@daily' });
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 45 } }).kind, 'keep');
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true, keepAlive: true } }).kind, 'keep');
+});
+
+test('cron Every N only takes even steps', () => {
+  assert.equal(toSchedule({ kind: 'minutes', n: '45' }, 'cron'), null);
+  assert.equal(toSchedule({ kind: 'minutes', n: '120' }, 'cron'), '0 */2 * * *');
+  assert.equal(toSchedule({ kind: 'minutes', n: '300' }, 'cron'), null);
+  assert.deepEqual(toSchedule({ kind: 'minutes', n: '45' }, 'launchd'), { StartInterval: 2700 });
+});
+
+const { commandOf } = require('../public/js/views/jobs.js');
+test('the command box edits only what DevDock wrote', () => {
+  assert.deepEqual(commandOf({ kind: 'launchd', args: ['/bin/sh', '-c', 'echo "a b" | tee x'] }), { text: 'echo "a b" | tee x', editable: true });
+  assert.deepEqual(commandOf({ kind: 'launchd', args: ['/usr/bin/rsync', '-a', '/my dir', "it's"] }), { text: "/usr/bin/rsync -a '/my dir' 'it'\\''s'", editable: false });
+  assert.equal(commandOf({ kind: 'launchd', hasProgram: true, args: ['/bin/sh', '-c', 'x'] }).editable, false);
+  assert.deepEqual(commandOf({ kind: 'cron', program: 'date +%F' }), { text: 'date +%F', editable: true });
+});
+
+const { presetsFor } = require('../public/js/views/jobs.js');
+test('each scheduler offers its own presets', () => {
+  assert.deepEqual(presetsFor('cron'), ['minutes', 'hourly', 'daily', 'weekly', 'boot', 'cron']);
+  assert.deepEqual(presetsFor('launchd'), ['minutes', 'hourly', 'daily', 'weekly', 'login']);
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }).kind, 'keep');
+});
+
+const { formHTML } = require('../public/js/views/jobs.js');
+test('the label pattern renders as a valid regex', () => {
+  const html = formHTML(null, ['launchd', 'cron']);
+  const pat = html.match(/pattern="([^"]+)"/)[1];
+  assert.equal(pat, '[A-Za-z0-9._\\-]+');
+  const re = new RegExp(`^(?:${pat})$`, 'v');
+  assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
+  assert.match(html, /<option value="cron">cron \(your crontab\)/);
+});

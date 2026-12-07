@@ -1,12 +1,14 @@
 //! Scheduled jobs: launchd agents and daemons (their plists, plus `launchctl list` for what's loaded)
-//! and the user's crontab. Read-only: nothing here loads, unloads, starts or edits a job.
-//! Schedules go out raw; the page words them (js/views/jobs.js).
+//! and the user's crontab. Schedules go out raw; the page words them (js/views/jobs.js).
+//! Writes (create, save, toggle, delete, run) touch only the user's own LaunchAgents and crontab:
+//! every plist write goes through `Jobs::write`, which refuses anything else. Each edit or delete
+//! backs up first to <data>/jobs-backup/.
 use super::uninstall::{plist_json, short_hash};
 use crate::state::Ctx;
-use crate::util::{home, run, ApiResult};
+use crate::util::{home, run, ApiErr, ApiResult, Out};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -15,8 +17,46 @@ const KEYS: [&str; 10] = ["Label", "WorkingDirectory", "Program", "ProgramArgume
 /// plist path -> (mtime, plist as JSON): plutil runs again only when the file changes
 type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 
-#[derive(Default)]
-pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache> }
+/// Runs a command (program, args, stdin). Injected so tests never reach the real launchctl or crontab
+pub type Runner = Box<dyn Fn(&str, &[&str], Option<&str>) -> Out + Send + Sync>;
+
+pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, pub runner: Runner, pub home: PathBuf,
+    /// held across every crontab read-modify-write so two edits can't drop each other's line
+    cron_lock: Mutex<()> }
+
+impl Default for Jobs {
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
+}
+
+fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let child = Command::new(file).args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = match child { Ok(c) => c, Err(e) => return Out { code: -1, stdout: String::new(), stderr: e.to_string() } };
+    // stdin on its own thread: a command that doesn't read it can't block us past the timeout
+    if let (Some(text), Some(mut w)) = (stdin.map(String::from), child.stdin.take()) { std::thread::spawn(move || { let _ = w.write_all(text.as_bytes()); }); }
+    // read both pipes off-thread so a chatty command can't block; like util::run, a timeout kills it and reads as -1
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| std::thread::spawn(move || { let mut s = String::new(); if let Some(mut r) = r { let _ = r.read_to_string(&mut s); } s });
+    let (o, e) = (read(child.stdout.take().map(|x| Box::new(x) as _)), read(child.stderr.take().map(|x| Box::new(x) as _)));
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let (code, late) = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break (st.code().unwrap_or(-1), false),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => { let _ = child.kill(); let _ = child.wait(); break (-1, true); }
+        }
+    };
+    let stderr = e.join().unwrap_or_default();
+    Out { code, stdout: o.join().unwrap_or_default(), stderr: if late { format!("timed out after 10s {stderr}").trim().into() } else { stderr } }
+}
+
+/// Prefix DevDock puts on a cron line it disables, so the row stays listed and can come back
+const OFF: &str = "#devdock-off# ";
+const LAUNCHCTL: &str = "/bin/launchctl";
+const CRONTAB: &str = "/usr/bin/crontab";
+const PLUTIL: &str = "/usr/bin/plutil";
+const KEEP: usize = 10;
 
 /// `launchctl list`: label -> (pid, last exit status)
 pub fn parse_list(out: &str) -> HashMap<String, (Option<i64>, Option<i64>)> {
@@ -50,29 +90,40 @@ pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (O
     let seen = (scope != "daemon").then(|| list.get(&label));
     json!({
         "id": short_hash(&format!("launchd:{path}")), "kind": "launchd", "scope": scope, "label": label, "path": path,
-        "program": program, "schedule": schedule,
+        "program": program, "args": d["ProgramArguments"].clone(), "hasProgram": !d["Program"].is_null(), "schedule": schedule,
         "loaded": seen.map(|s| s.is_some()), "pid": seen.flatten().and_then(|s| s.0), "lastExit": seen.flatten().and_then(|s| s.1),
         "stdout": log("StandardOutPath"), "stderr": log("StandardErrorPath"),
     })
 }
 
-/// `crontab -l`: one row per job line; comments, blanks and VAR=value lines are skipped
+/// `crontab -l`: one row per job line; comments, blanks and VAR=value lines are skipped.
+/// A line DevDock disabled (`OFF` prefix) is listed as not loaded
 pub fn parse_crontab(text: &str) -> Vec<Value> {
-    text.lines().enumerate().filter_map(|(i, l)| {
-        let l = l.trim();
-        if l.is_empty() || l.starts_with('#') { return None; }
-        let n = if l.starts_with('@') { 1 } else { 5 };
-        let f: Vec<&str> = l.split_whitespace().collect();
-        if f.len() <= n || f[0].contains('=') { return None; }
-        // the command keeps its own spacing: skip n fields and the whitespace after each
-        let mut rest = l;
-        for _ in 0..n { rest = rest.trim_start(); rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..]; }
-        let (when, cmd) = (f[..n].join(" "), rest.trim().to_string());
-        Some(json!({
-            "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "path": null,
-            "program": cmd, "schedule": { "cron": when }, "loaded": true, "pid": null, "lastExit": null, "stdout": null, "stderr": null,
-        }))
-    }).collect()
+    text.lines().enumerate().filter_map(|(i, l)| cron_row(i, l)).collect()
+}
+
+/// A crontab line (OFF prefix allowed) as (schedule fields, command text as written). The command keeps its spacing
+fn cron_split(l: &str) -> (usize, &str) {
+    let l = l.trim(); let l = l.strip_prefix(OFF).unwrap_or(l).trim();
+    let n = if l.starts_with('@') { 1 } else { 5 };
+    let mut rest = l;
+    for _ in 0..n { rest = rest.trim_start(); rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..]; }
+    (n, rest.trim())
+}
+
+fn cron_row(i: usize, l: &str) -> Option<Value> {
+    let (l, on) = match l.trim().strip_prefix(OFF) { Some(r) => (r.trim(), false), None => (l.trim(), true) };
+    if l.is_empty() || l.starts_with('#') { return None; }
+    let n = if l.starts_with('@') { 1 } else { 5 };
+    let f: Vec<&str> = l.split_whitespace().collect();
+    if f.len() <= n || f[0].contains('=') { return None; }
+    let rest = cron_split(l).1;
+    // cron turns a bare % into a newline: commands are stored with \% and shown without
+    let (when, cmd) = (f[..n].join(" "), rest.trim().replace("\\%", "%"));
+    Some(json!({
+        "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "path": null,
+        "program": cmd, "schedule": { "cron": when }, "loaded": on, "pid": null, "lastExit": null, "stdout": null, "stderr": null,
+    }))
 }
 
 /// Every plist in the three launchd folders. `home` is passed in so tests can point it elsewhere
@@ -98,7 +149,7 @@ pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64
 impl Jobs {
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         let jobs = if c.demo { crate::demo::get("jobs")["jobs"].as_array().cloned().unwrap_or_default() } else {
-            let (list, cron) = tokio::join!(run("/bin/launchctl", &["list"], T), run("/usr/bin/crontab", &["-l"], T));
+            let (list, cron) = tokio::join!(run(LAUNCHCTL, &["list"], T), run(CRONTAB, &["-l"], T));
             let listed = list.code == 0;
             let list = parse_list(&list.stdout);
             let h = home();
@@ -117,20 +168,31 @@ impl Jobs {
             jobs
         };
         *self.last.lock().unwrap() = jobs.clone();
-        Ok(json!({ "jobs": jobs }))
+        // the schedulers a new job can use: launchd always, cron when crontab is installed
+        let cron = Path::new(CRONTAB).is_file();
+        Ok(json!({ "jobs": jobs, "schedulers": if cron { json!(["launchd", "cron"]) } else { json!(["launchd"]) } }))
     }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        if name != "detail" { return Err(super::unknown()); }
-        let id = p["id"].as_str().unwrap_or("");
-        let j = self.last.lock().unwrap().iter().find(|j| j["id"] == id).cloned().ok_or_else(|| super::gone("That job is gone"))?;
+        let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
+            "detail" => return self.detail(c, p).await,
+            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now,
+            _ => return Err(super::unknown()),
+        };
+        // demo mode never gets here (server.rs refuses jobs writes), but say no twice
+        if c.demo { return Err(ApiErr::new(403, "Disabled in demo mode")); }
+        tokio::task::block_in_place(|| w(self, &c.data, p))
+    }
+
+    async fn detail(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        let j = self.job(p)?;
         if j["kind"] != "launchd" { return Ok(json!({})); }
         if c.demo { return Ok(json!({ "print": format!("{} = {{\n\tstate = not running\n\t(demo: the real launchctl print shows here)\n}}", j["label"].as_str().unwrap_or("")), "stdout": "", "stderr": "" })); }
         let label = j["label"].as_str().unwrap_or("");
         let uid = unsafe { libc::getuid() };
-        let mut out = run("/bin/launchctl", &["print", &if j["scope"] == "daemon" { format!("system/{label}") } else { format!("gui/{uid}/{label}") }], T).await;
+        let mut out = run(LAUNCHCTL, &["print", &if j["scope"] == "daemon" { format!("system/{label}") } else { format!("gui/{uid}/{label}") }], T).await;
         // no GUI session (over SSH): the agent lives in the user domain
-        if out.code != 0 && j["scope"] != "daemon" { out = run("/bin/launchctl", &["print", &format!("user/{uid}/{label}")], T).await; }
+        if out.code != 0 && j["scope"] != "daemon" { out = run(LAUNCHCTL, &["print", &format!("user/{uid}/{label}")], T).await; }
         let (o, e) = (j["stdout"].as_str().map(String::from), j["stderr"].as_str().map(String::from));
         // a FIFO or device would block or never end: regular files only
         let log = |p: Option<String>| p.map(|p| match std::fs::metadata(&p) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Not written yet".to_string(), m if !m.as_ref().is_ok_and(|m| m.is_file()) => format!("{p} is not a regular file"), _ => crate::server::tail(&p, 8192).map(|t| t.1).unwrap_or_else(|e| format!("Can't read {p}: {e}")) });
@@ -139,6 +201,289 @@ impl Jobs {
             "print": if out.code == 0 { out.stdout } else { format!("Not loaded ({})", out.stderr.trim()) },
             "stdout": stdout, "stderr": stderr,
         }))
+    }
+}
+
+fn io(e: std::io::Error) -> ApiErr { ApiErr::new(500, e.to_string()) }
+
+pub fn valid_label(l: &str) -> bool { !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+
+fn cron_cmd(c: &str) -> String { c.replace('%', "\\%") }
+
+fn command(p: &Value) -> ApiResult<String> {
+    let c = p["command"].as_str().unwrap_or("").trim();
+    if c.is_empty() || c.contains(['\n', '\r']) { return Err(ApiErr::bad("Give it a one-line command")); }
+    Ok(c.to_string())
+}
+
+/// The schedule keys a form can set on a plist, checked
+fn launchd_schedule(s: &Value) -> ApiResult<serde_json::Map<String, Value>> {
+    let bad = || ApiErr::bad("That schedule doesn't fit launchd");
+    let mut out = serde_json::Map::new();
+    for (k, v) in s.as_object().ok_or_else(bad)? {
+        match k.as_str() {
+            "StartInterval" => { out.insert(k.clone(), json!(v.as_u64().filter(|n| *n > 0).ok_or_else(bad)?)); }
+            "RunAtLoad" if *v == json!(true) => { out.insert(k.clone(), v.clone()); }
+            "StartCalendarInterval" => {
+                for (ck, cv) in v.as_object().ok_or_else(bad)? {
+                    let max = match ck.as_str() { "Minute" => 59, "Hour" => 23, "Day" => 31, "Weekday" => 7, "Month" => 12, _ => return Err(bad()) };
+                    if cv.as_u64().is_none_or(|n| n > max) { return Err(bad()); }
+                }
+                out.insert(k.clone(), v.clone());
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if out.is_empty() { Err(bad()) } else { Ok(out) }
+}
+
+fn cron_expr(s: &Value) -> ApiResult<String> {
+    let e = s.as_str().unwrap_or("").trim();
+    if e.is_empty() { return Err(ApiErr::bad("Enter a cron expression")); }
+    let ok = if e.starts_with('@') { matches!(e, "@reboot" | "@hourly" | "@daily" | "@midnight" | "@weekly" | "@monthly" | "@yearly" | "@annually") }
+        else { let f: Vec<_> = e.split_whitespace().collect(); f.len() == 5 && f.iter().all(|x| x.chars().all(|c| c.is_ascii_alphanumeric() || "*/,-".contains(c))) };
+    if ok { Ok(e.split_whitespace().collect::<Vec<_>>().join(" ")) } else { Err(ApiErr::bad("That isn't a cron schedule")) }
+}
+
+/// Copy `bytes` to <data>/jobs-backup/<key>.<ns>.bak and keep the newest KEEP for that key
+pub fn backup(data: &Path, key: &str, bytes: &[u8]) -> ApiResult<()> {
+    let dir = data.join("jobs-backup");
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let mut ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let name = |ns: u128| dir.join(format!("{key}.{ns:020}.bak"));
+    while name(ns).exists() { ns += 1; }
+    std::fs::write(name(ns), bytes).map_err(io)?;
+    let mut old: Vec<_> = std::fs::read_dir(&dir).map_err(io)?.flatten().map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(key)?.strip_prefix('.')?.strip_suffix(".bak"))
+            .is_some_and(|t| t.len() == 20 && t.bytes().all(|b| b.is_ascii_digit()))).collect();
+    old.sort();
+    for p in &old[..old.len().saturating_sub(KEEP)] { let _ = std::fs::remove_file(p); }
+    Ok(())
+}
+
+fn domain() -> String { format!("gui/{}", unsafe { libc::getuid() }) }
+
+impl Jobs {
+    fn job(&self, p: &Value) -> ApiResult<Value> {
+        let id = p["id"].as_str().unwrap_or("");
+        self.last.lock().unwrap().iter().find(|j| j["id"] == id).cloned().ok_or_else(|| super::gone("That job is gone"))
+    }
+
+    /// The one gate for a plist path: only a user job, only a file directly in <home>/Library/LaunchAgents
+    /// once symlinks and `..` are resolved. Returns the resolved path
+    fn guard(&self, scope: &str, path: &Path) -> ApiResult<PathBuf> {
+        let refuse = || ApiErr::new(403, "DevDock only changes your own LaunchAgents");
+        if scope != "user" { return Err(refuse()); }
+        let root = self.home.join("Library/LaunchAgents").canonicalize().map_err(|_| refuse())?;
+        let name = path.file_name().filter(|n| n.to_str().is_some_and(|n| n.ends_with(".plist"))).ok_or_else(refuse)?;
+        let parent = path.parent().ok_or_else(refuse)?.canonicalize().map_err(|_| refuse())?;
+        let real = if path.symlink_metadata().is_ok() { path.canonicalize().map_err(|_| refuse())? } else { parent.join(name) };
+        if parent != root || real.parent() != Some(root.as_path()) { return Err(refuse()); }
+        Ok(real)
+    }
+
+    /// The shared write: every plist write (Some) or removal (None) goes through here
+    fn write(&self, scope: &str, path: &Path, bytes: Option<&[u8]>) -> ApiResult<()> {
+        let real = self.guard(scope, path)?;
+        match bytes { Some(b) => std::fs::write(&real, b), None => std::fs::remove_file(&real) }.map_err(io)
+    }
+
+    /// A plist dict written as XML by `plutil -convert xml1`, through the same guard
+    fn write_plist(&self, path: &Path, d: &serde_json::Map<String, Value>) -> ApiResult<()> {
+        let real = self.guard("user", path)?;
+        let text = serde_json::to_string(d).map_err(|e| ApiErr::new(500, e.to_string()))?;
+        self.call(PLUTIL, &["-convert", "xml1", "-o", &real.to_string_lossy(), "-"], Some(&text)).map(|_| ())
+    }
+
+    fn call(&self, file: &str, args: &[&str], stdin: Option<&str>) -> ApiResult<Out> { checked(file, args, (self.runner)(file, args, stdin)) }
+
+    /// Is the job in launchd right now (not what the last scan saw), and is it running
+    fn live(&self, label: &str) -> (bool, bool) {
+        let o = (self.runner)(LAUNCHCTL, &["print", &format!("{}/{label}", domain())], None);
+        (o.code == 0, o.code == 0 && o.stdout.contains("state = running"))
+    }
+
+    /// bootout, where a job that's already gone counts as done
+    fn stop(&self, label: &str) -> ApiResult<()> {
+        match self.unload(label) {
+            Err(e) if e.msg.contains("No such process") || e.msg.contains("not found") || e.msg.contains("Could not find") => Ok(()),
+            r => r,
+        }
+    }
+}
+
+fn checked(file: &str, args: &[&str], o: Out) -> ApiResult<Out> {
+    {
+        if o.code == 0 { return Ok(o); }
+        let why = if o.stderr.trim().is_empty() { o.stdout.trim() } else { o.stderr.trim() };
+        Err(ApiErr::new(500, format!("{} {} failed: {why}", Path::new(file).file_name().unwrap_or_default().to_string_lossy(), args.first().unwrap_or(&""))))
+    }
+}
+
+impl Jobs {
+
+    fn lint(&self, path: &Path) -> ApiResult<()> { self.call(PLUTIL, &["-lint", &path.to_string_lossy()], None).map(|_| ()) }
+
+    fn load(&self, path: &Path) -> ApiResult<()> {
+        self.lint(path)?;
+        self.call(LAUNCHCTL, &["bootstrap", &domain(), &path.to_string_lossy()], None).map(|_| ())
+    }
+
+    fn unload(&self, label: &str) -> ApiResult<()> { self.call(LAUNCHCTL, &["bootout", &format!("{}/{label}", domain())], None).map(|_| ()) }
+
+    /// A launchd row DevDock may change: (label, plist path)
+    fn user_job(&self, j: &Value) -> ApiResult<(String, PathBuf)> {
+        let label = j["label"].as_str().unwrap_or("");
+        if j["kind"] != "launchd" || j["scope"] != "user" { return Err(ApiErr::new(403, "DevDock only changes your own LaunchAgents")); }
+        if !valid_label(label) { return Err(ApiErr::bad("That label has characters DevDock won't pass to launchctl")); }
+        // the file guard runs where a file is written (create, save, delete), not here
+        Ok((label.to_string(), PathBuf::from(j["path"].as_str().unwrap_or(""))))
+    }
+
+    fn crontab(&self) -> ApiResult<String> {
+        let o = (self.runner)(CRONTAB, &["-l"], None);
+        // a user with no crontab yet: start from empty
+        if o.code == 0 { Ok(o.stdout) } else if o.stderr.contains("no crontab") { Ok(String::new()) } else { checked(CRONTAB, &["-l"], o).map(|o| o.stdout) }
+    }
+
+    fn set_crontab(&self, data: &Path, old: &str, new: &str) -> ApiResult<Value> {
+        backup(data, "cron.crontab", old.as_bytes())?;
+        self.call(CRONTAB, &["-"], Some(new)).map(|_| json!({}))
+    }
+
+    /// Rewrite the one crontab line behind row `id`; every other byte stays. `f` gets the line
+    /// (without its newline) and returns its replacement, or None to drop it
+    fn edit_cron(&self, data: &Path, id: &str, f: impl FnOnce(&str) -> String, drop: bool) -> ApiResult<Value> {
+        let _g = self.cron_lock.lock().unwrap();
+        let old = self.crontab()?;
+        let (mut out, mut f) = (String::with_capacity(old.len()), Some(f));
+        for (i, raw) in old.split_inclusive('\n').enumerate() {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line); // a CRLF ending stays as it was
+            match f.take_if(|_| cron_row(i, line).is_some_and(|r| r["id"] == id)) {
+                Some(f) if !drop => { out += &f(line); out += &raw[line.len()..]; }
+                Some(_) => {}
+                None => out += raw,
+            }
+        }
+        if f.is_some() { return Err(super::gone("The crontab changed: refresh and try again")); }
+        self.set_crontab(data, &old, &out)
+    }
+
+    pub fn create(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let cmd = command(p)?;
+        match p["scheduler"].as_str() {
+            Some("launchd") => {
+                let label = p["label"].as_str().unwrap_or("").trim();
+                if !valid_label(label) { return Err(ApiErr::bad("A label takes letters, digits, dots, dashes and underscores")); }
+                let mut d = serde_json::Map::new();
+                d.insert("Label".into(), json!(label));
+                d.insert("ProgramArguments".into(), json!(["/bin/sh", "-c", cmd]));
+                d.extend(launchd_schedule(&p["schedule"])?);
+                let dir = self.home.join("Library/LaunchAgents");
+                std::fs::create_dir_all(&dir).map_err(io)?;
+                let path = dir.join(format!("{label}.plist"));
+                if path.symlink_metadata().is_ok() { return Err(ApiErr::bad("A job with that label exists")); }
+                self.write_plist(&path, &d)?;
+                // clear a disabled override an old job with this label left behind
+                let target = format!("{}/{label}", domain());
+                // a plist launchd won't take is no use on disk
+                if let Err(e) = self.call(LAUNCHCTL, &["enable", &target], None).and_then(|_| self.load(&path)) { let _ = self.write("user", &path, None); return Err(e); }
+                Ok(json!({}))
+            }
+            Some("cron") => {
+                let line = format!("{} {}\n", cron_expr(&p["schedule"])?, cron_cmd(&cmd));
+                let _g = self.cron_lock.lock().unwrap();
+                let old = self.crontab()?;
+                let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+                self.set_crontab(data, &old, &format!("{old}{sep}{line}"))
+            }
+            _ => Err(ApiErr::bad("Pick launchd or cron")),
+        }
+    }
+
+    /// Change a job's command and schedule (a null schedule keeps it). The label stays: it names the plist
+    pub fn save(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let j = self.job(p)?;
+        if p["command"].is_null() && p["schedule"].is_null() { return Ok(json!({ "message": "Nothing changed" })); }
+        if j["kind"] == "cron" {
+            // no command sent: it didn't change, so its text stays byte for byte
+            let cmd = if p["command"].is_null() { None } else { Some(cron_cmd(&command(p)?)) };
+            let when = if p["schedule"].is_null() { j["schedule"]["cron"].as_str().unwrap_or("").to_string() } else { cron_expr(&p["schedule"])? };
+            let off = if j["loaded"] == false { OFF } else { "" };
+            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| format!("{off}{when} {}", cmd.unwrap_or_else(|| cron_split(l).1.to_string())), false);
+        }
+        let (label, path) = self.user_job(&j)?;
+        let path = self.guard("user", &path)?;
+        let cur = std::fs::read(&path).map_err(io)?;
+        let conv = (self.runner)(PLUTIL, &["-convert", "json", "-o", "-", &path.to_string_lossy()], None);
+        let mut d: serde_json::Map<String, Value> = serde_json::from_str(&conv.stdout).ok().filter(|_| conv.code == 0)
+            .ok_or_else(|| ApiErr::bad("This plist holds dates or data DevDock can't edit"))?;
+        // only a DevDock-made /bin/sh -c job takes a new command; any other argv stays as it is
+        if !p["command"].is_null() {
+            let sh = d.get("Program").is_none() && d.get("ProgramArguments").and_then(|a| a.as_array()).is_some_and(|a| a.len() == 3 && a[0] == "/bin/sh" && a[1] == "-c");
+            if !sh { return Err(ApiErr::bad("Only a job running /bin/sh -c can have its command edited here")); }
+            d.insert("ProgramArguments".into(), json!(["/bin/sh", "-c", command(p)?]));
+        }
+        if !p["schedule"].is_null() {
+            let s = launchd_schedule(&p["schedule"])?;
+            for k in ["StartInterval", "StartCalendarInterval", "RunAtLoad"] { d.remove(k); }
+            d.extend(s);
+        }
+        backup(data, &format!("launchd.{label}"), &cur)?;
+        let loaded = self.live(&label).0;
+        if loaded { self.stop(&label)?; }
+        if let Err(e) = self.write_plist(&path, &d) {
+            // the old plist may be half-written: put it back, then load it again
+            let _ = self.write("user", &path, Some(&cur));
+            if loaded { let _ = self.load(&path); }
+            return Err(e);
+        }
+        if let Err(e) = if loaded { self.load(&path) } else { self.lint(&path) } {
+            // put the old plist back as it was
+            self.write("user", &path, Some(&cur))?;
+            if loaded { let _ = self.load(&path); }
+            return Err(e);
+        }
+        Ok(json!({}))
+    }
+
+    pub fn toggle(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let j = self.job(p)?;
+        let on = p["enable"].as_bool().ok_or_else(|| ApiErr::bad("Say enable true or false"))?;
+        if j["kind"] == "cron" {
+            return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| match l.trim_start().strip_prefix(OFF) {
+                Some(rest) if on => rest.to_string(),
+                None if !on => format!("{OFF}{l}"),
+                _ => l.to_string(),
+            }, false);
+        }
+        let (label, path) = self.user_job(&j)?;
+        // enable/disable also flip launchd's override so the choice survives a login
+        let target = format!("{}/{label}", domain());
+        let loaded = self.live(&label).0;
+        if on { self.call(LAUNCHCTL, &["enable", &target], None)?; if !loaded { self.load(&path)?; } }
+        else { if loaded { self.stop(&label)?; } self.call(LAUNCHCTL, &["disable", &target], None)?; }
+        Ok(json!({}))
+    }
+
+    pub fn delete(&self, data: &Path, p: &Value) -> ApiResult<Value> {
+        let j = self.job(p)?;
+        if j["kind"] == "cron" { return self.edit_cron(data, j["id"].as_str().unwrap_or(""), |l| l.to_string(), true); }
+        let (label, path) = self.user_job(&j)?;
+        let path = self.guard("user", &path)?;
+        backup(data, &format!("launchd.{label}"), &std::fs::read(&path).map_err(io)?)?;
+        if j["loaded"] == true { self.stop(&label)?; }
+        self.write("user", &path, None)?;
+        // no disabled override left for a future job with this label
+        let _ = self.call(LAUNCHCTL, &["enable", &format!("{}/{label}", domain())], None);
+        Ok(json!({}))
+    }
+
+    pub fn run_now(&self, _: &Path, p: &Value) -> ApiResult<Value> {
+        let (label, _) = self.user_job(&self.job(p)?)?;
+        if self.live(&label).1 { return Err(ApiErr::bad("Already running")); }
+        self.call(LAUNCHCTL, &["kickstart", &format!("{}/{label}", domain())], None).map(|_| json!({}))
     }
 }
 
@@ -192,5 +537,150 @@ mod tests {
         let j = jobs.iter().find(|j| j["scope"] == "user").unwrap();
         assert_eq!((j["label"].clone(), j["schedule"]["interval"].clone(), j["loaded"].clone()), (json!("com.t"), json!(60), json!(false)));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    use std::sync::Arc;
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A Jobs with a temp home and a fake runner: it records every call, keeps the "crontab" in memory
+    /// and answers `plutil -convert json` with `plist`. Nothing real is run or written
+    fn fake(tag: &str, crontab: &str, plist: &str) -> (Jobs, PathBuf, Calls, Arc<Mutex<String>>) {
+        let root = std::env::temp_dir().join(format!("jobs-w-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home/Library/LaunchAgents")).unwrap();
+        let (calls, cron): (Calls, _) = (Default::default(), Arc::new(Mutex::new(crontab.to_string())));
+        let (c, t, plist, up) = (calls.clone(), cron.clone(), plist.to_string(), Mutex::new(false));
+        let runner: Runner = Box::new(move |file, args, stdin| {
+            c.lock().unwrap().push(format!("{file} {}", args.join(" ")));
+            let ok = |s: &str| Out { code: 0, stdout: s.into(), stderr: String::new() };
+            match (file, args.first().copied()) {
+                (CRONTAB, Some("-l")) => ok(&t.lock().unwrap()),
+                (CRONTAB, Some("-")) => { *t.lock().unwrap() = stdin.unwrap().into(); ok("") }
+                (PLUTIL, Some("-convert")) if args[1] == "xml1" => { std::fs::write(args[3], stdin.unwrap()).unwrap(); ok("") }
+                (PLUTIL, Some("-convert")) => ok(&plist),
+                // launchd as a flag: bootstrap loads, bootout unloads, print sees it
+                (LAUNCHCTL, Some("bootstrap")) => { *up.lock().unwrap() = true; ok("") }
+                (LAUNCHCTL, Some("bootout")) => { *up.lock().unwrap() = false; ok("") }
+                (LAUNCHCTL, Some("print")) if !*up.lock().unwrap() => Out { code: 113, stdout: String::new(), stderr: "Could not find service".into() },
+                _ => ok(""),
+            }
+        });
+        let home = root.join("home").canonicalize().unwrap();
+        (Jobs { last: Default::default(), plists: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+    }
+
+    fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }
+
+    #[test]
+    fn launchd_create_save_toggle_run_delete() {
+        let (j, data, calls, _) = fake("ld", "", r#"{"Label":"com.t.a","ProgramArguments":["/bin/sh","-c","echo hi"],"StartInterval":300,"EnvironmentVariables":{"A":"1"}}"#);
+        let (d, path) = (domain(), j.home.join("Library/LaunchAgents/com.t.a.plist"));
+        let ps = path.to_string_lossy().into_owned();
+        j.create(&data, &json!({ "scheduler": "launchd", "label": "com.t.a", "command": "echo hi", "schedule": { "StartInterval": 300 } })).unwrap();
+        let on_disk = || serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk(), json!({ "Label": "com.t.a", "ProgramArguments": ["/bin/sh", "-c", "echo hi"], "StartInterval": 300 }));
+        let xml1 = format!("{PLUTIL} -convert xml1 -o {ps} -");
+        assert_eq!(*calls.lock().unwrap(), [xml1.clone(), format!("{LAUNCHCTL} enable {d}/com.t.a"), format!("{PLUTIL} -lint {ps}"), format!("{LAUNCHCTL} bootstrap {d} {ps}")]);
+        assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "com.t.a", "command": "x", "schedule": { "RunAtLoad": true } })).is_err(), "no overwrite");
+
+        let list = parse_list("PID\tStatus\tLabel\n-\t0\tcom.t.a\n");
+        let row = launchd_job(&json!({ "Label": "com.t.a", "ProgramArguments": ["/bin/sh", "-c", "echo hi"] }), &ps, "user", &list);
+        let id = row["id"].clone();
+        *j.last.lock().unwrap() = vec![row];
+        calls.lock().unwrap().clear();
+        j.save(&data, &json!({ "id": id, "command": "echo bye", "schedule": { "RunAtLoad": true } })).unwrap();
+        assert_eq!(on_disk(), json!({ "Label": "com.t.a", "ProgramArguments": ["/bin/sh", "-c", "echo bye"], "RunAtLoad": true, "EnvironmentVariables": { "A": "1" } }));
+        assert_eq!(*calls.lock().unwrap(), [format!("{PLUTIL} -convert json -o - {ps}"), format!("{LAUNCHCTL} print {d}/com.t.a"), format!("{LAUNCHCTL} bootout {d}/com.t.a"), xml1.clone(), format!("{PLUTIL} -lint {ps}"), format!("{LAUNCHCTL} bootstrap {d} {ps}")]);
+        assert_eq!(backups(&data), 1);
+
+        calls.lock().unwrap().clear();
+        assert_eq!(j.save(&data, &json!({ "id": id })).unwrap()["message"], "Nothing changed");
+        assert!(calls.lock().unwrap().is_empty());
+        j.toggle(&data, &json!({ "id": id, "enable": false })).unwrap();
+        j.toggle(&data, &json!({ "id": id, "enable": true })).unwrap();
+        j.run_now(&data, &json!({ "id": id })).unwrap();
+        j.delete(&data, &json!({ "id": id })).unwrap();
+        let print = format!("{LAUNCHCTL} print {d}/com.t.a");
+        assert_eq!(*calls.lock().unwrap(), [print.clone(), format!("{LAUNCHCTL} bootout {d}/com.t.a"), format!("{LAUNCHCTL} disable {d}/com.t.a"),
+            print.clone(), format!("{LAUNCHCTL} enable {d}/com.t.a"), format!("{PLUTIL} -lint {ps}"), format!("{LAUNCHCTL} bootstrap {d} {ps}"),
+            print.clone(), format!("{LAUNCHCTL} kickstart {d}/com.t.a"), format!("{LAUNCHCTL} bootout {d}/com.t.a"), format!("{LAUNCHCTL} enable {d}/com.t.a")]);
+        assert!(!path.exists());
+        assert_eq!(backups(&data), 2);
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn writes_outside_launch_agents_are_refused() {
+        let (j, data, calls, _) = fake("guard", "", "{}");
+        let la = j.home.join("Library/LaunchAgents");
+        let outside = j.home.join("evil.plist");
+        assert!(j.write("user", &la.join("../../evil.plist"), Some(b"x")).is_err());
+        assert!(j.write("user", &outside, Some(b"x")).is_err());
+        assert!(j.write("system-agent", &la.join("ok.plist"), Some(b"x")).is_err(), "scope must be user");
+        assert!(j.write("user", Path::new("/Library/LaunchAgents/x.plist"), None).is_err());
+        std::fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, la.join("link.plist")).unwrap();
+        assert!(j.write("user", &la.join("link.plist"), Some(b"x")).is_err(), "a symlink out is refused");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        // a row pointing outside, a system row and a bad label never reach the runner
+        let list = HashMap::new();
+        *j.last.lock().unwrap() = vec![launchd_job(&json!({ "Label": "a" }), &outside.to_string_lossy(), "user", &list),
+            launchd_job(&json!({ "Label": "b" }), "/Library/LaunchAgents/b.plist", "system-agent", &list)];
+        let rows = j.last.lock().unwrap().clone();
+        for r in rows { assert!(j.delete(&data, &json!({ "id": r["id"] })).is_err()); }
+        assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "../x", "command": "x", "schedule": { "RunAtLoad": true } })).is_err());
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(valid_label("com.a-b_c.1") && !valid_label("a b") && !valid_label("a/b") && !valid_label(""));
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn backups_keep_the_newest_ten_per_job() {
+        let data = std::env::temp_dir().join(format!("jobs-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        for i in 0..12 { backup(&data, "com.t", format!("v{i}").as_bytes()).unwrap(); }
+        backup(&data, "com.t.other", b"x").unwrap();
+        let mut kept: Vec<_> = std::fs::read_dir(data.join("jobs-backup")).unwrap().flatten().map(|e| e.path())
+            .filter(|p| !p.to_string_lossy().contains("other")).collect();
+        kept.sort();
+        assert_eq!(kept.len(), 10);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "v2");
+        assert_eq!(std::fs::read_dir(data.join("jobs-backup")).unwrap().count(), 11, "another job's backup stays");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn cron_edits_keep_every_other_line() {
+        let orig = "MAILTO=\"\"\n# my notes   \n*/5 * * * *  /usr/bin/true  --flag\r\n\n@daily ~/bin/clean.sh";
+        let (j, data, calls, cron) = fake("cron", orig, "");
+        let scan = |j: &Jobs, t: &str| { let r = parse_crontab(t); *j.last.lock().unwrap() = r.clone(); r };
+        let rows = scan(&j, orig);
+        j.toggle(&data, &json!({ "id": rows[0]["id"], "enable": false })).unwrap();
+        let off = cron.lock().unwrap().clone();
+        assert_eq!(off, orig.replace("*/5", &format!("{OFF}*/5")));
+        let rows = scan(&j, &off);
+        assert_eq!((rows.len(), rows[0]["loaded"].clone()), (2, json!(false)));
+        j.toggle(&data, &json!({ "id": rows[0]["id"], "enable": true })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), orig, "uncomment gives back the exact text");
+
+        let rows = scan(&j, orig);
+        j.save(&data, &json!({ "id": rows[0]["id"], "schedule": "*/10 * * * *" })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), orig.replace("*/5 * * * *  /usr/bin/true  --flag", "*/10 * * * * /usr/bin/true  --flag"), "unchanged command keeps its text");
+        *cron.lock().unwrap() = orig.into();
+        j.save(&data, &json!({ "id": rows[1]["id"], "command": "~/bin/sweep.sh", "schedule": "0 4 * * 1" })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), orig.replace("@daily ~/bin/clean.sh", "0 4 * * 1 ~/bin/sweep.sh"));
+        let t = cron.lock().unwrap().clone();
+        let rows = scan(&j, &t);
+        j.delete(&data, &json!({ "id": rows[0]["id"] })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), t.replace("*/5 * * * *  /usr/bin/true  --flag\r\n", ""));
+        let t = cron.lock().unwrap().clone();
+        j.create(&data, &json!({ "scheduler": "cron", "command": "date +%F", "schedule": "@reboot" })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), format!("{t}\n@reboot date +\\%F\n"));
+        assert_eq!(parse_crontab(&cron.lock().unwrap()).last().unwrap()["program"], "date +%F", "shown unescaped");
+        assert!(j.create(&data, &json!({ "scheduler": "cron", "command": "x", "schedule": "* * *" })).is_err());
+        assert_eq!(backups(&data), 6);
+        assert!(calls.lock().unwrap().iter().all(|c| c.starts_with(CRONTAB)));
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 }

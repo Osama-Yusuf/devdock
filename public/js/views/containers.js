@@ -217,10 +217,14 @@
   const cache = new Map();
   const cacheKey = t => `${t}:${page.context}/${t === 'nodes' ? '' : `${page.namespace}/`}`;
   const cur = () => { const key = cacheKey(kind), c = cache.get(key); if (c) { cache.delete(key); cache.set(key, c); } return c; };
+  const failed = new Map(); // context -> the title of its last failed fetch, this session only
   function remember(r) {
-    const key = `${r.kind}:${r.context}/${r.kind === 'nodes' ? '' : `${r.namespace}/`}`;
+    const key = `${r.kind}:${r.context}/${r.kind === 'nodes' ? '' : `${r.namespace}/`}`, old = cache.get(key);
+    const f = r.fail || (r.rowsError ? { kind: 'other', title: 'kubectl failed', detail: r.rowsError, hint: '', raw: r.rowsError } : null);
+    if (f && !['forbidden', 'notfound'].includes(f.kind)) failed.set(r.context, f.title); else if (!f) failed.delete(r.context);
     cache.delete(key);
-    cache.set(key, { rows: r.rows || [], truncated: r.truncated, rowsError: r.rowsError, at: r.at });
+    // a failed refresh keeps the rows it had, shown stale under a slim banner
+    cache.set(key, f && old?.rows.length ? { ...old, fail: f } : { rows: r.rows || [], truncated: r.truncated, fail: f, at: r.at });
     while (cache.size > 30) cache.delete(cache.keys().next().value);
   }
   // a type opened again refetches only when its rows are over a minute old; Refresh always does
@@ -229,6 +233,7 @@
   async function fetchK8s(extra = {}) {
     const want = { kind, context: page.context, namespace: page.namespace, ...extra };
     pending++; view.querySelector?.('.k8s-refresh')?.classList?.add('spinning');
+    if (!ss && cur()?.fail) render(); // Retry spins and disables until the answer
     let r;
     try { r = await sourceAction('k8s', 'fetch', want, () => {}); } finally { pending--; }
     if (r?.kind) {
@@ -306,7 +311,7 @@
   }
   function ssPaint() {
     const ul = ss.root.querySelector('ul');
-    ul.innerHTML = ss.items.length ? ss.items.map((x, n) => `<li role="option" data-n="${n}" aria-selected="${x.v === ss.cur}" class="${n === ss.i ? 'active' : ''}">${CHECK}<span class="trunc">${esc(x.label)}</span></li>`).join('') : '<li class="ssel-none">No matches</li>';
+    ul.innerHTML = ss.items.length ? ss.items.map((x, n) => `<li role="option" data-n="${n}" aria-selected="${x.v === ss.cur}" class="${n === ss.i ? 'active' : ''}"${ss.name === 'context' && failed.has(x.v) ? ` title="${esc(failed.get(x.v))}"` : ''}>${CHECK}<span class="trunc">${esc(x.label)}</span>${ss.name === 'context' && failed.has(x.v) ? '<span class="k8s-dot" aria-label="Last fetch failed"></span>' : ''}</li>`).join('') : '<li class="ssel-none">No matches</li>';
     ul.children[ss.i]?.scrollIntoView?.({ block: 'nearest' });
   }
   function ssClose() {
@@ -418,7 +423,39 @@
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
       <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
-      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && !c.rowsError ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
+      <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && c.rows.length + !c.fail ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
+
+  // ── a failed kubectl, drawn: an icon per kind, what happened, what to do, the raw stderr on demand ──
+  const FICON = {
+    network: '<path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/>',
+    timeout: '<path d="M5 22h14M5 2h14M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>',
+    auth: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="M11.4 11.6 21 2M16 7l3 3M18.5 4.5l2 2"/>',
+    forbidden: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    config: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+    notfound: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+    other: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  };
+  // no automatic retries: Retry is one more fetch, and it spins and disables until that answers
+  const retryBtn = (cls = 'btn-primary', act = 'onclick="DevDockViews.containers.refreshK8s()"') =>
+    `<button class="${cls} k8s-retry${pending ? ' spinning' : ''}" ${act}${pending ? ' disabled' : ''}>${refreshIcon}Retry</button>`;
+  function errCard(f, compact = false) {
+    const login = !compact && f.kind === 'auth' && (kv().contexts || []).find(c => c.name === page.context)?.login;
+    const title = f.kind === 'forbidden' && !compact ? `You don't have access to ${KLABEL[kind]}${kind === 'nodes' ? '' : ` in ${page.namespace}`}` : f.title;
+    const acts = [
+      compact ? retryBtn('bulk-btn', 'data-kd="refresh"') : retryBtn(),
+      !compact && f.kind !== 'forbidden' && (kv().contexts || []).length > 1 && '<button class="bulk-btn" onclick="DevDockViews.containers.pickContext()">Switch context</button>',
+      login && `<button class="bulk-btn" onclick="copyText(this.dataset.v, 'Login command')" data-v="${esc(login)}">${ICON.copy}Copy login command</button>`,
+    ].filter(Boolean).join('');
+    return `<section class="k8s-fail k8s-fail-${esc(f.kind)}${compact ? ' compact' : ''}" role="alert">
+      <div class="k8s-fail-icon">${svg(FICON[f.kind] || FICON.other, compact ? 18 : 24)}</div>
+      <h3>${esc(title)}</h3>
+      <p class="k8s-fail-detail" title="${esc(f.detail)}">${esc(f.kind === 'forbidden' && !compact ? 'Other types and namespaces still work.' : f.detail)}</p>
+      ${f.hint ? `<p class="k8s-fail-hint">${esc(f.hint)}</p>` : ''}
+      <div class="k8s-fail-acts">${acts}</div>
+      ${f.raw ? `<details class="k8s-fail-raw"><summary>Show details</summary><pre>${esc(f.raw)}</pre><button class="link-btn" onclick="copyText(this.dataset.v, 'Error')" data-v="${esc(f.raw)}">Copy</button></details>` : ''}
+    </section>`;
+  }
+  function pickContext() { const root = view.querySelector?.('[data-ssel="context"]'); if (root) ssOpen(root); }
 
   function renderK8s(stats, tools) {
     const k = kv();
@@ -436,15 +473,16 @@
     // an open picker stays as it is: only the table below it changes
     const keep = ss && view.querySelector?.('.k8s-body');
     const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body">${body}</div>`; };
-    const errors = [...new Set([k.error, c?.rowsError].filter(Boolean))];
-    const banner = errors.length ? `<div class="k8s-error" role="alert">${errors.map(esc).join('<br>')}</div>` : '';
-    if (!c) return show(banner || skeleton());
+    if (k.error && !k.contexts?.length) return show(errCard({ kind: 'config', title: 'Kubeconfig problem', detail: k.error, hint: 'Check ~/.kube/config (or KUBECONFIG).', raw: k.error }));
+    if (!c) return show(skeleton());
+    if (c.fail && !c.rows.length) return show(errCard(c.fail));
     const q = searchInput.value.trim().toLowerCase();
     c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
     const rows = c.prepped.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, c.rows.length);
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
-    show(`${banner}${c.rowsError ? '' : kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}`);
+    const stale = c.fail ? `<div class="k8s-stale" role="status">${svg(FICON[c.fail.kind] || FICON.other, 13)}<span class="trunc">Showing data from ${esc(timeAgo(c.at))} · couldn't refresh: ${esc(c.fail.title)}</span>${retryBtn('link-btn')}</div>` : '';
+    show(`${stale}<div class="${c.fail ? 'k8s-dim' : ''}">${kTable(kind, rows, `k8s:${cacheKey(kind)}`, q ? 'No matches' : `No ${KLABEL[kind].toLowerCase()} ${where}`)}</div>`);
   }
 
 
@@ -723,7 +761,7 @@
     let error;
     const r = await sourceAction('k8s', 'object', body, e => { error = e; });
     if (det !== d || d.req[tab] !== token) return;
-    d.data[tab] = r ? (r.error ? { error: r.error } : r) : { error: error || 'Failed' };
+    d.data[tab] = r ? (r.error ? { error: r.error, fail: r.fail } : r) : { error: error || 'Failed' };
     // the overview names the containers: a logs tab with none picked takes the first
     if (tab === 'overview' && !d.container && d.kind === 'pods') {
       d.container = containersOf(r?.object)[0]?.name || '';
@@ -774,7 +812,7 @@
       <label class="k8s-chk"><input type="checkbox" data-kd="wrap"${d.wrap ? ' checked' : ''}> Wrap</label>
       <input class="k8s-logq" data-kd="q" placeholder="Filter lines…" value="${esc(d.q)}" spellcheck="false">
       <button class="bulk-btn" data-kd="copy">Copy</button></div>` : '';
-    const body = r.loading ? skeleton() : r.error ? `<div class="k8s-error" role="alert">${esc(r.error)}</div>`
+    const body = r.loading ? skeleton() : r.error ? errCard(r.fail || { kind: 'other', title: `Couldn't load ${DLABEL[d.tab]}`, detail: r.error, hint: '', raw: r.error }, true)
       : d.tab === 'overview' ? overviewHTML(r)
       : `<pre class="k8s-pre${d.wrap || d.tab !== 'logs' ? ' wrap' : ''}">${esc((d.tab === 'logs' ? logLines(r.text, d.q) : [r.text || '']).join('\n'))}</pre>`;
     view.html = `<div class="k8s-detail"><div class="subbar k8s-bar"><button class="bulk-btn" data-kd="back" title="Back (Esc)">← Back</button>
@@ -842,7 +880,7 @@
     leave() { det = null; cleanupOpen = false; probed = false; opened = false; ssClose(); },
     setMode(m) { ssClose(); det = null; state.mode = m; save(); if (m !== 'k8s') opened = false; render(); },
     k8sMode: () => state.mode === 'k8s',
-    refreshK8s, comboFilter, setKind, setGroup,
+    refreshK8s, pickContext, comboFilter, setKind, setGroup,
     render, act, prune, toggleCleanup, removeMatching, pick, bulk, stack, openCompose, shell, locate,
     setTab(t) { state.tab = t; save(); render(); },
     setFilter(f) { state.filter[state.tab] = f; save(); render(); },

@@ -1634,7 +1634,7 @@ test('arrows move tab focus; keyboard activation keeps focus in the tablist over
 test('Storage volume picker: shown with one disk, boot-only panes hide on another, unmount falls back', async () => {
   const { context, document, replies } = dashboard();
   const boot = { name: 'Boot', path: '/', total: 100, free: 40, boot: true };
-  const ext = { name: 'Backup', path: '/Volumes/Backup', total: 50, free: 10, removable: true };
+  const ext = { name: 'Backup', path: '/Volumes/Backup', total: 50, free: 10, removable: true, kind: 'removable' };
   const storage = { scan: { at: 1 }, disk: { total: 100, free: 40, data: 50 }, vol: { path: '', scan: {} } };
   replies.set('/api/sources/storage/volumes', [boot]);
   context.DevDock.sourceData.storage = storage;
@@ -1649,7 +1649,7 @@ test('Storage volume picker: shown with one disk, boot-only panes hide on anothe
   root.dispatchEvent({ type: 'click', target: root.querySelector('#stPanes [data-v="clean"]') });
   const pane = v => root.querySelector(`#stPanes [data-v="${v}"]`);
   assert.equal(picker.hidden, false, 'one disk: the picker still shows');
-  assert.match(picker.dataset.opts, /Boot · Internal · /);
+  assert.match(picker.dataset.opts, /Boot · Internal</);
   assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Boot/);
   replies.set('/api/sources/storage/volumes', [boot, ext]);
   context.DevDockViews.storage.render();

@@ -39,10 +39,12 @@
   }
   // the disk picker: every listed disk with its kind and free/total, shown even with one disk
   const VOL_KIND = { startup: 'Internal', internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network' };
-  const volKind = v => v.removable ? 'removable' : v.kind || (v.boot ? 'startup' : 'external');
+  const volKind = v => v.kind || (v.boot ? 'internal' : 'external');
   const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext' })[volKind(v)] || 'disk';
   const volOptions = (list, current, fmt, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
-    `<option value="${esc(v.path)}"${v.path === current ? ' selected' : ''}>${esc(v.name)} · ${VOL_KIND[volKind(v)] || 'External'}${v.total ? ` · ${fmt(v.free)} free of ${fmt(v.total)}` : ''}</option>`).join('');
+    `<option value="${esc(v.path)}"${v.path === current ? ' selected' : ''}>${esc(v.name)} · ${VOL_KIND[volKind(v)] || 'External'}</option>`).join('');
+  // free/total sits beside the picker, so a refresh never rewrites an open list
+  const volSpace = (v, fmt) => v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
   const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
   // snapshots and purgeable space as their own lines; anything estimated says "about"
   function systemLines(s, fmt) {
@@ -54,12 +56,12 @@
   }
   // folders skipped without Full Disk Access: a count, never a silent 0
   // hidden after "Not now", and after Grant until the next scan
-  const accessCount = (s, choice) => s.fda !== false || choice === '1' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
-  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volIcon, systemLines, accessCount }); return; }
+  const accessCount = (s, choice) => s.fda !== false || choice === 'no' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
+  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volIcon, volSpace, systemLines, accessCount }); return; }
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
-  let vol = null, vols = [], volsAt = 0;
+  let vol = null, vols = [], volsAt = 0, fdaSession = null;
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
     if (!v) return s;
@@ -478,7 +480,7 @@
       <div class="st-hero">
         <div class="st-gauge"><svg viewBox="0 0 120 120"><defs><linearGradient id="stGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs><g id="stGauge"></g></svg><div class="st-gauge-mid"><b id="stFree">…</b><span id="stOf"></span></div></div>
         <div class="st-hero-main">
-          <label class="st-vol-wrap"><span id="stVolIcon"></span><select class="filter-select st-vol" id="stVol" aria-label="Disk"></select></label>
+          <label class="st-vol-wrap"><span id="stVolIcon"></span><select class="filter-select st-vol" id="stVol" aria-label="Disk"></select><span id="stVolSpace"></span></label>
           <div class="st-legend" id="stLegend"></div>
           <div class="st-scanline" id="stScan"></div>
           <div class="st-notes" id="stNotes"></div>
@@ -652,8 +654,13 @@
     else if (act === 'review') review();
     else if (act === 'hidden') toggleHidden();
     else if (act === 'thinSnapshots') thinSnapshots();
-    else if (act === 'fda') { sourceAction('storage', 'fda'); try { localStorage.setItem('devdock:storage-fda', 'grant:' + S().scan?.at); } catch {} paintNotes(); paintHero(); }
-    else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
+    else if (act === 'fda') {
+      sourceAction('storage', 'fda'); const at = S().scan?.at;
+      try { localStorage.setItem('devdock:storage-fda', '1'); if (at) localStorage.setItem('devdock:storage-fda-pill', 'grant:' + at); } catch {}
+      if (!at) fdaSession = 'no'; // no scan to wait for: just this session
+      paintNotes(); paintHero();
+    }
+    else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); localStorage.setItem('devdock:storage-fda-pill', 'no'); } catch {} paintNotes(); paintHero(); }
   }
 
   const showApps = () => window.DevDockUninstall?.show(view.querySelector('#stApps'));
@@ -731,10 +738,11 @@
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
     const opts = volOptions(vols, vol || '/', fmt, esc, rootName());
-    if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
-    const icon = volIcon(vols.find(v => v.path === (vol || '/')) || { boot: true }), iconEl = view.querySelector('#stVolIcon');
+    if (picker.dataset.opts !== opts && document.activeElement !== picker) { picker.dataset.opts = opts; picker.html = opts; }
+    const cur = vols.find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
     if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.html = I[icon]; }
-    let fdaChoice = null; try { fdaChoice = localStorage.getItem('devdock:storage-fda'); } catch {}
+    view.querySelector('#stVolSpace').textContent = volSpace(cur, fmt);
+    let fdaChoice = fdaSession; try { fdaChoice ||= localStorage.getItem('devdock:storage-fda-pill'); } catch {}
     const needFda = accessCount(s, fdaChoice);
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],

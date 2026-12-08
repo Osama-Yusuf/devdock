@@ -55,9 +55,10 @@ const fmt = b => `${b}B`, esc = s => String(s);
 test('disk_picker_lists_a_single_disk_with_kind_and_space', () => {
   const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'startup', boot: true, total: 500, free: 100 }], '/', fmt, esc);
   assert.equal((html.match(/<option/g) || []).length, 1);
-  assert.match(html, /Macintosh HD · Internal · 100B free of 500B/);
+  assert.match(html, />Macintosh HD · Internal</);
+  assert.equal(CleanProgress.volSpace({ total: 500, free: 100 }, fmt), '100B free of 500B');
   assert.match(CleanProgress.volOptions([], '/', fmt, esc, 'Boot'), /Boot/, 'never empty');
-  const sd = { name: 'SD', path: '/Volumes/SD', kind: 'internal', removable: true, total: 9, free: 1 };
+  const sd = { name: 'SD', path: '/Volumes/SD', kind: 'removable', removable: true, total: 9, free: 1 };
   assert.match(CleanProgress.volOptions([sd], '/', fmt, esc), /SD · Removable/);
   assert.equal(CleanProgress.volIcon(sd), 'ext');
   assert.match(CleanProgress.volOptions([{ name: 'NAS', path: '/Volumes/NAS', kind: 'network', total: 9, free: 1 }], '/', fmt, esc), /NAS · Network/);
@@ -73,7 +74,8 @@ test('snapshots_and_purgeable_get_their_own_lines', () => {
 
 test('folders_needing_full_disk_access_are_counted_not_zeroed', () => {
   const s = fda => ({ fda, scan: { at: 5 }, hidden: { folders: { home: { count: 8, measuredBytes: 0 } } } });
-  assert.equal(CleanProgress.accessCount(s(false), '1'), 0, 'Not now hides it');
+  assert.equal(CleanProgress.accessCount(s(false), 'no'), 0, 'Not now hides it');
+  assert.equal(CleanProgress.accessCount(s(false), '1'), 8, 'an old asked marker is not a dismissal');
   assert.equal(CleanProgress.accessCount(s(false), 'grant:5'), 0, 'hidden after Grant');
   assert.equal(CleanProgress.accessCount(s(false), 'grant:4'), 8, 'back after the next scan');
   assert.equal(CleanProgress.accessCount(s(false)), 8);

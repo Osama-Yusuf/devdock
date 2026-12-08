@@ -7,7 +7,7 @@ mod tool;
 use hidden::{Skipped, Snapshots};
 
 use crate::state::Ctx;
-use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
+use crate::util::{find_bin, home, now_ms, run, secs, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
 use super::{dupes, uninstall};
 use serde_json::{json, Value};
@@ -219,7 +219,8 @@ impl Storage {
         let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(Option::is_some)).await;
         let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
         let path = self.vol.lock().unwrap().path.clone();
-        if !path.is_empty() && !v.iter().any(|x| x["path"] == path.as_str()) { self.vol_let_go(i64::MAX); } // unmounted
+        let gone = |l: &[Value]| !l.iter().any(|x| x["path"] == path.as_str());
+        if !path.is_empty() && !gone(&old) && gone(&v) { self.vol_let_go(i64::MAX); } // unmounted; a picked folder was never listed
         v
     }
 
@@ -244,6 +245,14 @@ impl Storage {
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
             "volumes" if c.demo => Ok(json!([])),
+            "chooseFolder" if c.demo => Ok(json!({ "cancelled": true })),
+            // a folder of its own as the map root, scanned like a disk (read-only)
+            "chooseFolder" => {
+                let r = run("/usr/bin/osascript", &["-e", "POSIX path of (choose folder with prompt \"Pick a folder to map\")"], secs(300)).await;
+                let path = r.stdout.trim().trim_end_matches('/');
+                if r.code != 0 || path.is_empty() { return Ok(json!({ "cancelled": true })); }
+                Ok(json!({ "path": path }))
+            }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
                 let t = crate::demo::get("storageVolTree");
@@ -258,8 +267,10 @@ impl Storage {
                 let path = vol_of(p).to_string();
                 // a fresh look: it may have just been plugged in or out
                 let check = path.clone();
-                let mounted = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || mounted_at(&check))).await;
-                if !matches!(mounted, Ok(Ok(true))) { return Err(ApiErr::gone("That disk is no longer mounted")); }
+                let folder = p["folder"] == true;
+                let mounted = tokio::time::timeout(std::time::Duration::from_secs(5),
+                    tokio::task::spawn_blocking(move || if folder { Path::new(&check).is_dir() } else { mounted_at(&check) })).await;
+                if !matches!(mounted, Ok(Ok(true))) { return Err(ApiErr::gone(if folder { "That folder is gone" } else { "That disk is no longer mounted" })); }
                 if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
@@ -1374,9 +1385,12 @@ fn volumes() -> Vec<Value> {
         // its own share, not its APFS container's (0 where the filesystem can't say)
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
         // the startup disk too: an external boot disk says external
+        // FileVault: the volume's encrypted flag says false on Apple silicon, fdesetup knows
+        let encrypted = path == "/" && std::process::Command::new("/usr/bin/fdesetup").arg("isactive").output()
+            .is_ok_and(|o| o.stdout.starts_with(b"true"));
         let kind = if flag(keys[2]) { "removable" } else if flag(keys[1]) { "internal" } else { "external" };
         json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
-                "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
+                "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/", "encrypted": encrypted })
     }).collect()
 }
 
@@ -1593,7 +1607,8 @@ mod tests {
             m("/dev", "devfs", local | hide), m("/System/Volumes/Data/home", "autofs", 0), m("/Volumes/Backup", "apfs", local),
             m("/Volumes/USB", "msdos", local), m("/Users/me/OrbStack", "nfs", 0), m("/Volumes/Prizm", "apfs", local | ro),
             m("/Volumes/dmg.AbC123", "apfs", local | ro | hide), m("/private/var/run/com.apple.security.cryptexd/mnt/x", "apfs", local | ro),
-            m("/Library/Developer/CoreSimulator/Volumes/iOS", "apfs", local | ro | hide), m("/Volumes/NTFS", "ntfs", local | ro)];
+            m("/Library/Developer/CoreSimulator/Volumes/iOS", "apfs", local | ro | hide), m("/Volumes/NTFS", "ntfs", local | ro),
+            m("/Users/me/Library/Developer/CoreDevice/DeviceFS", "devicefs", local | hide)];
         assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
         assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/Prizm", "/Volumes/NTFS"], "read-only images and NFS stay, nobrowse and cryptexes go");

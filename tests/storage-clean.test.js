@@ -54,7 +54,7 @@ const fmt = b => `${b}B`, esc = s => String(s);
 
 test('disk_picker_lists_a_single_disk_with_kind_and_space', () => {
   const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, total: 500, free: 100 }], esc);
-  assert.equal((html.match(/<option/g) || []).length, 1);
+  assert.equal((html.match(/<option/g) || []).length, 2, "the disk, then Scan a folder");
   assert.match(html, />Macintosh HD · Internal</);
   assert.equal(CleanProgress.volSpace({ total: 500, free: 100 }, fmt), '100B free of 500B');
   assert.match(CleanProgress.volOptions([], esc, 'Boot'), /Boot/, 'never empty');
@@ -81,4 +81,16 @@ test('folders_needing_full_disk_access_are_counted_not_zeroed', () => {
   assert.equal(CleanProgress.accessCount(s(false)), 8);
   assert.equal(CleanProgress.accessCount(s(true)), 0);
   assert.equal(CleanProgress.accessCount({ fda: false }), 0);
+});
+
+test('the disk picker ends with Scan a folder, which asks the Finder', () => {
+  const esc = s => String(s);
+  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, encrypted: true }], esc, 'Boot', '/Users/me/src');
+  assert.match(html, /Macintosh HD · Encrypted startup disk/);
+  assert.match(html, /src · Folder/);
+  assert.ok(html.endsWith(`<option value="${CleanProgress.FOLDER}">Scan a folder…</option>`));
+  const calls = [];
+  CleanProgress.volChoice(CleanProgress.FOLDER, () => calls.push('choose'), p => calls.push(p));
+  CleanProgress.volChoice('/Volumes/USB', () => calls.push('choose'), p => calls.push(p));
+  assert.deepEqual(calls, ['choose', '/Volumes/USB']);
 });

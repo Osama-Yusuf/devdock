@@ -215,14 +215,10 @@ test('cleaners show only when their tool is installed; storage rows map to them'
   const probe = { tools: { pnpm: '/opt/homebrew/bin/pnpm', docker: '/usr/local/bin/docker' }, xcode: false };
   assert.deepEqual(J.cleanersFor(probe).map(c => c.id), ['pnpm', 'docker']);
   assert.deepEqual(J.cleanersFor({ tools: {}, xcode: true }).map(c => c.id), ['xcode']);
-  assert.equal(J.cleanerCmd(J.cleanersFor(probe)[0], probe), '/opt/homebrew/bin/pnpm store prune');
   assert.equal(J.cleanerForStorage('cache:pnpm'), 'pnpm');
   assert.equal(J.cleanerForStorage('derived:MyApp-abc'), 'xcode');
   assert.equal(J.cleanerForStorage('cache:cargo'), null);
   assert.equal(J.TEMPLATES.clean.sched.kind, 'weekly', 'cleaning defaults to weekly');
-  const fc = J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe);
-  assert.ok(fc.startsWith('/usr/bin/find "$HOME/Down loads" -mindepth 1 -type d -exec /bin/test -e {}/.git \\; -prune -o \\( -type f -o -type l \\) -ctime +30 -exec /bin/rm -f {} +'), fc);
-  assert.ok(!fc.includes('-delete'));
   assert.equal(J.TEMPLATES.backup.build({ tool: 'rsync', from: '~/Documents', to: '/Volumes/B/Docs' }, probe), '/usr/bin/rsync -a "$HOME/Documents/" /Volumes/B/Docs/');
 });
 
@@ -240,7 +236,6 @@ test('the preview is the plist or crontab line that gets written', () => {
 test('review fixes: every kind is rendered, restic needs a password file, cleaners need their tool', () => {
   const h = J.formHTML(null, ['launchd', 'cron']);
   for (const k of ['cron', 'boot', 'login', 'keepalive']) assert.match(h, new RegExp(`data-k="${k}"`), k);
-  assert.match(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '/tmp/x', older: 7 }), /-prune -o .* -ctime \+7 -exec \/bin\/rm -f/);
   assert.match(J.TEMPLATES.backup.build({ tool: 'restic', from: '~/a', to: '~/b' }, { tools: { restic: '/opt/homebrew/bin/restic' } }), /--password-file "\$HOME\/.config\/restic\/password"/);
 });
 
@@ -250,4 +245,57 @@ test('an edit that leaves the schedule alone keeps StartInterval', () => {
   assert.equal(J.scheduleToSend(v, 'launchd', { edit: true, touched: false }), null, 'nothing sent: the plist keeps StartInterval 7200');
   assert.deepEqual(J.scheduleToSend({ ...v, kind: 'minutes', n: 120 }, 'launchd', { edit: true, touched: true }), { StartInterval: 7200 });
   assert.deepEqual(J.scheduleToSend({ kind: 'daily', time: '09:00', runAtLoad: 'on' }, 'launchd'), { StartCalendarInterval: { Hour: 9, Minute: 0 }, RunAtLoad: true });
+});
+
+test('clean labels and Storage size hints (the command itself is built server side)', () => {
+  assert.equal(J.TEMPLATES.clean.label({ cleaners: ['pnpm', 'folder'] }), 'dev.devdock.clean-caches');
+  assert.equal(J.TEMPLATES.clean.label({ cleaners: ['brew'] }), 'dev.devdock.clean-brew');
+  assert.deepEqual(J.cleanerSizes([{ id: 'cache:pnpm', size: 5 }, { id: 'derived:A', size: 2 }, { id: 'derived:B', size: 3 }, { id: 'cache:cargo', size: 9 }]), { pnpm: 5, xcode: 5 });
+});
+
+test('each step gates Next with a reason, and Create checks them all', () => {
+  const base = { tpl: 'custom', command: 'echo hi', editable: true, scheduler: 'launchd', edit: false, taken: ['dev.devdock.x'],
+    v: { kind: 'daily', time: '09:00', n: 15, minute: 0, day: 1, days: [1], label: 'dev.devdock.y', timeout: 0 } };
+  const s = o => ({ ...base, ...o, v: { ...base.v, ...(o.v || {}) } });
+  assert.equal(J.stepError('what', base), '');
+  assert.equal(J.stepError('pick', base), 'Pick a template', 'a new job leaves Template only once one is picked');
+  assert.equal(J.stepError('pick', s({ picked: true })), '');
+  assert.equal(J.stepError('pick', s({ edit: true })), '');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['npm'] }, buildErr: 'DevDock won’t schedule a clean of that folder' })), 'DevDock won’t schedule a clean of that folder', 'the server refusal holds Next');
+  assert.equal(J.stepError('what', s({ command: ' ' })), 'Type a command');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: [] } })), 'Pick at least one thing to clean');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['folder'], dir: '', older: 30 } })), 'Pick the folder to clean');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['folder'], dir: '~/x', older: 0 } })), 'Days: 1 to 3650');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['npm', 'folder'], dir: '~/x', older: 7 } })), '');
+  assert.equal(J.stepError('when', s({ v: { kind: 'weekly', days: [] } })), 'Pick at least one day');
+  assert.equal(J.stepError('when', s({ v: { kind: 'minutes', n: '' } })), 'Every: 1 to 1440');
+  assert.match(J.stepError('when', s({ scheduler: 'cron', v: { kind: 'minutes', n: 7 } })), /divides 60/);
+  assert.equal(J.stepError('review', s({ v: { label: 'dev.devdock.x' } })), 'A job with that label exists');
+  assert.equal(J.stepError('review', s({ v: { timeout: 99999 } })), 'Timeout: 0 to 86400 seconds');
+  assert.equal(J.stepError('review', s({ scheduler: 'cron', v: { label: '' } })), '', 'cron has no label');
+  assert.equal(J.firstBad(['what', 'when', 'review'], s({ v: { kind: 'weekly', days: [], label: 'bad label' } })), 'when');
+  assert.equal(J.firstBad(['what', 'when', 'review'], base), null);
+});
+
+test('a new job opens at Template, an edit straight at Review with its steps', () => {
+  const n = J.formHTML(null, ['launchd']);
+  assert.match(n, /data-step="pick"/);
+  assert.deepEqual([...n.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['pick', 'what', 'when', 'review']);
+  const e = J.formHTML({ kind: 'launchd', scope: 'user', label: 'dev.devdock.x', args: ['/bin/sh', '-c', 'echo'], schedule: { calendar: { Hour: 9, Minute: 0 } } }, ['launchd']);
+  assert.match(e, /data-step="review"/);
+  assert.deepEqual([...e.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['what', 'when', 'review']);
+  assert.match(e, /data-go="review" aria-current="step"/);
+  assert.doesNotMatch(e, /data-tpl=/, 'no template cards on an edit');
+});
+
+test('picking each template plans its command without throwing', () => {
+  const probe = { tools: { git: '/usr/bin/git' } };
+  for (const [k, t] of Object.entries(J.TEMPLATES)) {
+    const v = { ...(t.fields || {}), ...(k === 'backup' ? { tool: 'rsync' } : {}) };
+    const p = J.tplPlan(k, v, { probe });
+    assert.equal(p.clean, k === 'clean', k);
+    if (k !== 'clean' && t.build) assert.equal(typeof p.command, 'string', k);
+  }
+  assert.equal(J.tplPlan('git', { repo: '~/x' }, { cmdTouched: true }).command, undefined, 'a typed command stays');
+  assert.deepEqual(J.tplPlan('clean', { cleaners: ['npm', 'folder'] }), { clean: true, folder: true });
 });

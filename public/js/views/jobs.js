@@ -209,17 +209,17 @@
   }
 
   // ── Templates ──
-  // the chips for CLEANERS in sources/jobs.rs, which alone builds the command (the `build` action)
+  // the chips for CLEANERS in sources/jobs.rs, which alone builds the command; the probe sends each one's words
   const CLEANERS = [
-    { id: 'pnpm', tool: 'pnpm', name: 'pnpm store', glyph: 'pn', label: 'pnpm store prune', args: 'store prune' },
-    { id: 'npm', tool: 'npm', name: 'npm cache', glyph: 'np', label: 'npm cache clean --force', args: 'cache clean --force' },
-    { id: 'yarn', tool: 'yarn', name: 'Yarn cache', glyph: 'y', label: 'yarn cache clean', args: 'cache clean' },
-    { id: 'brew', tool: 'brew', name: 'Homebrew', glyph: 'br', label: 'brew cleanup -s', args: 'cleanup -s' },
-    { id: 'go', tool: 'go', name: 'Go build cache', glyph: 'go', label: 'go clean -cache', args: 'clean -cache' },
-    { id: 'pip', tool: 'pip3', name: 'pip cache', glyph: 'py', label: 'pip cache purge', args: 'cache purge' },
-    { id: 'docker', tool: 'docker', name: 'Docker build cache', glyph: 'dk', label: 'docker builder prune -f', args: 'builder prune -f' },
+    { id: 'pnpm', tool: 'pnpm', name: 'pnpm store', glyph: 'pn' },
+    { id: 'npm', tool: 'npm', name: 'npm cache', glyph: 'np' },
+    { id: 'yarn', tool: 'yarn', name: 'Yarn cache', glyph: 'y' },
+    { id: 'brew', tool: 'brew', name: 'Homebrew', glyph: 'br' },
+    { id: 'go', tool: 'go', name: 'Go build cache', glyph: 'go' },
+    { id: 'pip', tool: 'pip3', name: 'pip cache', glyph: 'py' },
+    { id: 'docker', tool: 'docker', name: 'Docker build cache', glyph: 'dk' },
     // only that one folder's contents, and only when it is there (a missing folder isn't a failure)
-    { id: 'xcode', name: 'Xcode DerivedData', glyph: 'xc', label: 'Xcode DerivedData', },
+    { id: 'xcode', name: 'Xcode DerivedData', glyph: 'xc' },
   ];
   // Storage's last scan, when it has one: bytes each cleaner would reclaim
   function cleanerSizes(items) {
@@ -314,20 +314,29 @@
   // the Schedule kinds a scheduler offers
   const presetsFor = scheduler => PRESETS.map(p => p[0]).filter(k => !ONLY[k] || ONLY[k] === scheduler);
 
+  // what a template's fields do to the form: a clean's command comes from the server (clean: true),
+  // any other template's from its build unless you typed your own (command undefined: leave it)
+  function tplPlan(tpl, v, { cmdTouched = false, probe } = {}) {
+    if (tpl === 'clean') return { clean: true, folder: (v.cleaners || []).includes('folder') };
+    const t = TEMPLATES[tpl];
+    return { clean: false, folder: false, command: t?.build && !cmdTouched ? t.build(v, probe) : undefined };
+  }
+
   // ── Steps: Template, What, When, Review. An edit has no Template step ──
   const STEPS = ['pick', 'what', 'when', 'review'];
   const STEP_NAMES = { pick: 'Template', what: 'What', when: 'When', review: 'Review' };
   const inRange = (x, lo, hi) => x !== '' && x != null && +x >= lo && +x <= hi && Number.isInteger(+x);
-  // why a step can't move on yet, '' when it can. s: { tpl, v (form values), command, editable, scheduler, edit, taken }
+  // why a step can't move on yet, '' when it can. s: { tpl, picked, v (form values), command, editable, scheduler, edit, taken, buildErr }
   function stepError(step, s) {
     const v = s.v || {};
+    if (step === 'pick') return s.edit || s.picked ? '' : 'Pick a template';
     if (step === 'what') {
       if (s.tpl === 'clean') {
         const c = v.cleaners || [];
         if (!c.length) return 'Pick at least one thing to clean';
         if (c.includes('folder') && !String(v.dir || '').trim()) return 'Pick the folder to clean';
         if (c.includes('folder') && !inRange(v.older, 1, 3650)) return 'Days: 1 to 3650';
-        return '';
+        return s.buildErr || ''; // the server's refusal: a guarded folder, an unknown cleaner
       }
       return s.editable !== false && !String(s.command || '').trim() ? 'Type a command' : '';
     }
@@ -368,7 +377,7 @@
       const tick = '<svg class="jc-tick" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg>';
       const cl = (id, name, glyph, title) => `<label class="jc-cl" title="${esc(title)}"><input type="checkbox" name="cleaners" value="${id}"${on.includes(id) ? ' checked' : ''}><span><i class="jc-glyph" aria-hidden="true">${glyph}</i><b>${esc(name)}</b>${sz[id] ? `<em>${fmtBytes(sz[id])}</em>` : ''}${tick}</span></label>`;
       return `<fieldset class="jc-tpl"><legend>What to clean</legend><div class="jc-tpl-h"><span class="job-hint">Pick any. Each runs in turn; one failing doesn’t stop the rest.</span><button type="button" class="linkish" data-allcl>Select all</button></div>
-        <div class="jc-cls">${list.map(c => cl(c.id, c.name, c.glyph, c.label)).join('')}${cl('folder', 'Custom folder…', icon('folder', 14), 'Files in a folder you pick, not touched for N days')}</div>
+        <div class="jc-cls">${list.map(c => cl(c.id, c.name, c.glyph, probe?.cleaners?.[c.id] || c.name)).join('')}${cl('folder', 'Custom folder…', icon('folder', 14), 'Files in a folder you pick, not touched for N days')}</div>
         ${list.length ? '' : '<div class="job-hint">None of pnpm, npm, yarn, Homebrew, Go, pip or Docker is installed: a folder can still be cleaned.</div>'}
         <div class="jc-folder" ${on.includes('folder') ? '' : 'hidden'}><div class="jc-row">${path('dir', 'Folder')}<label class="jc-narrow" title="Counted from when each file was added or last changed in this folder">Not touched here for<span class="jc-inrow"><input name="older" type="number" min="1" max="3650" value="${+v.older || 30}"> days</span></label></div>
         <div class="jc-dry" aria-live="polite"></div></div></fieldset>`;
@@ -390,7 +399,7 @@
     const kinds = presetsFor(sched);
     const seg = (p.kind === 'keep' ? [['keep', 'Current']] : []).concat(PRESETS);
     const steps = edit ? STEPS.slice(1) : STEPS, at = edit ? 'review' : 'pick';
-    return `<form class="modal jc job-form" novalidate role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${at}">
+    return `<form class="modal jc job-form" tabindex="-1" novalidate role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${at}">
       <div class="modal-header"><div class="modal-title">${edit ? `Edit <span class="code">${esc(j.kind === 'cron' ? 'cron line' : j.label)}</span>` : 'New job'}</div>
         <span class="jc-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd> ${edit ? 'save' : 'create'}</span><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
       <ol class="jc-steps" aria-label="Steps">${steps.map((k, i) => `<li><button type="button" data-go="${k}"${k === at ? ' aria-current="step"' : ''}><span class="jc-dot">${i + 1}</span>${STEP_NAMES[k]}</button></li>`).join('')}</ol>
@@ -527,38 +536,35 @@
 
     // ── template ──
     const tplBox = f.querySelector('.jc-tplbox');
-    const tplVals = (v = vals()) => {
-      const t = TEMPLATES[st.tpl]; if (!t?.fields) return {};
-      const shown = !!tplBox.firstChild;
-      return Object.fromEntries(Object.keys(t.fields).map(k => [k, k === 'cleaners' ? (shown ? v.cleaners : st.vals[k]) : v[k] ?? st.vals[k]]));
-    };
-    // a clean's command comes from the server, the same builder create uses: shown in the preview and Review
-    let buildN = 0;
-    const buildClean = debounce(async () => {
-      const n = ++buildN, clean = payload().clean;
-      const r = clean && await sourceAction('jobs', 'build', { clean }, () => {});
-      if (n !== buildN || !isClean() || !el.isConnected) return;
+    const tplVals = (v = vals()) => Object.fromEntries(Object.keys(TEMPLATES[st.tpl]?.fields || {}).map(k => [k, v[k] ?? st.vals[k]]));
+    // a clean's check, one call: the command the server would write (for the preview and Review) and,
+    // with a folder, what that pass would remove now. A refusal shows inline and holds Next
+    let checkN = 0;
+    const checkClean = debounce(async () => {
+      const n = ++checkN, clean = payload().clean, box = f.querySelector('.jc-dry'), folder = !!clean && 'dir' in clean;
+      if (!clean) return;
+      if (folder) { box.className = 'jc-dry busy'; box.textContent = 'Looking…'; }
+      let e;
+      const r = await sourceAction('jobs', 'dryrun', { clean }, m => { e = m; });
+      if (n !== checkN || !isClean() || !el.isConnected) return; // newer picks were asked for
+      st.buildErr = r ? '' : e || 'DevDock can’t build that clean';
       f.command.value = r?.command || '';
+      if (folder) {
+        box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
+        box.html = !r ? escape(st.buildErr) : !r.count ? `Nothing in there has gone untouched here for ${clean.days} days right now.`
+          : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.timedOut ? ' (timed out: counted so far only)' : r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
+      }
       sync();
-    }, 150);
+    }, 250);
     const allLabel = () => { const b = f.querySelector('[data-allcl]'), bs = [...f.querySelectorAll('[name=cleaners]')]; if (b) b.textContent = bs.length && bs.every(x => x.checked) ? 'Select none' : 'Select all'; };
     const isClean = () => st.tpl === 'clean';
     const rebuild = () => {
-      const t = TEMPLATES[st.tpl];
-      f.command.readOnly = isClean();
-      f.querySelector('.jc-cmd').hidden = isClean();
-      if (isClean()) {
-        // built and guarded by DevDock: the command follows the picks
-        const v = tplVals(), folder = v.cleaners.includes('folder');
-        f.querySelector('.jc-folder')?.toggleAttribute('hidden', !folder);
-        allLabel();
-        buildClean();
-        if (folder) dry();
-        return;
-      }
-      if (!t?.build) return;
-      if (!st.cmdTouched) f.command.value = t.build(tplVals(), pr);
-      if (folder) dry();
+      const p = tplPlan(st.tpl, tplVals(), { cmdTouched: st.cmdTouched, probe: pr });
+      f.command.readOnly = p.clean;
+      f.querySelector('.jc-cmd').hidden = p.clean;
+      // a clean is built and guarded by DevDock: the command follows the picks
+      if (p.clean) { f.querySelector('.jc-folder')?.toggleAttribute('hidden', !p.folder); allLabel(); checkClean(); }
+      else if (p.command !== undefined) f.command.value = p.command;
     };
     const pickTpl = (k, extra = {}) => morph(() => {
       st.tpl = k; st.cmdTouched = false; st.labelTouched = false;
@@ -584,7 +590,7 @@
     f.querySelector('[data-s="pick"]')?.addEventListener('click', e => { const c = e.target.closest('[data-tpl]'); if (c) { dirty = true; pickTpl(c.dataset.tpl); } });
 
     // ── steps ──
-    const state = (v = vals()) => ({ tpl: st.tpl, v: { ...v, ...tplVals(v) }, command: f.command.value, editable: cmd.editable, scheduler: scheduler(), edit: !!j, taken });
+    const state = (v = vals()) => ({ tpl: st.tpl, picked: st.picked, buildErr: isClean() ? st.buildErr : '', v: { ...v, ...tplVals(v) }, command: f.command.value, editable: cmd.editable, scheduler: scheduler(), edit: !!j, taken });
     const why = f.querySelector('.jc-why'), nextBtn = f.querySelector('[data-next]');
     // the first focusable thing on a step
     const focusStep = k => {
@@ -592,7 +598,7 @@
       const el = k === 'pick' ? sec.querySelector(`[data-tpl="${st.tpl}"]`) || sec.querySelector('.jc-card')
         : k === 'when' ? sec.querySelector('.jc-seg [aria-checked="true"]')
         : [...sec.querySelectorAll('input:not([type=hidden]):not([disabled]), button')].find(x => x.offsetParent);
-      el?.focus({ preventScroll: true });
+      (el || f).focus({ preventScroll: true });
     };
     // dir: 1 slides in from the right, -1 from the left
     function go(k, dir) {
@@ -631,20 +637,6 @@
       check.textContent = r.found ? '✓' : '⚠';
       check.title = r.found ? `Runs ${r.path}` : `${r.name || 'The program'} isn't on this Mac's PATH`;
     }, 250);
-    let dryN = 0;
-    const dry = debounce(async () => {
-      const box = f.querySelector('.jc-dry'), v = tplVals();
-      if (!box || !v.cleaners?.includes('folder')) return;
-      box.className = 'jc-dry busy';
-      box.textContent = 'Looking…';
-      let e;
-      const n = ++dryN;
-      const r = await sourceAction('jobs', 'dryrun', { dir: v.dir, days: +v.older }, m => { e = m; });
-      if (n !== dryN || !tplVals().cleaners?.includes('folder')) return; // a newer folder or days was asked for
-      box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
-      box.html = !r ? escape(e) : !r.count ? `Nothing in there has gone untouched here for ${+v.older} days right now.`
-        : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.timedOut ? ' (timed out: counted so far only)' : r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
-    }, 300);
 
     // ── path completion: the word being typed, when it starts with ~/ or / ──
     const list = f.querySelector('#jcPaths');
@@ -719,12 +711,12 @@
       moveInd();
       paintPreview();
       // the step's gate and the review card
-      const s = state(v), k = f.dataset.step, why0 = k === 'review' || k === 'pick' ? '' : stepError(k, s);
+      const s = state(v), k = f.dataset.step, why0 = k === 'review' ? '' : stepError(k, s);
       why.textContent = why0;
       nextBtn.disabled = !!why0;
       f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
       const cw = f.querySelector('.jc-cs-what');
-      if (isClean()) { const t = tv; cw.textContent = [...cleanersFor(pr).filter(c => t.cleaners.includes(c.id)).map(c => c.name), ...(t.cleaners.includes('folder') ? [`${t.dir} (older than ${+t.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
+      if (isClean()) { cw.textContent = [...cleanersFor(pr).filter(c => tv.cleaners.includes(c.id)).map(c => c.name), ...(tv.cleaners.includes('folder') ? [`${tv.dir} (older than ${+tv.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
       else { cw.textContent = f.command.value || '—'; cw.title = ''; }
       f.querySelector('.jc-cs-when').textContent = f.querySelector('.jc-sum-t').textContent;
     }
@@ -760,7 +752,7 @@
     tryBtn.onclick = async () => {
       if (trying) return stopTry();
       const { adv, clean, command, sch } = payload();
-      if (!command) { err.textContent = 'Type a command first'; return; }
+      if (!clean && !command) { err.textContent = 'Type a command first'; return; }
       if (clean && !await confirmDialog('Run this clean now?', 'It deletes what the preview lists, right away.', 'Run it')) return;
       morph(() => { out.hidden = false; });
       out.className = 'jc-out busy';
@@ -768,7 +760,7 @@
       out.querySelector('pre').textContent = '';
       trying = true; tryBtn.textContent = '■ Stop';
       let e;
-      const r = await sourceAction('jobs', 'try', { command, clean, advanced: sch === 'cron' ? {} : adv }, m => { e = m; });
+      const r = await sourceAction('jobs', 'try', { ...(clean ? {} : { command }), clean, advanced: sch === 'cron' ? {} : adv }, m => { e = m; });
       trying = false; tryBtn.textContent = '▶ Run once now';
       if (!el.isConnected) return;
       out.className = `jc-out ${r && r.code === 0 ? 'ok' : 'bad'}`;
@@ -791,7 +783,7 @@
         if (k !== 'pick' && (j || st.picked || k === 'when' || k === 'review')) create();
       }
       // Enter in a text field moves on, or creates from Review; buttons and toggles keep their own Enter
-      else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && f.dataset.step !== 'pick' && e.target.tagName === 'INPUT' && !['checkbox', 'radio'].includes(e.target.type)) { e.preventDefault(); f.dataset.step === 'review' ? create() : next(); }
+      else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && f.dataset.step !== 'pick' && e.target.tagName === 'INPUT' && !['checkbox', 'radio'].includes(e.target.type) && !e.target.hasAttribute('list')) { e.preventDefault(); f.dataset.step === 'review' ? create() : next(); }
     };
     f.onsubmit = e => e.preventDefault();
     f.querySelector('[data-create]').onclick = () => create();
@@ -800,7 +792,7 @@
       err.textContent = '';
       if (!j && !f.label.value.trim() && scheduler() === 'launchd') f.label.value = uniqueLabel(TEMPLATES[st.tpl]?.label ? TEMPLATES[st.tpl].label(tplVals()) : slug(f.command.value), taken);
       // every step checked, whichever one is showing: the first that isn't ready opens with its reason
-      const bad = firstBad(steps.filter(k => k !== 'pick'), state());
+      const bad = firstBad(steps, state());
       if (bad) {
         if (bad === 'review' && scheduler() === 'launchd') { st.labelTouched = true; f.querySelector('.jc-more').open = true; }
         if (f.dataset.step !== bad) go(bad);
@@ -837,7 +829,7 @@
     document.body.appendChild(el);
     sync();
     requestAnimationFrame(moveInd);
-    if (j) { which(); focusStep('review'); }
+    if (j) { which(); f.querySelector('[data-create]').focus(); }
     else if (o.tpl) pickTpl(o.tpl, o.cleaner ? { cleaner: o.cleaner } : {});
     else focusStep('pick');
   }
@@ -1020,7 +1012,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, tplPlan, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

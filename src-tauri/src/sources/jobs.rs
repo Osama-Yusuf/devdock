@@ -247,10 +247,8 @@ impl Jobs {
             "reveal" => return self.reveal(c, p).await,
             "probe" => return Ok(self.probe(c)),
             "which" => return Ok(self.which(p)),
-            // the clean command as create would write it, for the preview: built, never run
-            "build" => return Ok(json!({ "command": self.clean_cmd(p)? })),
             "complete" => return Ok(if c.demo { json!({ "items": [] }) } else { self.complete(p) }),
-            "dryrun" => return if c.demo { Ok(json!({ "count": 214, "bytes": 1_873_000_000u64, "sample": ["~/Downloads/old-installer.dmg", "~/Downloads/screen-recording.mov"] })) } else { tokio::task::block_in_place(|| self.dryrun(p)) },
+            "dryrun" => return tokio::task::block_in_place(|| self.dryrun(p, c.demo)),
             "pick" | "try" | "tryStop" | "log" if c.demo => return Err(ApiErr::new(403, "Disabled in demo mode")),
             "pick" => return self.pick(p).await,
             "log" => return self.open_log(p).await,
@@ -709,7 +707,10 @@ impl Jobs {
         } else { TOOLS.iter().filter_map(|t| find_bin(t).map(|p| (t.to_string(), json!(p)))).collect() };
         let xcode = c.demo || self.home.join("Library/Developer/Xcode/DerivedData").is_dir();
         let restic = !c.demo && self.home.join(".config/restic/password").is_file();
-        json!({ "tools": tools, "xcode": xcode, "resticPassword": restic, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
+        // each cleaner's command as words, for the chip's tooltip
+        let mut cleaners: serde_json::Map<String, Value> = CLEANERS.iter().map(|(id, t, a)| (id.to_string(), json!(format!("{t} {a}")))).collect();
+        cleaners.insert("xcode".into(), json!("Empties ~/Library/Developer/Xcode/DerivedData"));
+        json!({ "tools": tools, "xcode": xcode, "cleaners": cleaners, "resticPassword": restic, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
     }
 
     fn expand(&self, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => self.home.join(r), None => PathBuf::from(p) } }
@@ -765,18 +766,23 @@ impl Jobs {
         Ok(Some(clean_seq(&cmds)))
     }
 
-    /// What a folder clean would remove now: `find -print`, read only. {count, bytes, sample}
-    fn dryrun(&self, p: &Value) -> ApiResult<Value> {
-        let dir = clean_dir(&self.home, p["dir"].as_str().unwrap_or(""))?;
-        let days = p["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
+    /// A clean template's check, read only: the full command create would write (built, never run) and,
+    /// with a folder, what the folder pass would remove now (`find -print`): {command, count, bytes, sample}
+    fn dryrun(&self, p: &Value, demo: bool) -> ApiResult<Value> {
+        let command = self.clean_cmd(p)?.unwrap_or_default();
+        let c = &p["clean"];
+        if !c["dir"].is_string() { return Ok(json!({ "command": command })); }
+        if demo { return Ok(json!({ "command": command, "count": 214, "bytes": 1_873_000_000u64, "sample": ["~/Downloads/old-installer.dmg", "~/Downloads/screen-recording.mov"] })); }
+        // clean_cmd has passed the folder and days through the guard
+        let dir = clean_dir(&self.home, c["dir"].as_str().unwrap_or(""))?;
         let d = dir.to_string_lossy();
-        let args = dry_args(&d, &format!("+{days}"));
+        let args = dry_args(&d, &format!("+{}", c["days"].as_u64().unwrap_or(1)));
         let o = (self.runner)("/usr/bin/find", &args.iter().map(String::as_str).collect::<Vec<_>>(), None);
         let lines: Vec<&str> = o.stdout.lines().filter(|l| !l.is_empty()).collect();
         let bytes: u64 = lines.iter().filter_map(|l| std::fs::symlink_metadata(l).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         let h = self.home.to_string_lossy();
         let sample: Vec<String> = lines.iter().take(5).map(|l| l.strip_prefix(h.as_ref()).map_or(l.to_string(), |r| format!("~{r}"))).collect();
-        Ok(json!({ "count": lines.len(), "bytes": bytes, "sample": sample, "partial": o.code != 0, "timedOut": o.code == -1 && o.stderr.contains("timed out"), "command": find_cmd(&dir, days) }))
+        Ok(json!({ "count": lines.len(), "bytes": bytes, "sample": sample, "partial": o.code != 0, "timedOut": o.code == -1 && o.stderr.contains("timed out"), "command": command }))
     }
 
     /// Run the command once, as the job would (its folder, its environment, /bin/sh -c), and answer its output
@@ -1194,7 +1200,7 @@ mod tests {
             "~/Library/Messages/Attachments", "~/Library/Mail", "~/Library/CloudStorage/Dropbox", "~/proj/My.photoslibrary/x", "~/Library/Developer", "/tmp", "~/.aws", "~/.config/x", "~/.kube",
             "~/Projects/app", "~/Projects/app/node_modules"] {
             assert!(clean_dir(h, bad).is_err(), "{bad:?} must be refused");
-            assert!(j.dryrun(&json!({ "dir": bad, "days": 7 })).is_err(), "dry run {bad:?}");
+            assert!(j.dryrun(&json!({ "clean": { "dir": bad, "days": 7 } }), false).is_err(), "dry run {bad:?}");
             assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "x.y", "command": "x", "clean": { "dir": bad, "days": 7 }, "schedule": { "RunAtLoad": true } })).is_err());
         }
         assert!(calls.lock().unwrap().is_empty(), "nothing ran for a refused folder");
@@ -1203,7 +1209,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         assert!(clean_dir(h, &tmp.to_string_lossy()).is_ok(), "/tmp is the one place outside home");
         std::fs::remove_dir(&tmp).unwrap();
-        assert!(j.dryrun(&json!({ "dir": "~/Downloads", "days": 0 })).is_err(), "days must be at least 1");
+        assert!(j.dryrun(&json!({ "clean": { "dir": "~/Downloads", "days": 0 } }), false).is_err(), "days must be at least 1");
         std::fs::create_dir_all(h.join(".git")).unwrap();
         assert!(clean_dir(h, "~/Downloads").is_ok(), "a dotfiles repo at ~ itself doesn't count");
         std::fs::create_dir_all(h.join("Downloads/deep/1/2/3/4/5/6/7/8/9")).unwrap();
@@ -1246,7 +1252,9 @@ mod tests {
         // the fake runner answers find with nothing: swap in one that lists a.bin, recording the call
         let (c, d2) = (calls.clone(), dir.clone());
         let j = Jobs { runner: Box::new(move |f, a, _| { c.lock().unwrap().push(format!("{f} {}", a.join(" "))); Out { code: 0, stdout: format!("{}\n", d2.join("a.bin").display()), stderr: String::new() } }), ..j };
-        let r = j.dryrun(&json!({ "dir": "~/Library/Caches/x", "days": 7 })).unwrap();
+        let r = j.dryrun(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 7 } }), false).unwrap();
+        assert_eq!(r["command"], json!(j.clean_cmd(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 7 } })).unwrap().unwrap()));
+        assert!(j.dryrun(&json!({ "clean": { "cleaners": ["npm"] } }), false).unwrap()["command"].as_str().unwrap().ends_with("npm' cache clean --force"), "no folder: just the command, no walk");
         assert_eq!((r["count"].clone(), r["bytes"].clone(), r["sample"][0].clone()), (json!(1), json!(1000), json!("~/Library/Caches/x/a.bin")));
         let ds = dir.to_string_lossy();
         assert_eq!(*calls.lock().unwrap(), [format!("/usr/bin/find {}", dry_args(&ds, "+7").join(" "))]);

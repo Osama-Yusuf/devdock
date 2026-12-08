@@ -258,6 +258,10 @@ test('each step gates Next with a reason, and Create checks them all', () => {
     v: { kind: 'daily', time: '09:00', n: 15, minute: 0, day: 1, days: [1], label: 'dev.devdock.y', timeout: 0 } };
   const s = o => ({ ...base, ...o, v: { ...base.v, ...(o.v || {}) } });
   assert.equal(J.stepError('what', base), '');
+  assert.equal(J.stepError('pick', base), 'Pick a template', 'a new job leaves Template only once one is picked');
+  assert.equal(J.stepError('pick', s({ picked: true })), '');
+  assert.equal(J.stepError('pick', s({ edit: true })), '');
+  assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['npm'] }, buildErr: 'DevDock won’t schedule a clean of that folder' })), 'DevDock won’t schedule a clean of that folder', 'the server refusal holds Next');
   assert.equal(J.stepError('what', s({ command: ' ' })), 'Type a command');
   assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: [] } })), 'Pick at least one thing to clean');
   assert.equal(J.stepError('what', s({ tpl: 'clean', v: { cleaners: ['folder'], dir: '', older: 30 } })), 'Pick the folder to clean');
@@ -282,4 +286,16 @@ test('a new job opens at Template, an edit straight at Review with its steps', (
   assert.deepEqual([...e.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['what', 'when', 'review']);
   assert.match(e, /data-go="review" aria-current="step"/);
   assert.doesNotMatch(e, /data-tpl=/, 'no template cards on an edit');
+});
+
+test('picking each template plans its command without throwing', () => {
+  const probe = { tools: { git: '/usr/bin/git' } };
+  for (const [k, t] of Object.entries(J.TEMPLATES)) {
+    const v = { ...(t.fields || {}), ...(k === 'backup' ? { tool: 'rsync' } : {}) };
+    const p = J.tplPlan(k, v, { probe });
+    assert.equal(p.clean, k === 'clean', k);
+    if (k !== 'clean' && t.build) assert.equal(typeof p.command, 'string', k);
+  }
+  assert.equal(J.tplPlan('git', { repo: '~/x' }, { cmdTouched: true }).command, undefined, 'a typed command stays');
+  assert.deepEqual(J.tplPlan('clean', { cleaners: ['npm', 'folder'] }), { clean: true, folder: true });
 });

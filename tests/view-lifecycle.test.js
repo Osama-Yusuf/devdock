@@ -1724,7 +1724,8 @@ test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goe
   const asked = [], real = context.sourceAction;
   context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume, payload?.folder]); return real(id, action, payload); };
   const dir = '/Volumes/Backup/Photos';
-  replies.set('/api/sources/storage/chooseFolder', { path: dir });
+  replies.set('/api/sources/storage/chooseFolder', { path: dir, host: { path: ext.path, name: 'Backup', total: 50, free: 10 } });
+  replies.set('/api/sources/storage/scan', {});
   picker.value = '#folder';
   root.dispatchEvent({ type: 'change', target: picker });
   await settle();
@@ -1744,6 +1745,8 @@ test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goe
   assert.match(root.querySelector('#stList').firstChild._parentHTML, /Summer/);
   assert.doesNotMatch(root.querySelector('#stList').firstChild._parentHTML, /boot-stuff/);
   assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Photos/);
+  assert.equal(root.querySelector('#stOf').textContent, 'in this folder', 'the gauge is the folder, not its disk');
+  assert.match(root.querySelector('#stVolSpace').textContent, /free on Backup/);
   // its disk unmounts: the folder goes and the startup disk is back
   replies.set('/api/sources/storage/volumes', [boot]);
   replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'boot-stuff', s: 9 }] });
@@ -1753,11 +1756,31 @@ test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goe
   assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'back on the startup disk');
 });
 
-test('Storage Scan a folder: a listed disk picks that disk, / stays the startup disk', () => {
-  const S = require('../public/js/views/storage.js');
-  const disks = [{ path: '/' }, { path: '/Volumes/Backup' }];
-  assert.equal(S.folderRoot('/', disks), null);
-  assert.equal(S.folderRoot('/Volumes/Backup', disks), null);
-  assert.equal(S.folderRoot('/Volumes/Backup/x', disks).host, '/Volumes/Backup');
-  assert.equal(S.folderRoot('/Users/me', disks).host, '/');
+test('Storage Scan a folder: a refused scan stays on the current disk, a disk mount picks the disk', async () => {
+  const { context, document, replies } = dashboard();
+  const boot = { name: 'Boot', path: '/', total: 100, free: 40, boot: true };
+  const ext = { name: 'Backup', path: '/Volumes/Backup', total: 50, free: 10, kind: 'removable' };
+  const storage = { scan: { at: 1 }, disk: { total: 100, free: 40, data: 50 }, vol: { path: '', scan: {} } };
+  replies.set('/api/sources/storage/volumes', [boot, ext]);
+  context.DevDock.sourceData.storage = storage;
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'boot-stuff', s: 9 }] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.setTab('storage');
+  await settle();
+  const root = document.getElementById('storageView'), picker = root.querySelector('#stVol');
+  const asked = [], real = context.sourceAction;
+  context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume]); return action === 'scan' ? null : real(id, action, payload); };
+  replies.set('/api/sources/storage/chooseFolder', { path: '/Users/me/x', host: { path: '/', name: 'Macintosh HD', total: 100, free: 40 } });
+  picker.value = '#folder';
+  root.dispatchEvent({ type: 'change', target: picker });
+  await settle(); await settle();
+  assert.doesNotMatch(picker.dataset.opts, /x · Folder/, 'refused: no folder root');
+  assert.ok(!asked.some(([a, v]) => a === 'tree' && v === '/Users/me/x'));
+  replies.set('/api/sources/storage/chooseFolder', { path: ext.path, host: { path: ext.path, name: 'Backup' } });
+  picker.value = '#folder';
+  root.dispatchEvent({ type: 'change', target: picker });
+  await settle(); await settle();
+  assert.ok(!asked.some(([a, v]) => a === 'scan' && v === ext.path), 'a disk is picked, not scanned as a folder');
+  assert.equal(picker.value, ext.path, 'the disk itself is picked');
 });

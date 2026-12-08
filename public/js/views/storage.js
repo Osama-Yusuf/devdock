@@ -42,19 +42,11 @@
   const volKind = v => v.kind || (v.boot ? 'internal' : 'external');
   const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext' })[volKind(v)] || 'disk';
   const FOLDER = '#folder'; // the picker's "Scan a folder…" entry, never a real path
-  const volOptions = (list, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
+  const volOptions = (list, esc, root, demo) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
     `<option value="${esc(v.path)}">${esc(v.name)} · ${v.boot && v.encrypted ? 'Encrypted startup disk' : VOL_KIND[volKind(v)] || 'External'}</option>`).join('')
-    + `<option value="${FOLDER}">Scan a folder…</option>`;
-  // a chosen folder: a listed disk's own mount picks that disk, else a root of its own on the disk that holds it
-  const folderRoot = (path, disks) => {
-    if (disks.some(v => v.path === path)) return null;
-    const host = disks.filter(v => v.path === '/' || path.startsWith(v.path + '/')).sort((a, b) => b.path.length - a.path.length)[0];
-    return { name: path.split('/').pop() || path, path, kind: 'folder', host: host?.path || '/' };
-  };
-  // a picked entry: the folder one asks the Finder for a folder first
-  const volChoice = (value, choose, pick) => value === FOLDER ? choose() : pick(value);
+    + (demo ? '' : `<option value="${FOLDER}">Scan a folder…</option>`);
   // free/total sits beside the picker, so a refresh never rewrites an open list
-  const volSpace = (v, fmt) => v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
+  const volSpace = (v, fmt) => v?.kind === 'folder' ? `${fmt(v.host.free)} free on ${v.host.name}` : v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
   const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
   // snapshots and purgeable space as their own lines; anything estimated says "about"
   function systemLines(s, fmt) {
@@ -67,7 +59,7 @@
   // folders skipped without Full Disk Access: a count, never a silent 0
   // hidden after "Not now", and after Grant until the next scan
   const accessCount = (s, choice) => s.fda !== false || choice === 'no' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
-  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volChoice, folderRoot, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
+  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
@@ -76,13 +68,19 @@
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && roots().find(x => x.path === vol);
     if (!v) return s;
+    const scan = s.vol?.path === vol ? s.vol.scan : {};
+    if (v.kind === 'folder') { // its own size, walked so far or scanned; no free space of its own
+      const size = scan.scanned ?? scan.bytes ?? 0;
+      return { demo: s.demo, home: s.home, disk: { total: Math.max(size, 1), free: 0, data: size, folder: true }, scan };
+    }
     return { demo: s.demo, home: s.home, disk: { total: v.total, free: v.free, data: v.used ?? v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
   };
   const atRoot = p => p === '/' || p === vol;
   // the listed disks, then a picked folder with its disk's space
+  let rootsOf = [], rootsList = [];
   const roots = () => {
-    const host = folder && vols.find(v => v.path === folder.host);
-    return host ? [...vols, { ...folder, total: host.total, free: host.free, used: host.used }] : vols;
+    if (rootsOf[0] !== vols || rootsOf[1] !== folder) { rootsOf = [vols, folder]; rootsList = folder ? [...vols, folder] : vols; }
+    return rootsList;
   };
   const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -606,7 +604,7 @@
     sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
       if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
       vols = v;
-      if (folder && !v.some(x => x.path === folder.host)) folder = null; // its disk went: render falls back to the startup disk
+      if (folder?.listed && !v.some(x => x.path === folder.host.path)) folder = null; // its disk went: render falls back to the startup disk
       if (raw) setTree(raw); // the root ring is named after its disk
       DevDockViews.storage.render();
     });
@@ -630,18 +628,18 @@
   // a folder as the map root: scanned like a disk, read-only
   function chooseFolder() {
     view.querySelector('#stVol').value = vol || '/'; // until the Finder answers
-    sourceAction('storage', 'chooseFolder').then(r => {
+    sourceAction('storage', 'chooseFolder').then(async r => {
       if (!r?.path) return;
-      const f = folderRoot(r.path, vols);
-      if (!f) return pickVolume(r.path);
-      folder = f;
-      pickVolume(f.path);
-      sourceAction('storage', 'scan', { volume: f.path, folder: true });
+      if (vols.some(v => v.path === r.path)) return pickVolume(r.path); // a disk's own mount: that disk
+      // switch only once the scan is accepted; a refusal shows its error and leaves the current disk
+      if (!await sourceAction('storage', 'scan', { volume: r.path, folder: true })) return;
+      folder = { name: r.path.split('/').pop(), path: r.path, kind: 'folder', host: r.host, listed: vols.some(v => v.path === r.host.path) };
+      pickVolume(r.path);
     });
   }
 
   function onPick(e) {
-    if (e.target.id === 'stVol') return volChoice(e.target.value, chooseFolder, pickVolume);
+    if (e.target.id === 'stVol') return e.target.value === FOLDER ? chooseFolder() : pickVolume(e.target.value);
     const id = e.target.dataset.pick;
     if (id == null) return;
     if (e.target.checked) { picked.add(id); unpicked.delete(id); chosen.add(id); } else { picked.delete(id); unpicked.add(id); chosen.delete(id); }
@@ -768,7 +766,7 @@
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
-    const opts = volOptions(roots(), esc, rootName());
+    const opts = volOptions(roots(), esc, rootName(), s.demo);
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     if (picker.value !== (vol || '/')) picker.value = vol || '/';
     const cur = roots().find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
@@ -788,8 +786,8 @@
       const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" ${n === 'Hidden by macOS' && s.hidden ? 'data-act="hidden"' : ''} class="${c === 'url(#stGrad)' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
       off += v / d.total * C; return el;
     }).join('');
-    countTo(view.querySelector('#stFree'), d.free, big);
-    view.querySelector('#stOf').textContent = `free of ${fmt(d.total, true)}`;
+    countTo(view.querySelector('#stFree'), d.folder ? d.data : d.free, big);
+    view.querySelector('#stOf').textContent = d.folder ? 'in this folder' : `free of ${fmt(d.total, true)}`;
     const disclosure = `data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails"`;
     const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {

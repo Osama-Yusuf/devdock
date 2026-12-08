@@ -109,7 +109,7 @@ pub struct Storage {
 }
 
 #[derive(Default)]
-struct VolScan { path: String, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
+struct VolScan { path: String, mount: String, folder: bool, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
 
 #[derive(Default)]
 struct St {
@@ -219,8 +219,8 @@ impl Storage {
         let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(Option::is_some)).await;
         let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
         let path = self.vol.lock().unwrap().path.clone();
-        let gone = |l: &[Value]| !l.iter().any(|x| x["path"] == path.as_str());
-        if !path.is_empty() && !gone(&old) && gone(&v) { self.vol_let_go(i64::MAX); } // unmounted; a picked folder was never listed
+        let mount = self.vol.lock().unwrap().mount.clone();
+        if !path.is_empty() && host_of(&mount).is_none_or(|h| h.path != mount) { self.vol_let_go(i64::MAX); } // its disk unmounted
         v
     }
 
@@ -250,7 +250,9 @@ impl Storage {
             "chooseFolder" => {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
-                Ok(json!({ "path": path }))
+                let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
+                Ok(json!({ "path": path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+                    "total": h.total, "free": h.free } }))
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
@@ -264,13 +266,12 @@ impl Storage {
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
-                // a fresh look: it may have just been plugged in or out
-                let check = path.clone();
+                // a fresh look at the mount table (never a stat that waits on a server): it may have just been plugged in or out
                 let folder = p["folder"] == true;
-                let mounted = tokio::time::timeout(std::time::Duration::from_secs(5),
-                    tokio::task::spawn_blocking(move || if folder { Path::new(&check).is_dir() } else { mounted_at(&check) })).await;
-                if !matches!(mounted, Ok(Ok(true))) { return Err(ApiErr::gone(if folder { "That folder is gone" } else { "That disk is no longer mounted" })); }
-                if !self.begin_volume(&path).map_err(ApiErr::bad)? { return Ok(json!({})); }
+                let Some(host) = host_of(&path).filter(|h| folder || h.path == path) else {
+                    return Err(ApiErr::gone(if folder { "That folder's disk isn't mounted" } else { "That disk is no longer mounted" }));
+                };
+                if !self.begin_volume(&path, &host.path).map_err(ApiErr::bad)? { return Ok(json!({})); }
                 let me = &crate::state::ctx().sources.storage;
                 tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
                 Ok(json!({}))
@@ -476,12 +477,12 @@ impl Storage {
 
     /// Walks another disk from its mount path: blocking, a scan already under way wins
     /// Marks a scan of another disk as started, so a Stop right after counts. Ok(false): that disk is already being scanned
-    fn begin_volume(&self, path: &str) -> Result<bool, &'static str> {
+    fn begin_volume(&self, path: &str, mount: &str) -> Result<bool, &'static str> {
         let mut v = self.vol.lock().unwrap();
         if v.running { return if v.path == path { Ok(false) } else { Err("Another disk's scan is still finishing. Try again in a moment") }; }
         if v.walking { return Err("The stopped scan is still finishing. Try again in a moment"); }
         // a rescan of the same disk keeps its map until the new one is done
-        if v.path != path { *v = VolScan { path: path.into(), ..Default::default() }; }
+        if v.path != path { *v = VolScan { path: path.into(), mount: mount.into(), folder: path != mount, ..Default::default() }; }
         (v.running, v.walking, v.started, v.used) = (true, true, now_ms(), now_ms());
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
@@ -501,12 +502,12 @@ impl Storage {
     }
 
     #[cfg(test)]
-    fn scan_volume(&self, path: &str) { if self.begin_volume(path) == Ok(true) { self.walk_volume(path); } }
+    fn scan_volume(&self, path: &str) { if self.begin_volume(path, path) == Ok(true) { self.walk_volume(path); } }
 
     fn vol_json(&self) -> Value {
         let v = self.vol.lock().unwrap();
         let (files, bytes) = (self.vprog.files.load(Ordering::Relaxed), self.vprog.bytes.load(Ordering::Relaxed));
-        json!({ "path": v.path, "scan": { "running": v.running, "files": files, "bytes": bytes, "started": v.started, "took": v.took, "at": v.at,
+        json!({ "path": v.path, "folder": v.folder, "scan": { "running": v.running, "files": files, "bytes": bytes, "started": v.started, "took": v.took, "at": v.at,
             "scanned": v.tree.as_ref().map(|t| t.nodes[0].size) } })
     }
 
@@ -1393,20 +1394,35 @@ fn volumes() -> Vec<Value> {
 }
 
 /// FileVault on? Asked at most hourly: turning it on or off is rare
+/// A failed ask is retried after a minute
 fn filevault() -> bool {
-    static AT: Mutex<(i64, bool)> = Mutex::new((0, false));
-    let mut g = AT.lock().unwrap();
-    if g.0 == 0 || now_ms() - g.0 > 3_600_000 {
-        *g = (now_ms(), std::process::Command::new("/usr/bin/fdesetup").arg("isactive").output().is_ok_and(|o| o.stdout.starts_with(b"true")));
-    }
-    g.1
+    static AT: Mutex<Option<(i64, i64, bool)>> = Mutex::new(None); // asked at, keep for, answer
+    if let Some((at, keep, on)) = *AT.lock().unwrap() { if now_ms() - at < keep { return on; } }
+    let on = fdesetup(); // off the lock: it can hang
+    *AT.lock().unwrap() = Some((now_ms(), if on.is_some() { 3_600_000 } else { 60_000 }, on.unwrap_or(false)));
+    on.unwrap_or(false)
 }
 
-/// Is a disk still mounted right at `path`? One statfs, nothing that waits on a server
-fn mounted_at(path: &str) -> bool {
-    let Ok(c) = std::ffi::CString::new(path) else { return false };
-    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-    unsafe { libc::statfs(c.as_ptr(), &mut s) == 0 && std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes() == path.as_bytes() }
+/// `fdesetup isactive`, given 2s; None when it fails or hangs
+fn fdesetup() -> Option<bool> {
+    let mut c = std::process::Command::new("/usr/bin/fdesetup").arg("isactive").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let end = now_ms() + 2_000;
+    while c.try_wait().ok()?.is_none() {
+        if now_ms() > end { let _ = c.kill(); let _ = c.wait(); return None; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut c.stdout.take()?, &mut out).ok()?;
+    Some(out.starts_with("true")) // exits 1 when off, still says "false"
+}
+
+/// The mount a path lives on, from the mount table alone (MNT_NOWAIT): nothing waits on a stale server
+struct Host { path: String, total: u64, free: u64 }
+fn host_of(path: &str) -> Option<Host> {
+    let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    mounts().into_iter().map(|m| (cstr(&m.f_mntonname), m)).filter(|(p, _)| p == "/" || path == p || path.starts_with(&format!("{p}/")))
+        .max_by_key(|(p, _)| p.len())
+        .map(|(p, m)| Host { path: p, total: m.f_blocks * m.f_bsize as u64, free: m.f_bavail * m.f_bsize as u64 })
 }
 
 /// Every mount, copied out: getmntinfo's shared buffer isn't thread-safe
@@ -1638,7 +1654,10 @@ mod tests {
         assert!(!Da::default().device("/dev/no-such-disk").image);
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");
-        assert!(mounted_at("/") && !mounted_at("/usr") && !mounted_at("/no/such/disk"));
+        assert_eq!(host_of("/").unwrap().path, "/");
+        assert_eq!(host_of("/usr/bin").unwrap().path, "/", "a folder lives on the disk mounted above it");
+        assert!(host_of("/System/Volumes/Data/Users").unwrap().path.starts_with("/System/Volumes/Data"));
+        assert!(filevault() == filevault(), "cached");
     }
 
     #[test]
@@ -1668,9 +1687,9 @@ mod tests {
         s.scan_volume(&root);
         assert_eq!(s.vol_json()["scan"]["running"], false);
         // a scan under way: the same disk is a no-op, another one a clear error, and a Stop right away holds
-        assert_eq!(s.begin_volume(&root), Ok(true));
-        assert_eq!(s.begin_volume(&root), Ok(false));
-        assert!(s.begin_volume("/Volumes/Other").is_err());
+        assert_eq!(s.begin_volume(&root, &root), Ok(true));
+        assert_eq!(s.begin_volume(&root, &root), Ok(false));
+        assert!(s.begin_volume("/Volumes/Other", "/Volumes/Other").is_err());
         s.vprog.stop.store(true, Ordering::Relaxed);
         s.walk_volume(&root);
         assert!(s.vol_map(&root).is_some(), "a stopped rescan keeps the last map");

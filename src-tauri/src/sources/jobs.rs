@@ -813,9 +813,10 @@ impl Jobs {
 
     /// The native file or folder picker
     async fn pick(&self, p: &Value) -> ApiResult<Value> {
-        let what = if p["folder"] == true { "folder" } else { "file" };
-        let o = run("/usr/bin/osascript", &["-e", &format!("POSIX path of (choose {what})")], Duration::from_secs(300)).await;
-        let path = o.stdout.trim();
+        let path = if p["folder"] == true { crate::util::choose_folder("").await } else {
+            Some(run("/usr/bin/osascript", &["-e", "POSIX path of (choose file)"], Duration::from_secs(300)).await.stdout.trim().to_string())
+        }.unwrap_or_default();
+        let path = path.as_str();
         let h = self.home.to_string_lossy();
         Ok(json!({ "path": if path.is_empty() { Value::Null } else { json!(path.strip_prefix(h.as_ref()).map_or(path.to_string(), |r| format!("~{r}"))) } }))
     }

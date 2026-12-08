@@ -116,3 +116,11 @@ test("a job id with a quote can't break out of its onclick", () => {
   const h = menuHTML({ id: "x'y", kind: 'cron', label: 'l', program: 'p' }, 0);
   assert.match(h, /onclick="DevDockViews\.jobs\.edit\(this\.dataset\.id\)" data-id="x&#39;y"/);
 });
+
+test('bulk leaves app jobs out unless only app jobs are picked', () => {
+  const { bulk } = require('../public/js/views/jobs.js');
+  const mine = { id: 'm', kind: 'launchd', scope: 'user', loaded: false }, app = { id: 'a', kind: 'launchd', scope: 'user', app: true, loaded: true };
+  const labels = items => bulk(items.map(raw => ({ raw }))).map(a => a.label);
+  assert.ok(!labels([mine, app]).includes('Disable'), 'the app job is not swept in');
+  assert.ok(labels([app]).includes('Disable'));
+});

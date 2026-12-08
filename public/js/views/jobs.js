@@ -322,12 +322,14 @@
   // ── selection (js/selection.js) ──
   function pick(key) {
     const j = data().find(x => x.id === key);
-    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[j.scope], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
+    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
   }
   // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
   // (crontab ids are line positions: the server rewrites all of them in one go)
   function bulk(items) {
-    const mine = items.map(i => i.raw).filter(editable);
+    // app jobs join a bulk action only when nothing but app jobs is picked
+    const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
+    const mine = own.length ? own : sel;
     if (!mine.length) return [];
     const run = (op, verb) => async () => {
       if (!await confirmAct(op, mine)) return false;

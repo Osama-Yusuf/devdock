@@ -53,16 +53,16 @@ test('finished_projection_uses_reported_bytes', () => {
 const fmt = b => `${b}B`, esc = s => String(s);
 
 test('disk_picker_lists_a_single_disk_with_kind_and_space', () => {
-  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'startup', boot: true, total: 500, free: 100 }], '/', fmt, esc);
+  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, total: 500, free: 100 }], esc);
   assert.equal((html.match(/<option/g) || []).length, 1);
   assert.match(html, />Macintosh HD · Internal</);
   assert.equal(CleanProgress.volSpace({ total: 500, free: 100 }, fmt), '100B free of 500B');
-  assert.match(CleanProgress.volOptions([], '/', fmt, esc, 'Boot'), /Boot/, 'never empty');
+  assert.match(CleanProgress.volOptions([], esc, 'Boot'), /Boot/, 'never empty');
   const sd = { name: 'SD', path: '/Volumes/SD', kind: 'removable', removable: true, total: 9, free: 1 };
-  assert.match(CleanProgress.volOptions([sd], '/', fmt, esc), /SD · Removable/);
+  assert.match(CleanProgress.volOptions([sd], esc), /SD · Removable/);
   assert.equal(CleanProgress.volIcon(sd), 'ext');
-  assert.match(CleanProgress.volOptions([{ name: 'NAS', path: '/Volumes/NAS', kind: 'network', total: 9, free: 1 }], '/', fmt, esc), /NAS · Network/);
-  assert.match(CleanProgress.volOptions([{ name: 'USB', path: '/Volumes/USB', kind: 'external', total: 9, free: 1 }], '/', fmt, esc), /USB · External/);
+  assert.match(CleanProgress.volOptions([{ name: 'NAS', path: '/Volumes/NAS', kind: 'network', total: 9, free: 1 }], esc), /NAS · Network/);
+  assert.match(CleanProgress.volOptions([{ name: 'USB', path: '/Volumes/USB', kind: 'external', total: 9, free: 1 }], esc), /USB · External/);
 });
 
 test('snapshots_and_purgeable_get_their_own_lines', () => {

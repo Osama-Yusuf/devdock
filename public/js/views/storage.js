@@ -38,11 +38,11 @@
     }
   }
   // the disk picker: every listed disk with its kind and free/total, shown even with one disk
-  const VOL_KIND = { startup: 'Internal', internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network' };
+  const VOL_KIND = { internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network' };
   const volKind = v => v.kind || (v.boot ? 'internal' : 'external');
   const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext' })[volKind(v)] || 'disk';
-  const volOptions = (list, current, fmt, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
-    `<option value="${esc(v.path)}"${v.path === current ? ' selected' : ''}>${esc(v.name)} · ${VOL_KIND[volKind(v)] || 'External'}</option>`).join('');
+  const volOptions = (list, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
+    `<option value="${esc(v.path)}">${esc(v.name)} · ${VOL_KIND[volKind(v)] || 'External'}</option>`).join('');
   // free/total sits beside the picker, so a refresh never rewrites an open list
   const volSpace = (v, fmt) => v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
   const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
@@ -61,7 +61,8 @@
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
-  let vol = null, vols = [], volsAt = 0, fdaSession = null;
+  let vol = null, vols = [], volsAt = 0, fdaChoice = null;
+  try { fdaChoice = localStorage.getItem('devdock:storage-fda-pill'); } catch {}
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
     if (!v) return s;
@@ -656,11 +657,11 @@
     else if (act === 'thinSnapshots') thinSnapshots();
     else if (act === 'fda') {
       sourceAction('storage', 'fda'); const at = S().scan?.at;
-      try { localStorage.setItem('devdock:storage-fda', '1'); if (at) localStorage.setItem('devdock:storage-fda-pill', 'grant:' + at); } catch {}
-      if (!at) fdaSession = 'no'; // no scan to wait for: just this session
+      fdaChoice = at ? 'grant:' + at : 'no'; // no scan to wait for: hidden for this session only
+      try { localStorage.setItem('devdock:storage-fda', '1'); if (at) localStorage.setItem('devdock:storage-fda-pill', fdaChoice); } catch {}
       paintNotes(); paintHero();
     }
-    else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); localStorage.setItem('devdock:storage-fda-pill', 'no'); } catch {} paintNotes(); paintHero(); }
+    else if (act === 'fdaNo') { fdaChoice = 'no'; try { localStorage.setItem('devdock:storage-fda', '1'); localStorage.setItem('devdock:storage-fda-pill', 'no'); } catch {} paintNotes(); paintHero(); }
   }
 
   const showApps = () => window.DevDockUninstall?.show(view.querySelector('#stApps'));
@@ -737,12 +738,12 @@
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
-    const opts = volOptions(vols, vol || '/', fmt, esc, rootName());
-    if (picker.dataset.opts !== opts && document.activeElement !== picker) { picker.dataset.opts = opts; picker.html = opts; }
+    const opts = volOptions(vols, esc, rootName());
+    if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
+    if (picker.value !== (vol || '/')) picker.value = vol || '/';
     const cur = vols.find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
     if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.html = I[icon]; }
-    view.querySelector('#stVolSpace').textContent = volSpace(cur, fmt);
-    let fdaChoice = fdaSession; try { fdaChoice ||= localStorage.getItem('devdock:storage-fda-pill'); } catch {}
+    view.querySelector('#stVolSpace').textContent = vol ? volSpace(cur, fmt) : ''; // the gauge already shows the startup disk
     const needFda = accessCount(s, fdaChoice);
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],
@@ -766,7 +767,7 @@
       return n === 'Hidden by macOS' && s.hidden ? `<button ${disclosure}>${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
       + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
-      + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} need Full Disk Access<b>Grant</b></button>` : '');
+      + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} ${needFda === 1 ? 'needs' : 'need'} Full Disk Access<b>Grant</b></button>` : '');
     const details = view.querySelector('#stHiddenDetails');
     details.hidden = !hiddenOpen || !s.hidden || !(hidden || snapshotNote);
     details.html = details.hidden ? '' : hiddenRows(s);

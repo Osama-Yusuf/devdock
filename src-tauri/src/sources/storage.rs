@@ -1316,9 +1316,10 @@ pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
 pub struct Device { pub image: bool, pub external: bool }
 
 impl Device {
-    fn from_da(model: &str, protocol: &str) -> Self {
+    /// `internal`: Disk Arbitration's DeviceInternal, None when it doesn't say
+    fn from_da(model: &str, protocol: &str, internal: Option<bool>) -> Self {
         let image = model == "Disk Image" || matches!(protocol, "Disk Image" | "Virtual Interface");
-        Self { image, external: !image && matches!(protocol, "USB" | "Thunderbolt" | "FireWire" | "Secure Digital" | "SD") }
+        Self { image, external: !image && internal == Some(false) }
     }
 }
 
@@ -1333,17 +1334,16 @@ fn time_machine(path: &str, from: &str) -> bool {
     path.contains("com.apple.TimeMachine") || path.contains(".timemachine") || from.contains("TimeMachine")
 }
 
-/// Worth asking Disk Arbitration about: a local read-only or nobrowse mount that isn't Time Machine's
+/// Worth asking Disk Arbitration about: any local mount under /Volumes that isn't Time Machine's
 fn candidate(m: &Mount, from: &str) -> bool {
-    m.path != "/" && m.flags & libc::MNT_LOCAL as u32 != 0 && m.flags & (libc::MNT_RDONLY | libc::MNT_DONTBROWSE) as u32 != 0
-        && !time_machine(&m.path, from)
+    m.path.starts_with("/Volumes/") && m.flags & libc::MNT_LOCAL as u32 != 0 && !time_machine(&m.path, from)
 }
 
 /// The disk picker's list: browsable disks plus nobrowse disks under /Volumes on an external bus. Never a
 /// mounted .dmg, Time Machine, or a nobrowse network mount
 pub fn listed(m: &Mount, from: &str, dev: Device) -> bool {
     if dev.image || time_machine(&m.path, from) { return false; }
-    browsable(m) || m.path.starts_with("/Volumes/") && candidate(m, from) && dev.external
+    browsable(m) || candidate(m, from) && dev.external
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
@@ -1410,6 +1410,7 @@ unsafe extern "C" {
     fn DADiskCopyDescription(d: CfRef) -> CfRef;
     static kDADiskDescriptionDeviceModelKey: CfRef;
     static kDADiskDescriptionDeviceProtocolKey: CfRef;
+    static kDADiskDescriptionDeviceInternalKey: CfRef;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -1418,6 +1419,8 @@ unsafe extern "C" {
     fn CFGetTypeID(r: CfRef) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFRelease(r: CfRef);
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(b: CfRef) -> bool;
 }
 
 impl Da {
@@ -1435,7 +1438,9 @@ impl Da {
                 if v.is_null() || CFGetTypeID(v) != CFStringGetTypeID() || !CFStringGetCString(v, buf.as_mut_ptr(), 64, 0x0800_0100) { return String::new(); }
                 std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
             };
-            let d = Device::from_da(&text(kDADiskDescriptionDeviceModelKey), &text(kDADiskDescriptionDeviceProtocolKey));
+            let iv = if desc.is_null() { std::ptr::null() } else { CFDictionaryGetValue(desc, kDADiskDescriptionDeviceInternalKey) };
+            let internal = (!iv.is_null() && CFGetTypeID(iv) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(iv));
+            let d = Device::from_da(&text(kDADiskDescriptionDeviceModelKey), &text(kDADiskDescriptionDeviceProtocolKey), internal);
             for r in [desc, disk] { if !r.is_null() { CFRelease(r); } }
             d
         }
@@ -1593,15 +1598,17 @@ mod tests {
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
         assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/Prizm", "/Volumes/NTFS"], "read-only images and NFS stay, nobrowse and cryptexes go");
         // the picker: nobrowse physical disks under /Volumes come back; images, Time Machine and nobrowse network mounts never do
-        let (none, usb, image) = (Device::default(), Device::from_da("", "USB"), Device::from_da("Disk Image", ""));
-        assert!(Device::from_da("", "Virtual Interface").image && Device::from_da("", "Disk Image").image);
-        assert!(Device::from_da("", "Secure Digital").external && !Device::from_da("", "SATA").external && !Device::from_da("", "PCI-Express").external);
+        let (none, usb, image) = (Device::default(), Device::from_da("", "USB", Some(false)), Device::from_da("Disk Image", "", Some(false)));
+        assert!(Device::from_da("", "Virtual Interface", Some(false)).image && Device::from_da("", "Disk Image", None).image);
+        assert!(Device::from_da("", "PCI-Express", Some(false)).external, "a Thunderbolt NVMe enclosure is external");
+        assert!(!Device::from_da("", "SATA", Some(true)).external && !Device::from_da("", "USB", None).external);
+        assert!(!listed(&m("/Volumes/Work", "apfs", local), "/dev/disk7s1", image), "a writable dmg or sparsebundle is an image");
+        assert!(!candidate(&m("/System/Volumes/Data", "apfs", local), ""), "never asked outside /Volumes");
         let dev = |x: &Mount| if x.path == "/Volumes/Prizm" || x.path.starts_with("/Volumes/dmg.") { image } else { none };
         let picked: Vec<&str> = all.iter().filter(|x| listed(x, "", dev(x))).map(|x| x.path.as_str()).collect();
         assert_eq!(picked, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/NTFS"]);
         assert!(listed(&m("/Volumes/Card", "exfat", local | hide), "/dev/disk5s1", usb), "a nobrowse USB disk shows");
-        assert!(!listed(&m("/Volumes/Card", "exfat", local | hide), "/dev/disk5s1", Device::from_da("", "SATA")), "a nobrowse internal-bus disk doesn't");
-        assert!(!listed(&m("/Users/me/img", "apfs", local | ro), "/dev/disk9s1", image), "an image outside /Volumes doesn't");
+        assert!(!listed(&m("/Volumes/Card", "exfat", local | hide), "/dev/disk5s1", Device::from_da("", "SATA", Some(true))), "a nobrowse internal disk doesn't");
         assert!(!listed(&m("/Volumes/Share", "smbfs", hide), "//nas/share", usb), "nobrowse network never");
         assert!(!listed(&m("/Volumes/.timemachine/x/2024.backup", "apfs", local), "/dev/disk6s1", usb));
         assert!(!listed(&m("/Volumes/Backups of Mac", "apfs", local), "com.apple.TimeMachine.2024@/dev/disk6s1", usb));

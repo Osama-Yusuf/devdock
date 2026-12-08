@@ -183,10 +183,10 @@
     disable: { verb: 'Disable', body: (j, n) => n > 1 ? 'They won\'t run until you enable them.'
       : j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.' },
   };
-  async function confirmAct(action, jobs) {
+  async function confirmAct(action, jobs, note = '') {
     const w = WORDING[action], j = jobs[0], n = jobs.length;
     if (!w) return true;
-    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n), w.verb);
+    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n) + note, w.verb);
   }
   async function doAct(j, action) {
     const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
@@ -329,10 +329,11 @@
   function bulk(items) {
     // app jobs join a bulk action only when nothing but app jobs is picked
     const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
-    const mine = own.length ? own : sel;
+    const mine = own.length ? own : sel, skipped = sel.length - mine.length;
+    const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
     if (!mine.length) return [];
     const run = (op, verb) => async () => {
-      if (!await confirmAct(op, mine)) return false;
+      if (!await confirmAct(op, mine, note)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
       if (!r) return false;
       const failed = r.failed || [];
@@ -349,7 +350,7 @@
     return acts;
   }
 
-  const api = { render, pick, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

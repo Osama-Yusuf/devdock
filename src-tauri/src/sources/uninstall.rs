@@ -47,6 +47,27 @@ pub fn bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+type Mtimes = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+static BIDS: std::sync::Mutex<Option<(Mtimes, std::sync::Arc<std::collections::HashSet<String>>)>> = std::sync::Mutex::new(None);
+
+/// Bundle IDs (lowercased) of the apps in `dirs`, cached on the mtimes of those folders and
+/// their vendor subfolders. The lock is held while reading, so overlapping callers wait, not redo
+pub fn bundle_ids(dirs: &[PathBuf]) -> std::sync::Arc<std::collections::HashSet<String>> {
+    let mt = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut key: Mtimes = vec![];
+    for d in dirs {
+        key.push((d.clone(), mt(d)));
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        key.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_none_or(|x| x != "app") && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())).map(|p| { let t = mt(&p); (p, t) }));
+    }
+    key.sort();
+    let mut c = BIDS.lock().unwrap();
+    if let Some((k, ids)) = c.as_ref() { if *k == key { return ids.clone(); } }
+    let ids = std::sync::Arc::new(bundles(dirs).iter().filter_map(|p| info(p)).map(|a| a.bid.to_lowercase()).collect());
+    *c = Some((key, std::sync::Arc::clone(&ids)));
+    ids
+}
+
 pub fn short_hash(s: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()

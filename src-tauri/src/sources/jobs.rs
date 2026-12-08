@@ -3,7 +3,7 @@
 //! Writes (create, save, toggle, delete, run) touch only the user's own LaunchAgents and crontab:
 //! every plist write goes through `Jobs::write`, which refuses anything else. Each edit or delete
 //! backs up first to <data>/jobs-backup/.
-use super::uninstall::{app_dirs, bundles, plist_json, short_hash};
+use super::uninstall::{app_dirs, bundle_ids, plist_json, short_hash};
 use crate::state::Ctx;
 use crate::util::{home, run, ApiErr, ApiResult, Out};
 use serde_json::{json, Value};
@@ -21,13 +21,12 @@ type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 pub type Runner = Box<dyn Fn(&str, &[&str], Option<&str>) -> Out + Send + Sync>;
 
 pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
-    /// app bundle IDs, read again only when /Applications or ~/Applications changes
-    apps: Mutex<(Vec<Option<std::time::SystemTime>>, HashSet<String>)>, pub runner: Runner, pub home: PathBuf,
+ pub runner: Runner, pub home: PathBuf,
     /// held across every crontab read-modify-write so two edits can't drop each other's line
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), apps: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -128,26 +127,21 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
     }))
 }
 
-/// Bundle IDs (lowercased) of the apps uninstall sees in these folders.
-/// ponytail: one plutil per app, run only when an apps folder's mtime changes
-pub fn app_bundles(dirs: &[PathBuf]) -> HashSet<String> {
-    bundles(dirs).iter()
-        .filter_map(|a| plist_json(&a.join("Contents/Info.plist"), &["CFBundleIdentifier"])["CFBundleIdentifier"].as_str().map(str::to_lowercase))
-        .collect()
-}
-
-/// A user LaunchAgent an app installed (updaters and the like), not one of your own:
-/// it runs from Application Support or ~/Library/Google, or its label is an installed app's bundle ID
-/// (or one under it, `<id>.helper`). A shell `-c` job (what DevDock writes) never is
+/// A user LaunchAgent an app installed (helpers, updaters), not one of your own: it runs from
+/// under ~/Library (not LaunchAgents), /Library/Application Support or inside an .app, or its label
+/// is an installed app's bundle ID or one under it (`<id>.helper`). A shell `-c` job (what DevDock writes) never is
 pub fn is_app(d: &Value, home: &Path, ids: &HashSet<String>) -> bool {
     let args: Vec<&str> = d["ProgramArguments"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
     if d["Program"].is_null() && args.len() >= 2 && ["/bin/sh", "/bin/zsh", "/bin/bash"].contains(&args[0]) && args[1] == "-c" { return false; }
     let prog = d["Program"].as_str().or(args.first().copied()).unwrap_or("");
-    let prog = match prog.strip_prefix("~/") { Some(r) => home.join(r).to_string_lossy().into_owned(), None => prog.to_string() };
-    let h = home.to_string_lossy();
-    if [format!("{h}/Library/Application Support/"), format!("{h}/Library/Google/"), "/Library/Application Support/".into()].iter().any(|p| prog.starts_with(p.as_str())) { return true; }
+    let prog = match prog.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(prog) };
+    let lib = home.join("Library");
+    if (prog.starts_with(&lib) && !prog.starts_with(lib.join("LaunchAgents"))) || prog.starts_with("/Library/Application Support")
+        || prog.to_string_lossy().contains(".app/Contents/") { return true; }
+    // the label and each of its dot-prefixes: com.x.app.helper, com.x.app, com.x
     let label = d["Label"].as_str().unwrap_or("").to_lowercase();
-    ids.contains(&label) || ids.iter().any(|b| label.starts_with(&format!("{b}.")))
+    let mut l = label.as_str();
+    loop { if ids.contains(l) { return true; } match l.rfind('.') { Some(i) => l = &l[..i], None => return false } }
 }
 
 /// Every plist in the three launchd folders. `home` is passed in so tests can point it elsewhere
@@ -180,14 +174,9 @@ impl Jobs {
             let list = parse_list(&list.stdout);
             let h = home();
             let mut cache = std::mem::take(&mut *self.plists.lock().unwrap());
-            let mut apps = std::mem::take(&mut *self.apps.lock().unwrap());
-            let (mut jobs, cache, apps) = tokio::task::spawn_blocking(move || {
-                let dirs = app_dirs();
-                let mt: Vec<_> = dirs.iter().map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok()).collect();
-                if apps.0 != mt { apps = (mt, app_bundles(&dirs)); }
-                let j = launchd_jobs(&h, &list, &mut cache, &apps.1); (j, cache, apps) }).await.unwrap_or_default();
+            let (mut jobs, cache) = tokio::task::spawn_blocking(move || {
+                let j = launchd_jobs(&h, &list, &mut cache, &bundle_ids(&app_dirs())); (j, cache) }).await.unwrap_or_default();
             *self.plists.lock().unwrap() = cache;
-            *self.apps.lock().unwrap() = apps;
             // launchctl failed: keep what the last scan knew rather than calling every job "not loaded"
             if !listed {
                 let last = self.last.lock().unwrap();
@@ -634,8 +623,11 @@ mod tests {
         let job = |v: Value| is_app(&v, home, &HashSet::new());
         assert!(job(json!({ "Label": "com.valvesoftware.steamclean", "Program": "/Users/me/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclean" })));
         assert!(job(json!({ "Label": "x", "ProgramArguments": ["~/Library/Google/GoogleSoftwareUpdate/agent"] })));
+        assert!(job(json!({ "Label": "us.zoom.updater", "ProgramArguments": ["/Users/me/Library/PrivilegedHelperTools/zoom"] })));
+        assert!(!job(json!({ "Label": "x", "ProgramArguments": ["/Users/me/Library/LaunchAgents/run.sh"] })));
+        assert!(!job(json!({ "Label": "x", "ProgramArguments": ["/Users/me/backup.sh"] })), "a script in ~ stays user");
         assert!(job(json!({ "Label": "x", "Program": "/Library/Application Support/Vendor/tool" })));
-        assert!(!job(json!({ "Label": "x", "ProgramArguments": ["/Applications/Foo.app/Contents/MacOS/helper"] })), "a hand-written .app job stays user");
+        assert!(job(json!({ "Label": "x", "ProgramArguments": ["/Applications/Foo.app/Contents/MacOS/helper"] })));
         assert!(!job(json!({ "Label": "homebrew.mxcl.redis", "ProgramArguments": ["/opt/homebrew/opt/redis/bin/redis-server"] })), "Homebrew stays user");
         assert!(!job(json!({ "Label": "sh.atuin.daemon", "ProgramArguments": ["/Users/me/.atuin/bin/atuin", "daemon"] })));
         for sh in ["/bin/sh", "/bin/zsh", "/bin/bash"] {
@@ -649,7 +641,7 @@ mod tests {
             std::fs::create_dir_all(&c).unwrap();
             std::fs::write(c.join("Info.plist"), format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#)).unwrap();
         }
-        let ids = app_bundles(&[apps.clone()]);
+        let ids = bundle_ids(&[apps.clone()]);
         assert!(ids.contains("com.github.githubclient"));
         let bin = |l: &str| json!({ "Label": l, "ProgramArguments": ["/usr/local/bin/x"] });
         assert!(is_app(&bin("com.valvesoftware.steam.helper"), home, &ids));
@@ -686,7 +678,7 @@ mod tests {
             }
         });
         let home = root.join("home").canonicalize().unwrap();
-        (Jobs { last: Default::default(), plists: Default::default(), apps: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+        (Jobs { last: Default::default(), plists: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }

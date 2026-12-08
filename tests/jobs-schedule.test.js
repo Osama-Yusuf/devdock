@@ -124,3 +124,13 @@ test('bulk leaves app jobs out unless only app jobs are picked', () => {
   assert.ok(!labels([mine, app]).includes('Disable'), 'the app job is not swept in');
   assert.ok(labels([app]).includes('Disable'));
 });
+
+test('an app job reads App in its chip and in the selection facts', () => {
+  const { rowHTML, pick } = require('../public/js/views/jobs.js');
+  const app = { id: 'g', kind: 'launchd', scope: 'user', app: true, label: 'com.google.x', program: '/x', schedule: {} };
+  global.DevDock = { sourceData: { jobs: { jobs: [app] } } }; global.esc = String;
+  try {
+    assert.match(rowHTML(app, 0), /<span class="chip chip-mux">App<\/span>/);
+    assert.equal(pick('g').facts.kind, 'App');
+  } finally { delete global.DevDock; delete global.esc; }
+});

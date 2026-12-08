@@ -49,3 +49,27 @@ test('finished_projection_uses_reported_bytes', () => {
     assert.deepEqual(run.projection(1000, 5000, 2000), { freeAfter: 1000 + freed, gainPercent: freed / 50 });
   }
 });
+
+const fmt = b => `${b}B`, esc = s => String(s);
+
+test('disk_picker_lists_a_single_disk_with_kind_and_space', () => {
+  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'startup', boot: true, total: 500, free: 100 }], '/', fmt, esc);
+  assert.equal((html.match(/<option/g) || []).length, 1);
+  assert.match(html, /Macintosh HD · Internal · 100B free of 500B/);
+  assert.match(CleanProgress.volOptions([], '/', fmt, esc), /Macintosh HD/, 'never empty');
+  assert.match(CleanProgress.volOptions([{ name: 'NAS', path: '/Volumes/NAS', kind: 'network', total: 9, free: 1 }], '/', fmt, esc), /NAS · Network/);
+  assert.match(CleanProgress.volOptions([{ name: 'USB', path: '/Volumes/USB', kind: 'external', total: 9, free: 1 }], '/', fmt, esc), /USB · External/);
+});
+
+test('snapshots_and_purgeable_get_their_own_lines', () => {
+  const lines = CleanProgress.systemLines({ disk: { purgeable: 7 }, hidden: { snapshots: { count: 3, measured: 2, measuredBytes: 40 } } }, fmt);
+  assert.deepEqual(lines.map(l => [l.key, l.size]), [['snapshots', 'about 40B'], ['purgeable', 'about 7B']]);
+  assert.equal(CleanProgress.systemLines({ disk: {}, hidden: { snapshots: { count: 2, measured: 0 } } }, fmt)[0].size, 'Size unknown');
+});
+
+test('folders_needing_full_disk_access_are_counted_not_zeroed', () => {
+  const s = fda => ({ fda, hidden: { folders: { home: { count: 8, measuredBytes: 0 } } } });
+  assert.equal(CleanProgress.accessCount(s(false)), 8);
+  assert.equal(CleanProgress.accessCount(s(true)), 0);
+  assert.equal(CleanProgress.accessCount({ fda: false }), 0);
+});

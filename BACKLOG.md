@@ -16,8 +16,7 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 
 | # | Item | Score | Why |
 |---|------|-------|-----|
-| 6 | **Killer:** Scheduled jobs tab: launchd, cron, systemd timers (Linux), Task Scheduler (Windows later). View status, last run, logs; create, edit, enable/disable, delete. Frictionless, not bloated | 20 | Nobody does this well in one place; fits "everything running on my machine" |
-| 7 | **Killer:** Kubernetes mode in Containers: switch context and namespace, pods/deployments/logs, refresh; then create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 16 | Big audience; OrbStack k8s already detected |
+| 7 | Kubernetes part 2: create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 12 | Part 1 shipped |
 | 8 | Faster storage scan while staying 100% accurate (parallel walk, incremental rescan, reuse the map) | 16 | Scan time is the first impression of Storage |
 | 9 | Repo refresh: README, description, screenshots | 16 | Nobody installs what they can't see; cheap |
 | 10 | Premium onboarding: short, Apple HIG style, pick which tabs you want | 15 | First run decides retention; tab picking also cuts memory |
@@ -39,8 +38,10 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 21 | Process details: children, connections, open files, env; resume ended agent sessions | 6 | Nice to have |
 | 22 | Antivirus | ? | Needs a design talk first |
 | 23 | Windows and Linux desktop support for the app itself | ? | Large; decide after 6 and 7 |
+| 24 | **Marketplace:** one-click cron and automation recipes, storage cleanup presets, one-click self-hosted apps, one-click k8s clusters from Containers. Works out of the box; modern, distinctive design and layout with subtle animation | ? | One place to start anything DevDock can run |
 
 ## Done recently
+- Scheduled jobs tab (#6) and Kubernetes mode part 1 (#7) (#99 to #110)
 - Clean run fixes (#79), agent jump in Rex/tmux/herdr (#78), Apple apps in All (#81)
 - WebView memory (#82), keep-alive tabs (#89), perfcheck (#88)
 - Hidden by macOS breakdown (#87), volume picker (#93, #95), sticky nav (#91)

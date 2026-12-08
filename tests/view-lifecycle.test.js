@@ -802,7 +802,7 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /9.6 GB/);
   assert.match(html, /25.3 GB/);
   assert.match(html, /Earlier scans measured 2 of 8/);
-  assert.match(html, /Purgeable space \(19.0 GB\)/);
+  assert.match(html, /Purgeable space<\/div>.*about 19.0 GB/);
   click('#stHiddenDetails [data-act="fda"]');
   click('#stHiddenDetails [data-act="thinSnapshots"]');
   await settle();
@@ -830,9 +830,9 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   hidden.folders.home.bytes = hidden.other = 0;
   context.DevDockViews.storage.render();
   assert.match(html, /9.0 GB attributed to hidden space/);
-  assert.match(html, /≈ 9.6 GB/);
+  assert.match(html, /about 9.6 GB/);
   assert.match(html, /0 KB attributed to hidden space/);
-  assert.match(html, /≈ 5.1 GB/);
+  assert.match(html, /about 5.1 GB/);
   storage.demo = true;
   context.DevDockViews.storage.render();
   assert.equal(details.querySelector('[data-act="thinSnapshots"]'), null);
@@ -1631,7 +1631,7 @@ test('arrows move tab focus; keyboard activation keeps focus in the tablist over
   assert.equal(document.activeElement, tabs[1]);
 });
 
-test('Storage volume picker: hidden with one disk, boot-only panes hide on another, unmount falls back', async () => {
+test('Storage volume picker: shown with one disk, boot-only panes hide on another, unmount falls back', async () => {
   const { context, document, replies } = dashboard();
   const boot = { name: 'Boot', path: '/', total: 100, free: 40, boot: true };
   const ext = { name: 'Backup', path: '/Volumes/Backup', total: 50, free: 10, removable: true };
@@ -1648,15 +1648,16 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   const root = document.getElementById('storageView'), picker = root.querySelector('#stVol');
   root.dispatchEvent({ type: 'click', target: root.querySelector('#stPanes [data-v="clean"]') });
   const pane = v => root.querySelector(`#stPanes [data-v="${v}"]`);
-  assert.equal(picker.hidden, true, 'one disk: no picker');
+  assert.equal(picker.hidden, false, 'one disk: the picker still shows');
+  assert.match(picker.dataset.opts, /Boot · Internal · /);
   assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Boot/);
   replies.set('/api/sources/storage/volumes', [boot, ext]);
   context.DevDockViews.storage.render();
   await settle();
-  assert.equal(picker.hidden, true, 'a render alone does not ask for the disks again');
+  assert.doesNotMatch(picker.dataset.opts, /Backup/, 'a render alone does not ask for the disks again');
   picker.dispatchEvent({ type: 'focus' }); // opening the picker does
   await settle();
-  assert.equal(picker.hidden, false);
+  assert.match(picker.dataset.opts, /Backup · External/);
   const asked = [];
   const real = context.sourceAction;
   let late;
@@ -1700,7 +1701,7 @@ test('Storage volume picker: hidden with one disk, boot-only panes hide on anoth
   picker.dispatchEvent({ type: 'focus' });
   await settle(); await settle();
   assert.ok(!asked.some(([a]) => a === 'stop'), 'switching disks does not stop the other scan');
-  assert.equal(picker.hidden, true);
+  assert.doesNotMatch(picker.dataset.opts, /Backup/, 'an unmounted disk leaves the picker');
   assert.deepEqual(['clean', 'apps', 'dupes'].map(v => pane(v).hidden), [false, false, false]);
   assert.equal(pane('clean').getAttribute('aria-checked'), 'true', 'back to the pane you left');
   assert.ok(!saved.includes('map'), 'switching disks never saves the pane');

@@ -50,12 +50,13 @@ test('form presets map to plist keys and cron expressions', () => {
 
 test('a row prefills the form, round-tripping through toSchedule', () => {
   assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 900 } }), { kind: 'minutes', n: 15 });
-  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { calendar: { Weekday: 1, Hour: 9, Minute: 0 } } }), { kind: 'weekly', weekday: 1, time: '09:00' });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { calendar: { Weekday: 1, Hour: 9, Minute: 0 } } }), { kind: 'weekly', days: [1], time: '09:00' });
   assert.deepEqual(toSchedule(fromSchedule({ kind: 'launchd', schedule: { calendar: { Hour: 3, Minute: 5 } } }), 'launchd'), { StartCalendarInterval: { Hour: 3, Minute: 5 } });
   assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true } }), { kind: 'login' });
   assert.deepEqual(fromSchedule({ kind: 'cron', schedule: { cron: '@daily' } }), { kind: 'cron', expr: '@daily' });
   assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 45 } }).kind, 'keep');
-  assert.equal(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true, keepAlive: true } }).kind, 'keep');
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { runAtLoad: true, keepAlive: true } }).kind, 'keepalive');
+  assert.equal(fromSchedule({ kind: 'launchd', schedule: { keepAlive: { SuccessfulExit: false } } }).kind, 'keep');
 });
 
 test('cron Every N only takes even steps', () => {
@@ -75,8 +76,8 @@ test('the command box edits only what DevDock wrote', () => {
 
 const { presetsFor } = require('../public/js/views/jobs.js');
 test('each scheduler offers its own presets', () => {
-  assert.deepEqual(presetsFor('cron'), ['minutes', 'hourly', 'daily', 'weekly', 'boot', 'cron']);
-  assert.deepEqual(presetsFor('launchd'), ['minutes', 'hourly', 'daily', 'weekly', 'login']);
+  assert.deepEqual(presetsFor('cron'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'boot', 'cron']);
+  assert.deepEqual(presetsFor('launchd'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'login', 'keepalive']);
   assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }).kind, 'keep');
 });
 
@@ -87,7 +88,8 @@ test('the label pattern renders as a valid regex', () => {
   assert.equal(pat, '[A-Za-z0-9._\\-]+');
   const re = new RegExp(`^(?:${pat})$`, 'v');
   assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
-  assert.match(html, /<option value="cron">cron \(your crontab\)/);
+  assert.match(html, /name="useCron"/);
+  assert.doesNotMatch(formHTML(null, ['launchd']), /useCron/, 'no cron switch without crontab');
 });
 
 test('job row menus: your jobs can change, system ones only copy and reveal', () => {
@@ -133,4 +135,97 @@ test('an app job reads App in its chip and in the selection facts', () => {
     assert.match(rowHTML(app, 0), /<span class="chip chip-mux">App<\/span>/);
     assert.equal(pick('g').facts.kind, 'App');
   } finally { delete global.DevDock; delete global.esc; }
+});
+
+const J = require('../public/js/views/jobs.js');
+const at = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi);
+const stamp = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+test('next runs: daily, weekly days, every N hours, monthly on day 31', () => {
+  const from = at(2026, 1, 30, 10, 0); // a Friday
+  assert.deepEqual(J.nextRuns({ kind: 'daily', time: '09:00' }, from).map(stamp), ['2026-01-31 09:00', '2026-02-01 09:00', '2026-02-02 09:00']);
+  assert.deepEqual(J.nextRuns({ kind: 'daily', time: '10:30' }, from).map(stamp)[0], '2026-01-30 10:30', 'later today counts');
+  assert.deepEqual(J.nextRuns({ kind: 'weekly', days: [1, 3], time: '08:00' }, from).map(stamp), ['2026-02-02 08:00', '2026-02-04 08:00', '2026-02-09 08:00']);
+  assert.deepEqual(J.nextRuns({ kind: 'weekly', days: [], time: '08:00' }, from), []);
+  assert.deepEqual(J.nextRuns({ kind: 'hours', n: 6, minute: 15 }, from).map(stamp), ['2026-01-30 12:15', '2026-01-30 18:15', '2026-01-31 00:15']);
+  assert.deepEqual(J.nextRuns({ kind: 'hours', n: 1, minute: 0 }, from).map(stamp), ['2026-01-30 11:00', '2026-01-30 12:00', '2026-01-30 13:00']);
+  assert.deepEqual(J.nextRuns({ kind: 'hours', n: 5 }, from).map(stamp), ['2026-01-30 15:00', '2026-01-30 20:00', '2026-01-31 01:00'], '5 does not divide 24: an interval');
+  assert.deepEqual(J.nextRuns({ kind: 'monthly', day: 31, time: '03:00' }, from).map(stamp), ['2026-01-31 03:00', '2026-03-31 03:00', '2026-05-31 03:00'], 'months without a 31st are skipped');
+  assert.deepEqual(J.nextRuns({ kind: 'monthly', day: 29, time: '03:00' }, at(2027, 1, 30)).map(stamp)[0], '2027-03-29 03:00', 'no Feb 29 in 2027');
+  assert.deepEqual(J.nextRuns({ kind: 'minutes', n: 15 }, from).map(stamp), ['2026-01-30 10:15', '2026-01-30 10:30', '2026-01-30 10:45']);
+  assert.deepEqual(J.nextRuns({ kind: 'login' }, from), []);
+});
+
+test('schedules read back in plain words', () => {
+  assert.equal(J.summary({ kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' }), 'Every weekday at 09:00');
+  assert.equal(J.summary({ kind: 'weekly', days: [1, 3], time: '09:00' }), 'Every Mon, Wed at 09:00');
+  assert.equal(J.summary({ kind: 'weekly', days: [0], time: '10:00' }), 'Every Sunday at 10:00');
+  assert.equal(J.summary({ kind: 'hours', n: 2, minute: 5 }), 'Every 2 hours at :05');
+  assert.match(J.summary({ kind: 'monthly', day: 31, time: '03:00' }), /^Monthly on day 31 at 03:00 \(months without/);
+});
+
+test('the new kinds map to plist keys and cron, and come back', () => {
+  const cases = [
+    [{ kind: 'hours', n: '6', minute: '15' }, { StartCalendarInterval: [0, 6, 12, 18].map(h => ({ Hour: h, Minute: 15 })) }, '15 */6 * * *'],
+    [{ kind: 'hours', n: '1', minute: '0' }, { StartCalendarInterval: { Minute: 0 } }, '0 * * * *'],
+    [{ kind: 'hours', n: '5' }, { StartInterval: 18000 }, null],
+    [{ kind: 'weekly', days: ['1', '3'], time: '09:00' }, { StartCalendarInterval: [{ Weekday: 1, Hour: 9, Minute: 0 }, { Weekday: 3, Hour: 9, Minute: 0 }] }, '0 9 * * 1,3'],
+    [{ kind: 'weekly', days: [], time: '09:00' }, null, null],
+    [{ kind: 'monthly', day: '31', time: '03:05' }, { StartCalendarInterval: { Day: 31, Hour: 3, Minute: 5 } }, '5 3 31 * *'],
+    [{ kind: 'keepalive' }, { KeepAlive: true, RunAtLoad: true }, null],
+  ];
+  for (const [p, plist, cron] of cases) {
+    assert.deepEqual(J.toSchedule(p, 'launchd'), plist, p.kind + p.n);
+    assert.equal(J.toSchedule(p, 'cron'), cron, p.kind + p.n);
+  }
+  const back = s => J.fromSchedule({ kind: 'launchd', schedule: s });
+  assert.deepEqual(back({ calendar: [1, 3].map(d => ({ Weekday: d, Hour: 9, Minute: 0 })) }), { kind: 'weekly', days: [1, 3], time: '09:00' });
+  assert.deepEqual(back({ calendar: [0, 6, 12, 18].map(h => ({ Hour: h, Minute: 15 })) }), { kind: 'hours', n: 6, minute: 15 });
+  assert.deepEqual(back({ calendar: { Day: 31, Hour: 3, Minute: 5 } }), { kind: 'monthly', day: 31, time: '03:05' });
+  assert.deepEqual(back({ calendar: { Weekday: 7, Hour: 9, Minute: 0 } }), { kind: 'weekly', days: [0], time: '09:00' }, 'launchd 7 is Sunday');
+  assert.deepEqual(back({ calendar: { Hour: 3, Minute: 0 }, runAtLoad: true }), { kind: 'daily', time: '03:00', runAtLoad: true });
+  const cronBack = e => J.fromSchedule({ kind: 'cron', schedule: { cron: e } });
+  assert.deepEqual(cronBack('0 9 * * 1,3'), { kind: 'weekly', days: [1, 3], time: '09:00' });
+  assert.deepEqual(cronBack('5 3 31 * *'), { kind: 'monthly', day: 31, time: '03:05' });
+  assert.deepEqual(cronBack('15 */6 * * *'), { kind: 'hours', n: 6, minute: 15 });
+  assert.deepEqual(cronBack('0 0 1,15 * *'), { kind: 'cron', expr: '0 0 1,15 * *' });
+});
+
+test('a label comes from the command and is checked inline', () => {
+  assert.equal(J.slug('pnpm store prune'), 'dev.devdock.pnpm-prune');
+  assert.equal(J.slug('/opt/homebrew/bin/brew cleanup -s'), 'dev.devdock.brew-cleanup');
+  assert.equal(J.slug('npm cache clean --force'), 'dev.devdock.npm-clean');
+  assert.equal(J.slug("/usr/bin/find '/Users/me/Downloads' -mindepth 1 -mtime +30 -delete"), 'dev.devdock.find-downloads');
+  assert.equal(J.slug('PATH=/x:$PATH ~/bin/Sync Notes.sh'), 'dev.devdock.sync-notes-sh');
+  assert.equal(J.slug(''), 'dev.devdock.job');
+  assert.equal(J.slug('echo'), 'dev.devdock.echo');
+  assert.equal(J.labelError('', []), 'Give it a label');
+  assert.match(J.labelError('a b', []), /Letters/);
+  assert.equal(J.labelError('dev.devdock.x', ['dev.devdock.x']), 'A job with that label exists');
+  assert.equal(J.labelError('dev.devdock.x', []), '');
+  assert.equal(J.uniqueLabel('a', ['a', 'a-2']), 'a-3');
+});
+
+test('cleaners show only when their tool is installed; storage rows map to them', () => {
+  const probe = { tools: { pnpm: '/opt/homebrew/bin/pnpm', docker: '/usr/local/bin/docker' }, xcode: false };
+  assert.deepEqual(J.cleanersFor(probe).map(c => c.id), ['pnpm', 'docker']);
+  assert.deepEqual(J.cleanersFor({ tools: {}, xcode: true }).map(c => c.id), ['xcode']);
+  assert.equal(J.cleanerCmd(J.cleanersFor(probe)[0], probe), '/opt/homebrew/bin/pnpm store prune');
+  assert.equal(J.cleanerForStorage('cache:pnpm'), 'pnpm');
+  assert.equal(J.cleanerForStorage('derived:MyApp-abc'), 'xcode');
+  assert.equal(J.cleanerForStorage('cache:cargo'), null);
+  assert.equal(J.TEMPLATES.clean.sched.kind, 'weekly', 'cleaning defaults to weekly');
+  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe), '/usr/bin/find "$HOME/Down loads" -mindepth 1 -mtime +30 -delete');
+  assert.equal(J.TEMPLATES.backup.build({ tool: 'rsync', from: '~/Documents', to: '/Volumes/B/Docs' }, probe), '/usr/bin/rsync -a "$HOME/Documents/" /Volumes/B/Docs/');
+});
+
+test('the preview is the plist or crontab line that gets written', () => {
+  const d = J.plistOf({ label: 'dev.devdock.x', command: 'echo "a" & b', schedule: { StartCalendarInterval: { Hour: 9, Minute: 0 } }, log: '~/Library/Logs/DevDock/x.log', env: { PATH: '/usr/bin' }, timeout: 30 }, '/Users/me');
+  assert.deepEqual(d.ProgramArguments, ['/usr/bin/perl', '-e', 'alarm shift; exec @ARGV', '30', '/bin/sh', '-c', 'echo "a" & b']);
+  assert.equal(d.StandardOutPath, '/Users/me/Library/Logs/DevDock/x.log');
+  const xml = J.plistXML(d);
+  assert.match(xml, /<key>Hour<\/key>\n\t\t<integer>9<\/integer>/);
+  assert.match(xml, /<string>echo &#34;a&#34; &#38; b<\/string>/);
+  assert.equal(J.cronLine('0 9 * * *', 'date +%F'), '0 9 * * * date +\\%F');
+  assert.deepEqual(J.commandOf({ kind: 'launchd', args: d.ProgramArguments }), { text: 'echo "a" & b', editable: true, timeout: 30 });
 });

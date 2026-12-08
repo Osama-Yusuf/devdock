@@ -60,120 +60,600 @@
     return parts.join(' · ') || 'On demand';
   }
 
-  // The form's schedule presets as what the scheduler stores: plist keys for launchd, an expression for cron.
-  // null: that preset doesn't fit (a raw cron expression on launchd)
+  // ── Schedules: the composer's kinds as what each scheduler stores ──
+  // p: { kind, n, minute, time 'HH:MM', days [0-6], day 1-31, expr }
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const hm = p => String(p.time || '0:0').split(':').map(Number);
+  const daysOf = p => [...new Set([].concat(p.days ?? p.weekday ?? []).map(d => +d % 7))].sort((a, b) => a - b);
+  // every N hours on the clock (0, N, 2N…) when N divides 24; otherwise a plain interval
+  const clockHours = n => n === 1 || (n > 1 && n < 24 && 24 % n === 0);
+
+  // null: that kind doesn't fit the scheduler (Keep alive on cron, a 45-minute step on cron)
   function toSchedule(p, scheduler) {
-    const [h, m] = String(p.time || '0:0').split(':').map(Number);
-    const n = +p.n;
-    // cron steps restart each hour (or day): only even ones keep the gap the form promises
-    const step = n < 60 && 60 % n === 0 ? `*/${n} * * * *` : n % 60 === 0 && 24 % (n / 60) === 0 ? `0 */${n / 60} * * *` : null;
-    if (scheduler === 'cron') return {
-      minutes: n > 0 ? step : null, hourly: `${p.minute} * * * *`, daily: `${m} ${h} * * *`,
-      weekly: `${m} ${h} * * ${p.weekday}`, boot: '@reboot', cron: (p.expr || '').trim(),
-    }[p.kind] ?? null;
+    const [h, m] = hm(p), n = +p.n, mi = +(p.minute || 0), days = daysOf(p);
+    if (p.kind !== 'cron' && p.kind !== 'boot' && ['minutes', 'hours'].includes(p.kind) && !(n > 0)) return null;
+    if (scheduler === 'cron') {
+      // cron steps restart each hour (or day): only even ones keep the gap the form promises
+      const step = n < 60 && 60 % n === 0 ? `*/${n} * * * *` : n % 60 === 0 && 24 % (n / 60) === 0 ? `0 */${n / 60} * * *` : null;
+      return {
+        minutes: step, hours: n === 1 ? `${mi} * * * *` : clockHours(n) ? `${mi} */${n} * * *` : null,
+        hourly: `${mi} * * * *`, daily: `${m} ${h} * * *`, weekly: days.length ? `${m} ${h} * * ${days.join(',')}` : null,
+        monthly: `${m} ${h} ${+p.day || 1} * *`, boot: '@reboot', cron: (p.expr || '').trim(),
+      }[p.kind] ?? null;
+    }
+    const at = { Hour: h, Minute: m };
     return {
-      minutes: { StartInterval: p.n * 60 }, hourly: { StartCalendarInterval: { Minute: +p.minute } },
-      daily: { StartCalendarInterval: { Hour: h, Minute: m } },
-      weekly: { StartCalendarInterval: { Weekday: +p.weekday, Hour: h, Minute: m } }, login: { RunAtLoad: true },
+      minutes: { StartInterval: n * 60 },
+      hours: n === 1 ? { StartCalendarInterval: { Minute: mi } } : clockHours(n)
+        ? { StartCalendarInterval: Array.from({ length: 24 / n }, (_, i) => ({ Hour: i * n, Minute: mi })) } : { StartInterval: n * 3600 },
+      hourly: { StartCalendarInterval: { Minute: mi } },
+      daily: { StartCalendarInterval: at },
+      weekly: days.length === 1 ? { StartCalendarInterval: { Weekday: days[0], ...at } } : days.length ? { StartCalendarInterval: days.map(d => ({ Weekday: d, ...at })) } : null,
+      monthly: { StartCalendarInterval: { Day: +p.day || 1, ...at } },
+      login: { RunAtLoad: true }, keepalive: { KeepAlive: true, RunAtLoad: true },
     }[p.kind] ?? null;
   }
 
-  // A row's schedule as a preset, for the edit form. Anything the presets can't say is 'keep'
+  // A row's schedule as composer values. Anything the kinds can't say is 'keep'
   function fromSchedule(j) {
     const s = j.schedule || {}, time = c => `${pad(c.Hour)}:${pad(c.Minute)}`;
-    if (j.kind === 'cron') return { kind: 'cron', expr: s.cron };
-    const keys = Object.keys(s);
+    if (j.kind === 'cron') {
+      const e = s.cron || '', f = e.split(/\s+/), [m, h, dom, mon, dow] = f, n = x => /^\d+$/.test(x);
+      if (e === '@reboot') return { kind: 'boot' };
+      if (f.length === 5 && mon === '*') {
+        if (n(m) && n(h) && dom === '*' && dow === '*') return { kind: 'daily', time: `${pad(h)}:${pad(m)}` };
+        if (n(m) && n(h) && dom === '*' && /^\d(,\d)*$/.test(dow)) return { kind: 'weekly', days: dow.split(',').map(Number), time: `${pad(h)}:${pad(m)}` };
+        if (n(m) && n(h) && n(dom) && dow === '*') return { kind: 'monthly', day: +dom, time: `${pad(h)}:${pad(m)}` };
+        if (n(m) && h === '*' && dom === '*' && dow === '*') return { kind: 'hours', n: 1, minute: +m };
+        if (n(m) && /^\*\/\d+$/.test(h) && dom === '*' && dow === '*' && clockHours(+h.slice(2))) return { kind: 'hours', n: +h.slice(2), minute: +m };
+        if (/^\*\/\d+$/.test(m) && h === '*' && dom === '*' && dow === '*' && 60 % +m.slice(2) === 0) return { kind: 'minutes', n: +m.slice(2) };
+      }
+      return { kind: 'cron', expr: e };
+    }
+    if (s.keepAlive === true && s.runAtLoad && Object.keys(s).length === 2) return { kind: 'keepalive' };
+    const { runAtLoad, ...rest } = s, keys = Object.keys(rest), extra = runAtLoad ? { runAtLoad: true } : {};
+    if (!keys.length) return runAtLoad ? { kind: 'login' } : { kind: 'keep' };
     if (keys.length !== 1) return { kind: 'keep' };
-    if (s.interval && s.interval % 60 === 0 && s.interval <= 86400) return { kind: 'minutes', n: s.interval / 60 };
-    if (s.runAtLoad) return { kind: 'login' };
-    const c = s.calendar, ck = c && !Array.isArray(c) ? Object.keys(c).sort().join() : '';
-    if (ck === 'Minute') return { kind: 'hourly', minute: c.Minute };
-    if (ck === 'Hour,Minute') return { kind: 'daily', time: time(c) };
-    if (ck === 'Hour,Minute,Weekday') return { kind: 'weekly', weekday: c.Weekday, time: time(c) };
+    if (rest.interval) return rest.interval % 60 === 0 && rest.interval <= 86400 ? { kind: 'minutes', n: rest.interval / 60, ...extra } : { kind: 'keep' };
+    const c = rest.calendar, key = x => Object.keys(x).sort().join();
+    if (Array.isArray(c) && c.length) {
+      const k = key(c[0]), same = c.every(x => key(x) === k && x.Minute === c[0].Minute);
+      if (same && k === 'Hour,Minute,Weekday' && c.every(x => x.Hour === c[0].Hour)) return { kind: 'weekly', days: daysOf({ days: c.map(x => x.Weekday) }), time: time(c[0]), ...extra };
+      const n = 24 / c.length;
+      if (same && k === 'Hour,Minute' && clockHours(n) && c.every((x, i) => x.Hour === i * n)) return { kind: 'hours', n, minute: c[0].Minute, ...extra };
+      return { kind: 'keep' };
+    }
+    const ck = c ? key(c) : '';
+    if (ck === 'Minute') return { kind: 'hours', n: 1, minute: c.Minute, ...extra };
+    if (ck === 'Hour,Minute') return { kind: 'daily', time: time(c), ...extra };
+    if (ck === 'Hour,Minute,Weekday') return { kind: 'weekly', days: [c.Weekday % 7], time: time(c), ...extra };
+    if (ck === 'Day,Hour,Minute') return { kind: 'monthly', day: c.Day, time: time(c), ...extra };
     return { kind: 'keep' };
   }
 
-  const editable = j => j.kind === 'cron' || (j.kind === 'launchd' && j.scope === 'user');
-  const PRESETS = [['minutes', 'Every N minutes'], ['hourly', 'Hourly'], ['daily', 'Daily at'], ['weekly', 'Weekly'], ['login', 'At login'], ['boot', 'At boot (@reboot)'], ['cron', 'Cron expression']];
-  const ONLY = { login: 'launchd', boot: 'cron', cron: 'cron' };
-  // the Schedule presets a scheduler offers
-  const presetsFor = scheduler => PRESETS.map(p => p[0]).filter(k => !ONLY[k] || ONLY[k] === scheduler);
+  // The next `count` runs after `from`, worked out here. Every N minutes counts from now
+  // (launchd counts from when the job loads); login, keep alive and raw cron have none
+  function nextRuns(p, from = new Date(), count = 3) {
+    const [h, m] = hm(p), n = +p.n, mi = +(p.minute || 0), days = daysOf(p);
+    const step = ms => Array.from({ length: count }, (_, i) => new Date(from.getTime() + (i + 1) * ms));
+    let times = [[h, m]], ok = () => true;
+    if (p.kind === 'minutes') return n > 0 ? step(n * 60000) : [];
+    if (p.kind === 'hours') { if (!(n > 0)) return []; if (!clockHours(n)) return step(n * 3600000); times = Array.from({ length: 24 / n }, (_, i) => [i * n, mi]); }
+    else if (p.kind === 'weekly') { if (!days.length) return []; ok = d => days.includes(d.getDay()); }
+    else if (p.kind === 'monthly') ok = d => d.getDate() === (+p.day || 1);
+    else if (p.kind !== 'daily') return [];
+    const out = [];
+    for (let i = 0; i < 800 && out.length < count; i++) {
+      const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
+      if (!ok(d)) continue;
+      for (const [H, M] of times) {
+        const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), H, M);
+        if (t > from && out.length < count) out.push(t);
+      }
+    }
+    return out;
+  }
 
-  // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job edits X;
-  // any other argv is shown shell-quoted and left alone (it is never parsed back)
+  // the composer's schedule in plain English
+  function summary(p) {
+    const [h, m] = hm(p), at = `at ${pad(h)}:${pad(m)}`, n = +p.n, days = daysOf(p);
+    switch (p.kind) {
+      case 'minutes': return n > 0 ? every(n * 60) : 'Pick a number of minutes';
+      case 'hours': return !(n > 0) ? 'Pick a number of hours' : !clockHours(n) ? every(n * 3600) : `${n === 1 ? 'Hourly' : `Every ${n} hours`} at :${pad(+(p.minute || 0))}`;
+      case 'daily': return `Daily ${at}`;
+      case 'weekly': {
+        const s = days.join();
+        if (!days.length) return 'Pick at least one day';
+        return `${s === '0,1,2,3,4,5,6' ? 'Every day' : s === '1,2,3,4,5' ? 'Every weekday' : s === '0,6' ? 'Every weekend day' : days.length === 1 ? `Every ${DAYS[days[0]]}` : `Every ${days.map(d => WD[d]).join(', ')}`} ${at}`;
+      }
+      case 'monthly': return `Monthly on day ${+p.day || 1} ${at}${+p.day > 28 ? ' (months without that day are skipped)' : ''}`;
+      case 'login': return 'At login';
+      case 'keepalive': return 'Always running: started at login, restarted if it stops';
+      case 'boot': return 'At startup';
+      case 'cron': return cron((p.expr || '').trim() || '* * * * *');
+      default: return 'Keeps its current schedule';
+    }
+  }
+
+  // A launchd label from a command: dev.devdock.<program>-<last word>, e.g. pnpm store prune → dev.devdock.pnpm-prune
+  function slug(cmd) {
+    const words = String(cmd || '').trim().split(/\s+/).filter(w => w && !/^[A-Za-z_]\w*=/.test(w) && !w.startsWith('-') && !/^\+?\d+$/.test(w) && !/^[;&|]+$/.test(w))
+      .map(w => w.replace(/['"]/g, '').replace(/\/+$/, '').split('/').pop()).filter(Boolean);
+    const parts = words.length > 1 && words.at(-1) !== words[0] ? [words[0], words.at(-1)] : words.slice(0, 1);
+    return 'dev.devdock.' + (parts.join('-').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'job');
+  }
+  const LABEL_RE = /^[A-Za-z0-9._-]+$/;
+  function labelError(l, taken = []) {
+    if (!l) return 'Give it a label';
+    if (!LABEL_RE.test(l)) return 'Letters, digits, dots, dashes and underscores only';
+    if (taken.includes(l)) return 'A job with that label exists';
+    return '';
+  }
+  const uniqueLabel = (l, taken) => { let x = l, i = 2; while (taken.includes(x)) x = `${l}-${i++}`; return x; };
+
+  // a path for /bin/sh: ~/x as "$HOME/x" (tilde doesn't expand inside quotes), anything else single-quoted
+  const qpath = p => /^~\//.test(p) ? `"$HOME/${p.slice(2).replace(/["$`\\]/g, '\\$&')}"` : quote(p);
+
+  // ── Templates ──
+  const CLEANERS = [
+    { id: 'pnpm', tool: 'pnpm', label: 'pnpm store prune', args: 'store prune' },
+    { id: 'npm', tool: 'npm', label: 'npm cache clean --force', args: 'cache clean --force' },
+    { id: 'yarn', tool: 'yarn', label: 'yarn cache clean', args: 'cache clean' },
+    { id: 'brew', tool: 'brew', label: 'brew cleanup -s', args: 'cleanup -s' },
+    { id: 'go', tool: 'go', label: 'go clean -cache', args: 'clean -cache' },
+    { id: 'pip', tool: 'pip3', label: 'pip cache purge', args: 'cache purge' },
+    { id: 'docker', tool: 'docker', label: 'docker builder prune -f', args: 'builder prune -f' },
+    // only that one folder's contents, and only when it is there
+    { id: 'xcode', label: 'Xcode DerivedData', cmd: 'd="$HOME/Library/Developer/Xcode/DerivedData"; [ -d "$d" ] && /usr/bin/find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +' },
+  ];
+  // the cleaners this Mac can run: a tool only when it's installed
+  const cleanersFor = probe => CLEANERS.filter(c => c.tool ? probe?.tools?.[c.tool] : probe?.xcode);
+  const cleanerCmd = (c, probe) => c.cmd || `${probe?.tools?.[c.tool] || c.tool} ${c.args}`;
+  // Storage's cleanup rows that one of these covers
+  const cleanerForStorage = id => ({ 'cache:pnpm': 'pnpm', 'cache:npm': 'npm', 'cache:yarn': 'yarn', 'cache:brew': 'brew', 'cache:go': 'go', 'cache:pip': 'pip', 'docker:build': 'docker' })[id]
+    || (/^derived:/.test(id || '') ? 'xcode' : null);
+
+  const IC = {
+    custom: '<path d="M4 17l6-5-6-5M12 19h8"/>', clean: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>', script: '<path d="M14 3H6v18h12V7zM14 3v4h4M9 13l2 2-2 2M13 17h2"/>',
+    backup: '<path d="M4 7h16v12H4zM4 7l2-3h12l2 3M9 12h6"/>', open: '<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>', git: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 6"/>',
+  };
+  const icon = k => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${IC[k]}</svg>`;
+  // each template: its card, its own fields, the command they make and a schedule to start from
+  const TEMPLATES = {
+    custom: { title: 'Custom command', sub: 'Anything your shell can run', sched: { kind: 'daily', time: '09:00' } },
+    clean: { title: 'Clean a cache', sub: 'pnpm, npm, Homebrew, Docker, a folder', sched: { kind: 'weekly', days: [0], time: '10:00' },
+      fields: { cleaner: '', dir: '~/Downloads', older: 30 },
+      build: (v, probe) => v.cleaner === 'folder' ? `/usr/bin/find ${qpath(v.dir || '~/')} -mindepth 1 -mtime +${+v.older || 1} -delete`
+        : cleanerCmd(CLEANERS.find(c => c.id === v.cleaner) || cleanersFor(probe)[0] || CLEANERS[0], probe),
+      label: v => v.cleaner === 'folder' ? slug(`clean ${v.dir}`) : `dev.devdock.clean-${v.cleaner}` },
+    script: { title: 'Run a script', sub: 'A file of yours, on a schedule', sched: { kind: 'daily', time: '09:00' }, command: '~/' },
+    backup: { title: 'Backup a folder', sub: 'rsync, restic or a plain copy', sched: { kind: 'daily', time: '02:00' },
+      fields: { tool: '', from: '~/Documents', to: '~/Backups/Documents' },
+      build: (v, probe) => v.tool === 'restic' ? `${probe?.tools?.restic || 'restic'} -r ${qpath(v.to)} backup ${qpath(v.from)}`
+        : v.tool === 'copy' ? `/usr/bin/ditto ${qpath(v.from)} ${qpath(v.to)}` : `/usr/bin/rsync -a ${qpath(v.from.replace(/\/?$/, '/'))} ${qpath(v.to.replace(/\/?$/, '/'))}`,
+      label: v => slug(`backup ${v.from}`) },
+    open: { title: 'Open a URL or app', sub: 'Standup notes every morning', sched: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      fields: { target: 'https://' },
+      build: v => /^[a-z][\w+.-]*:/i.test(v.target) ? `/usr/bin/open ${quote(v.target)}` : `/usr/bin/open -a ${quote(v.target)}`,
+      label: v => 'dev.devdock.open-' + (String(v.target).replace(/^[a-z]+:\/\//i, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 30) || 'url') },
+    git: { title: 'Git pull a repo', sub: 'Start each morning up to date', sched: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '08:30' },
+      fields: { repo: '~/' },
+      build: (v, probe) => `${probe?.tools?.git || '/usr/bin/git'} -C ${qpath(v.repo)} pull --ff-only`,
+      label: v => slug(`git ${v.repo}`).replace('dev.devdock.git-', 'dev.devdock.pull-') },
+  };
+
+  // ── Previews: what gets written ──
+  function plistXML(d) {
+    const x = (v, n) => {
+      const i = '\t'.repeat(n);
+      if (Array.isArray(v)) return `${i}<array>\n${v.map(e => x(e, n + 1)).join('')}${i}</array>\n`;
+      if (v && typeof v === 'object') return `${i}<dict>\n${Object.entries(v).map(([k, e]) => `${i}\t<key>${escape(k)}</key>\n${x(e, n + 1)}`).join('')}${i}</dict>\n`;
+      if (typeof v === 'boolean') return `${i}<${v}/>\n`;
+      if (typeof v === 'number') return `${i}<integer>${v}</integer>\n`;
+      return `${i}<string>${escape(v)}</string>\n`;
+    };
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${x(d, 0)}</plist>`;
+  }
+  // the plist sources/jobs.rs writes for these values (home expands ~ in paths)
+  function plistOf(v, home = '~') {
+    const ex = p => p.startsWith('~/') ? home + p.slice(1) : p;
+    const t = +v.timeout || 0;
+    const d = { Label: v.label, ProgramArguments: t ? ['/usr/bin/perl', '-e', 'alarm shift; exec @ARGV', String(t), '/bin/sh', '-c', v.command] : ['/bin/sh', '-c', v.command], ...(v.schedule || {}) };
+    if (v.cwd) d.WorkingDirectory = ex(v.cwd);
+    if (v.env && Object.keys(v.env).length) d.EnvironmentVariables = v.env;
+    if (v.log) d.StandardOutPath = d.StandardErrorPath = ex(v.log);
+    return d;
+  }
+  const cronLine = (expr, cmd) => `${expr} ${String(cmd).replace(/%/g, '\\%')}`;
+
+  // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job (or one
+  // with DevDock's timeout in front) edits X; any other argv is shown shell-quoted and left alone
   const { shq: quote, rowMenu } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
   function commandOf(j) {
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
     if (!j.hasProgram && a.length === 3 && a[0] === '/bin/sh' && a[1] === '-c') return { text: a[2], editable: true };
+    if (!j.hasProgram && a.length === 7 && a[0] === '/usr/bin/perl' && a[2] === 'alarm shift; exec @ARGV' && a[4] === '/bin/sh' && a[5] === '-c') return { text: a[6], editable: true, timeout: +a[3] };
     return { text: a.length ? a.map(quote).join(' ') : j.program || '', editable: false };
   }
 
-  // the form's markup; esc comes from dashboard.js, a plain one for tests
+  const editable = j => j.kind === 'cron' || (j.kind === 'launchd' && j.scope === 'user');
+  const PRESETS = [['minutes', 'Minutes'], ['hours', 'Hours'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['login', 'At login'], ['keepalive', 'Keep alive'], ['boot', 'At boot'], ['cron', 'Cron']];
+  const ONLY = { login: 'launchd', keepalive: 'launchd', boot: 'cron', cron: 'cron' };
+  // the Schedule kinds a scheduler offers
+  const presetsFor = scheduler => PRESETS.map(p => p[0]).filter(k => !ONLY[k] || ONLY[k] === scheduler);
+
+  // ── The composer's markup; esc comes from dashboard.js, a plain one for tests ──
   const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-  function formHTML(j, schedulers) {
-    const esc = escape;
-    const p = Object.assign({ n: 15, minute: 0, time: '09:00', weekday: 1, expr: '0 * * * *' }, j ? fromSchedule(j) : { kind: 'daily' });
-    const cmd = commandOf(j);
-    const opt = (v, l, on) => `<option value="${v}"${on ? ' selected' : ''}>${l}</option>`;
-    return `<form class="modal job-form" role="dialog" aria-label="${j ? 'Edit job' : 'New job'}">
-      <div class="modal-header"><div class="modal-title">${j ? 'Edit job' : 'New job'}</div><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
-      ${j ? '' : `<label>Scheduler<select name="scheduler">${schedulers.map(x => opt(x, x === 'cron' ? 'cron (your crontab)' : 'launchd (a LaunchAgent)')).join('')}</select></label>`}
-      <label data-for="launchd">Label<input name="label" required pattern="[A-Za-z0-9._\\-]+" placeholder="com.me.backup" value="${esc(j && j.kind === 'launchd' ? j.label : '')}"${j ? ' disabled' : ''}></label>
-      <label>Command<input name="command" required placeholder="~/bin/backup.sh --quiet" value="${esc(cmd.text)}"${cmd.editable ? '' : ' disabled title="Only a /bin/sh -c job\'s command can be edited here"'}></label>
-      <label>Schedule<select name="kind">${p.kind === 'keep' ? opt('keep', `Keep: ${esc(schedule(j.schedule, j.scope))}`, true) : ''}${PRESETS.map(([k, l]) => opt(k, l, p.kind === k)).join('')}</select></label>
-      <div class="job-when">
-        <label data-kind="minutes">Every<input name="n" type="number" min="1" max="1440" value="${p.n}"> minutes</label>
-        <label data-kind="hourly">At minute<input name="minute" type="number" min="0" max="59" value="${p.minute}"></label>
-        <label data-kind="weekly">On<select name="weekday">${DAYS.slice(0, 7).map((d, i) => opt(i, d, +p.weekday === i)).join('')}</select></label>
-        <label data-kind="daily weekly">At<input name="time" type="time" value="${p.time}"></label>
-        <label data-kind="cron">Expression<input name="expr" class="code" value="${esc(p.expr || '')}" placeholder="m h dom mon dow"></label>
+  const defaults = { n: 15, minute: 0, time: '09:00', days: [1], day: 1, expr: '0 * * * *' };
+
+  function cardsHTML() {
+    return `<div class="jc-cards">${Object.entries(TEMPLATES).map(([k, t], i) => `<button type="button" class="jc-card" data-tpl="${k}" style="--i:${i}">
+      <span class="jc-card-ic">${icon(k)}</span><b>${t.title}</b><span>${t.sub}</span></button>`).join('')}</div>`;
+  }
+
+  function tplHTML(tpl, v, probe) {
+    const esc = escape, chip = (name, val, label, on) => `<label class="jc-pill"><input type="radio" name="${name}" value="${esc(val)}"${on ? ' checked' : ''}><span>${esc(label)}</span></label>`;
+    const path = (name, label, folder = true) => `<label>${label}<span class="jc-inrow"><input name="${name}" class="code" value="${esc(v[name] || '')}" autocomplete="off" spellcheck="false" list="jcPaths"><button type="button" class="jc-browse" data-pick="${name}" data-folder="${folder}">Browse…</button></span></label>`;
+    if (tpl === 'clean') {
+      const list = cleanersFor(probe);
+      return `<fieldset class="jc-tpl"><legend>What to clean</legend><div class="jc-pills">${list.map(c => chip('cleaner', c.id, c.label, v.cleaner === c.id)).join('')}${chip('cleaner', 'folder', 'Custom folder…', v.cleaner === 'folder')}</div>
+        ${list.length ? '' : '<div class="job-hint">None of pnpm, npm, yarn, Homebrew, Go, pip or Docker is installed: a folder can still be cleaned.</div>'}
+        <div class="jc-folder" ${v.cleaner === 'folder' ? '' : 'hidden'}><div class="jc-row">${path('dir', 'Folder')}<label class="jc-narrow">Older than<span class="jc-inrow"><input name="older" type="number" min="1" max="3650" value="${+v.older || 30}"> days</span></label></div>
+        <div class="jc-dry" aria-live="polite"></div></div></fieldset>`;
+    }
+    if (tpl === 'backup') {
+      const tools = [['rsync', 'rsync'], probe?.tools?.restic && ['restic', 'restic'], ['copy', 'Plain copy']].filter(Boolean);
+      return `<fieldset class="jc-tpl"><legend>Backup</legend><div class="jc-pills">${tools.map(([k, l]) => chip('tool', k, l, v.tool === k)).join('')}</div><div class="jc-row">${path('from', 'From')}${path('to', 'To')}</div></fieldset>`;
+    }
+    if (tpl === 'open') return `<fieldset class="jc-tpl"><legend>Open</legend><label>URL or app name<input name="target" value="${esc(v.target || '')}" placeholder="https://… or Notes" autocomplete="off"></label></fieldset>`;
+    if (tpl === 'git') return `<fieldset class="jc-tpl"><legend>Repository</legend>${path('repo', 'Repo folder')}</fieldset>`;
+    return '';
+  }
+
+  // j: the job to edit (null: a new one); o: { schedulers, probe, taken, tpl, values }
+  function formHTML(j, schedulers, o = {}) {
+    const esc = escape, edit = !!j;
+    const p = Object.assign({}, defaults, j ? fromSchedule(j) : TEMPLATES[o.tpl || 'custom'].sched);
+    const cmd = commandOf(j), sched = j ? j.kind : (o.scheduler || schedulers[0]);
+    const kinds = presetsFor(sched);
+    const seg = (p.kind === 'keep' ? [['keep', 'Current']] : []).concat(PRESETS.filter(([k]) => k === p.kind || kinds.includes(k)));
+    return `<form class="modal jc job-form" role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${edit ? 'form' : 'pick'}">
+      <div class="modal-header"><div class="modal-title">${edit ? `Edit <span class="code">${esc(j.kind === 'cron' ? 'cron line' : j.label)}</span>` : 'New job'}</div>
+        <span class="jc-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd> ${edit ? 'save' : 'create'}</span><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
+      <div class="jc-body">
+      ${edit ? '' : `<section class="jc-step jc-pick"><p class="jc-lead">Start from a template. Everything stays editable.</p>${cardsHTML()}</section>`}
+      <section class="jc-step jc-form">
+        ${edit ? '' : '<button type="button" class="jc-back linkish" data-back>← Templates</button>'}
+        <div class="jc-tplbox"></div>
+        <label class="jc-cmd">Command<span class="jc-inrow"><input name="command" class="code" required autocomplete="off" spellcheck="false" list="jcPaths" placeholder="~/bin/backup.sh --quiet" value="${esc(cmd.text)}"${cmd.editable ? '' : ' disabled title="Only a /bin/sh -c job\'s command can be edited here"'}>
+          <span class="jc-check" aria-live="polite"></span>${cmd.editable ? '<button type="button" class="jc-browse" data-pick="command" data-folder="false">Browse…</button>' : ''}</span></label>
+        <datalist id="jcPaths"></datalist>
+        <div class="jc-sec"><span class="jc-h">Schedule</span>
+          <div class="jc-seg" role="radiogroup" aria-label="Schedule"><span class="jc-seg-ind"></span>${seg.map(([k, l]) => `<button type="button" role="radio" data-k="${k}" aria-checked="${p.kind === k}"${k === 'keep' || kinds.includes(k) ? '' : ' hidden'}>${l}</button>`).join('')}</div>
+          <input type="hidden" name="kind" value="${p.kind}">
+          <div class="jc-when">
+            <label data-kind="minutes hours" class="jc-inline">Every<input name="n" type="number" min="1" max="1440" value="${p.n}"><span data-kind="minutes">minutes</span><span data-kind="hours">hours</span></label>
+            <label data-kind="hours" class="jc-inline">at minute<input name="minute" type="number" min="0" max="59" value="${p.minute}"></label>
+            <div data-kind="weekly" class="jc-days" role="group" aria-label="Days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label class="jc-chip"><input type="checkbox" name="days" value="${d}"${daysOf(p).includes(d) ? ' checked' : ''}><span>${WD[d]}</span></label>`).join('')}</div>
+            <label data-kind="monthly" class="jc-inline">on day<input name="day" type="number" min="1" max="31" value="${p.day}"></label>
+            <label data-kind="daily weekly monthly" class="jc-inline">at<input name="time" type="time" value="${p.time}"></label>
+            <label data-kind="cron" class="jc-inline jc-grow">Expression<input name="expr" class="code" value="${esc(p.expr || '')}" placeholder="m h dom mon dow"></label>
+          </div>
+          <div class="jc-sum"><b class="jc-sum-t"></b><div class="jc-next"></div></div>
+        </div>
+        ${!edit && schedulers.includes('cron') ? `<div class="jc-sched"><label class="toggle"><input type="checkbox" name="useCron"${sched === 'cron' ? ' checked' : ''}><span class="toggle-slider"></span></label>
+          <span><b class="jc-sched-name">${sched}</b> <span class="job-hint">launchd catches up on runs missed while the Mac slept, cron skips them.</span></span></div>` : ''}
+        <details class="jc-more" data-for="launchd"${edit ? '' : ''}><summary>More</summary>
+          <label>Label<input name="label" required pattern="[A-Za-z0-9._\\-]+" placeholder="dev.devdock.backup" value="${esc(j?.kind === 'launchd' ? j.label : o.label || '')}"${edit ? ' disabled' : ''} spellcheck="false" autocomplete="off"><span class="jc-field-err"></span></label>
+        </details>
+        <details class="jc-adv" data-for="launchd"><summary>Advanced</summary>
+          <div class="jc-row"><label>Working folder<input name="cwd" class="code" list="jcPaths" autocomplete="off" placeholder="~/" value="${esc(j?.cwd || '')}"></label>
+            <label class="jc-narrow">Timeout<span class="jc-inrow"><input name="timeout" type="number" min="0" max="86400" value="${cmd.timeout || 0}"${cmd.editable ? '' : ' disabled'}> s</span></label></div>
+          <div class="jc-envbox"><span class="jc-h2">Environment</span><div class="jc-env"></div><button type="button" class="linkish" data-addenv>+ Add variable</button></div>
+          <label class="jc-check-row"><input type="checkbox" name="logOn"${!edit || j?.stdout ? ' checked' : ''}> Write a log<input name="log" class="code" autocomplete="off" value="${esc(j?.stdout || '')}"></label>
+          <label class="jc-check-row"><input type="checkbox" name="runAtLoad"${p.runAtLoad ? ' checked' : ''}> Also run at login</label>
+        </details>
+        <div class="job-hint" data-for="cron">Cron runs with a bare PATH: use full paths. % is sent literally (DevDock writes it as \\%).</div>
+        <div class="jc-out" hidden><div class="jc-out-h"><span class="jc-h2">Test run</span><span class="jc-out-st"></span></div><pre></pre></div>
+        <div class="jc-prev" hidden><pre></pre></div>
+      </section>
       </div>
-      <div class="job-hint" data-for="cron">% is sent literally (DevDock writes it as \\% for cron).</div>
       <div class="job-form-err" role="alert"></div>
-      <div class="modal-footer"><button type="button" class="btn-cancel" data-close>Cancel</button><button class="btn-primary">${j ? 'Save' : 'Create'}</button></div>
+      <div class="modal-footer"><button type="button" class="bulk-btn jc-pv" data-preview aria-pressed="false">Preview</button><button type="button" class="bulk-btn" data-try>▶ Run once now</button><span class="jc-sp"></span>
+        <button type="button" class="btn-cancel" data-close>Cancel</button><button class="btn-primary">${edit ? 'Save' : 'Create'}</button></div>
+      <div class="jc-done" aria-hidden="true"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-15"/></svg></div>
     </form>`;
   }
 
-  function form(j) {
+  let probeCache = null;
+  const probe = async () => probeCache || (probeCache = await sourceAction('jobs', 'probe', {}, () => {}) || { tools: {} });
+  const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
+  const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const fmtRun = d => d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const fmtBytes = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
+
+  // the composer: a template, then one form for command, schedule and options. o: { tpl, cleaner }
+  async function form(j, o = {}) {
+    if (document.querySelector('.jc-ov')) return;
     const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
+    const taken = data().filter(x => x.kind === 'launchd').map(x => x.label);
+    const pr = await probe();
     const cmd = commandOf(j);
     const el = document.createElement('div');
-    el.className = 'modal-overlay';
+    el.className = 'modal-overlay jc-ov';
     el.style.display = 'flex';
-    el.html = formHTML(j, schedulers);
-    const f = el.querySelector('form');
-    const scheduler = () => j ? j.kind : f.scheduler.value;
-    const sync = () => {
-      f.querySelectorAll('[data-for]').forEach(x => { x.hidden = scheduler() !== x.dataset.for; });
-      f.label.required = !j && scheduler() === 'launchd';
-      const shown = presetsFor(scheduler());
-      for (const o of f.kind.options) if (o.value !== 'keep') o.hidden = !shown.includes(o.value);
-      if (f.kind.selectedOptions[0]?.hidden) f.kind.value = 'daily';
-      f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(f.kind.value); });
+    el.html = formHTML(j, schedulers, { taken });
+    const f = el.querySelector('form'), body = f.querySelector('.jc-body'), err = f.querySelector('.job-form-err');
+    const st = { tpl: j ? null : 'custom', vals: {}, cmdTouched: !!j, labelTouched: !!j };
+    const scheduler = () => j ? j.kind : f.useCron?.checked ? 'cron' : 'launchd';
+
+    // a step or template change grows or shrinks the sheet instead of jumping
+    const morph = fn => {
+      const h0 = body.offsetHeight;
+      fn();
+      if (reduced()) return;
+      const h1 = body.scrollHeight;
+      if (Math.abs(h1 - h0) < 2) return;
+      body.style.height = h0 + 'px';
+      void body.offsetHeight;
+      body.style.height = h1 + 'px';
+      body.addEventListener('transitionend', () => { body.style.height = ''; }, { once: true });
     };
-    f.onchange = sync;
-    const close = () => el.remove();
+
+    // ── schedule ──
+    const vals = () => {
+      const v = Object.fromEntries(new FormData(f));
+      v.days = new FormData(f).getAll('days').map(Number);
+      return v;
+    };
+    const ind = f.querySelector('.jc-seg-ind');
+    const moveInd = () => {
+      const b = f.querySelector('.jc-seg [aria-checked="true"]:not([hidden])');
+      ind.style.opacity = b ? 1 : 0;
+      if (b) { ind.style.width = b.offsetWidth + 'px'; ind.style.transform = `translateX(${b.offsetLeft}px)`; }
+    };
+    const setKind = k => {
+      f.kind.value = k;
+      f.querySelectorAll('.jc-seg button').forEach(b => b.setAttribute('aria-checked', b.dataset.k === k));
+      if (k === 'hours' && +f.n.value > 23) f.n.value = 1;
+      sync();
+    };
+    f.querySelector('.jc-seg').onclick = e => { const b = e.target.closest('button'); if (b) morph(() => setKind(b.dataset.k)); };
+    f.querySelector('.jc-seg').onkeydown = e => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const bs = [...f.querySelectorAll('.jc-seg button:not([hidden])')], i = bs.findIndex(b => b.dataset.k === f.kind.value);
+      const b = bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length];
+      setKind(b.dataset.k); b.focus(); e.preventDefault();
+    };
+
+    // ── env rows ──
+    const envBox = f.querySelector('.jc-env');
+    const addEnv = (k = '', v = '') => {
+      const r = document.createElement('div');
+      r.className = 'jc-envrow';
+      r.html = `<input class="code" data-ek placeholder="NAME" value="${escape(k)}" spellcheck="false"><input class="code" data-ev placeholder="value" value="${escape(v)}" spellcheck="false"><button type="button" class="jc-x" aria-label="Remove">&times;</button>`;
+      r.querySelector('.jc-x').onclick = () => { r.remove(); sync(); };
+      envBox.appendChild(r);
+    };
+    f.querySelector('[data-addenv]').onclick = () => { addEnv(); envBox.lastChild.querySelector('input').focus(); };
+    const envOf = () => Object.fromEntries([...envBox.children].map(r => [r.querySelector('[data-ek]').value.trim(), r.querySelector('[data-ev]').value]).filter(([k]) => k));
+    if (j) Object.entries(j.env || {}).forEach(([k, v]) => addEnv(k, v));
+    else if (pr.path) addEnv('PATH', pr.path); // launchd's PATH lacks Homebrew: most "command not found" starts here
+    const env0 = JSON.stringify(envOf());
+
+    // ── template ──
+    const tplBox = f.querySelector('.jc-tplbox');
+    const tplVals = () => { const t = TEMPLATES[st.tpl]; if (!t?.fields) return {}; const v = vals(); return Object.fromEntries(Object.keys(t.fields).map(k => [k, v[k] ?? st.vals[k]])); };
+    const rebuild = () => {
+      const t = TEMPLATES[st.tpl];
+      if (!t?.build) return;
+      const v = tplVals();
+      if (!st.cmdTouched || (st.tpl === 'clean' && v.cleaner === 'folder')) f.command.value = t.build(v, pr);
+      // a folder clean is built and guarded by DevDock: its command follows the folder and days
+      f.command.readOnly = st.tpl === 'clean' && v.cleaner === 'folder';
+      f.querySelector('.jc-folder')?.toggleAttribute('hidden', v.cleaner !== 'folder');
+      if (st.tpl === 'clean' && v.cleaner === 'folder') dry();
+    };
+    const pickTpl = (k, extra = {}) => morph(() => {
+      st.tpl = k; st.cmdTouched = false; st.labelTouched = false;
+      const t = TEMPLATES[k];
+      st.vals = Object.assign({}, t.fields || {}, extra);
+      if (k === 'clean' && !st.vals.cleaner) st.vals.cleaner = cleanersFor(pr)[0]?.id || 'folder';
+      if (k === 'backup') st.vals.tool = 'rsync';
+      tplBox.html = tplHTML(k, st.vals, pr);
+      f.command.readOnly = false;
+      f.command.value = t.command || '';
+      const s = Object.assign({}, defaults, t.sched);
+      f.n.value = s.n; f.time.value = s.time; f.day.value = s.day;
+      f.querySelectorAll('[name=days]').forEach(c => { c.checked = s.days.includes(+c.value); });
+      f.dataset.step = 'form';
+      setKind(s.kind);
+      rebuild();
+      sync();
+      requestAnimationFrame(moveInd);
+      (tplBox.querySelector('input:not([type=radio]):not([type=checkbox])') || f.command).focus();
+    });
+    f.querySelector('.jc-pick')?.addEventListener('click', e => { const c = e.target.closest('[data-tpl]'); if (c) pickTpl(c.dataset.tpl); });
+    f.querySelector('[data-back]')?.addEventListener('click', () => morph(() => { f.dataset.step = 'pick'; f.querySelector('.jc-card')?.focus(); }));
+
+    // ── checks: the program exists, the folder clean's dry run ──
+    const check = f.querySelector('.jc-check');
+    const which = debounce(async () => {
+      const c = f.command.value.trim();
+      if (!c) { check.html = ''; return; }
+      const r = await sourceAction('jobs', 'which', { command: c }, () => {});
+      if (!r || f.command.value.trim() !== c) return;
+      check.className = `jc-check ${r.found ? 'ok' : 'warn'}`;
+      check.textContent = r.found ? '✓' : '⚠';
+      check.title = r.found ? `Runs ${r.path}` : `${r.name || 'The program'} isn't on this Mac's PATH`;
+    }, 250);
+    const dry = debounce(async () => {
+      const box = f.querySelector('.jc-dry'), v = tplVals();
+      if (!box || v.cleaner !== 'folder') return;
+      box.className = 'jc-dry busy';
+      box.textContent = 'Looking…';
+      let e;
+      const r = await sourceAction('jobs', 'dryrun', { dir: v.dir, days: +v.older }, m => { e = m; });
+      box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
+      box.html = !r ? escape(e) : !r.count ? `Nothing in there is older than ${+v.older} days right now.`
+        : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
+    }, 300);
+
+    // ── path completion: the word being typed, when it starts with ~/ or / ──
+    const list = f.querySelector('#jcPaths');
+    const complete = debounce(async input => {
+      const v = input.value, m = v.match(/(\S*)$/), w = m[1];
+      if (!/^(~\/|\/)/.test(w)) { list.html = ''; return; }
+      const r = await sourceAction('jobs', 'complete', { prefix: w }, () => {});
+      if (input.value !== v) return;
+      list.html = (r?.items || []).map(x => `<option value="${escape(v.slice(0, v.length - w.length) + x)}">`).join('');
+    }, 120);
+    f.addEventListener('input', e => { if (e.target.getAttribute('list') === 'jcPaths') complete(e.target); });
+    f.addEventListener('click', async e => {
+      const b = e.target.closest('[data-pick]');
+      if (!b) return;
+      const r = await sourceAction('jobs', 'pick', { folder: b.dataset.folder === 'true' });
+      if (!r?.path) return;
+      const input = f.elements[b.dataset.pick];
+      input.value = b.dataset.pick === 'command' ? qpath(r.path) : r.path.replace(/\/$/, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // ── label ──
+    const labelErr = f.querySelector('.jc-field-err');
+    const autoLabel = () => {
+      if (j || st.labelTouched) return;
+      const t = TEMPLATES[st.tpl];
+      f.label.value = uniqueLabel(t?.label ? t.label(tplVals()) : slug(f.command.value), taken);
+    };
+    const logDefault = () => `~/Library/Logs/DevDock/${f.label.value || 'job'}.log`;
+    let logTouched = !!j;
+
+    // ── previews ──
+    const prev = f.querySelector('.jc-prev'), pvBtn = f.querySelector('[data-preview]');
+    function payload() {
+      const v = vals(), sch = scheduler();
+      let schedule = v.kind === 'keep' ? null : toSchedule(v, sch);
+      if (schedule && sch === 'launchd' && v.runAtLoad && v.kind !== 'login' && v.kind !== 'keepalive') schedule = { ...schedule, RunAtLoad: true };
+      const adv = { cwd: (v.cwd || '').trim(), env: envOf(), log: v.logOn ? (v.log || '').trim() : '', timeout: +v.timeout || 0 };
+      const tv = tplVals(), clean = st.tpl === 'clean' && tv.cleaner === 'folder' ? { dir: tv.dir, days: +tv.older } : null;
+      return { v, sch, schedule, adv, clean, command: f.command.value.trim() };
+    }
+    function paintPreview() {
+      if (prev.hidden) return;
+      const { v, sch, schedule, adv, command } = payload();
+      prev.querySelector('pre').textContent = sch === 'cron'
+        ? (schedule ? cronLine(schedule, command) : '# pick a schedule cron can run')
+        : plistXML(plistOf({ label: j ? j.label : v.label, command, schedule: schedule || {}, ...adv }, pr.home));
+    }
+    pvBtn.onclick = () => morph(() => { prev.hidden = !prev.hidden; pvBtn.setAttribute('aria-pressed', !prev.hidden); paintPreview(); });
+
+    function sync() {
+      const sch = scheduler(), kind = f.kind.value;
+      f.querySelectorAll('[data-for]').forEach(x => { x.hidden = sch !== x.dataset.for; });
+      const shown = presetsFor(sch);
+      f.querySelectorAll('.jc-seg button').forEach(b => { if (b.dataset.k !== 'keep') b.hidden = !shown.includes(b.dataset.k); });
+      if (kind !== 'keep' && !shown.includes(kind)) return setKind('daily');
+      f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(kind); });
+      const nm = f.querySelector('.jc-sched-name'); if (nm) nm.textContent = sch;
+      f.label.required = !j && sch === 'launchd';
+      const v = vals();
+      f.querySelector('.jc-sum-t').textContent = kind === 'keep' ? `Keeps: ${schedule(j.schedule, j.scope)}` : summary(v);
+      const runs = kind === 'keep' ? [] : nextRuns(v);
+      f.querySelector('.jc-next').html = runs.map((d, i) => `<span style="--i:${i}">${fmtRun(d)}</span>`).join('');
+      f.runAtLoad.disabled = kind === 'keep' || kind === 'login' || kind === 'keepalive';
+      if (!j && !logTouched) f.log.value = logDefault();
+      f.log.disabled = !f.logOn.checked;
+      const le = !j && sch === 'launchd' ? labelError(f.label.value.trim(), taken) : '';
+      labelErr.textContent = st.labelTouched || f.label.value ? le : '';
+      f.label.toggleAttribute('aria-invalid', !!le);
+      moveInd();
+      paintPreview();
+    }
+
+    f.addEventListener('input', e => {
+      const n = e.target.name;
+      if (n === 'command') { st.cmdTouched = true; autoLabel(); which(); }
+      else if (n === 'label') st.labelTouched = true;
+      else if (n === 'log') logTouched = true;
+      else if (TEMPLATES[st.tpl]?.fields && n in TEMPLATES[st.tpl].fields) { rebuild(); autoLabel(); which(); }
+      sync();
+    });
+    f.addEventListener('change', e => {
+      if (e.target.name === 'cleaner' || e.target.name === 'tool') { st.cmdTouched = false; morph(() => { rebuild(); autoLabel(); which(); sync(); }); }
+      else if (e.target.name === 'useCron') morph(sync);
+      else sync();
+    });
+
+    // ── run once now: the same /bin/sh -c the job runs, its output inline ──
+    const out = f.querySelector('.jc-out'), tryBtn = f.querySelector('[data-try]');
+    tryBtn.onclick = async () => {
+      const { adv, clean, command } = payload();
+      if (!command) { err.textContent = 'Type a command first'; return; }
+      if (clean && !await confirmDialog('Run this clean now?', 'It deletes what the preview lists, right away.', 'Run it')) return;
+      morph(() => { out.hidden = false; });
+      out.className = 'jc-out busy';
+      out.querySelector('.jc-out-st').textContent = 'Running…';
+      out.querySelector('pre').textContent = '';
+      tryBtn.disabled = true;
+      let e;
+      const r = await sourceAction('jobs', 'try', { command, clean, advanced: adv }, m => { e = m; });
+      tryBtn.disabled = false;
+      out.className = `jc-out ${r && r.code === 0 ? 'ok' : 'bad'}`;
+      out.querySelector('.jc-out-st').textContent = r ? (r.code === 0 ? '✓ exit 0' : r.code === -1 ? '⚠ stopped' : `⚠ exit ${r.code}`) : '⚠ didn’t run';
+      out.querySelector('pre').textContent = r ? ((r.stdout || '') + (r.stderr || '')).trim() || '(no output)' : e;
+    };
+
+    // ── close, keys, submit ──
+    const close = () => { el.classList.add('leave'); setTimeout(() => el.remove(), reduced() ? 0 : 160); };
     el.querySelectorAll('[data-close]').forEach(b => { b.onclick = close; });
-    el.onkeydown = e => { if (e.key === 'Escape') close(); };
+    el.addEventListener('mousedown', e => { if (e.target === el) close(); });
+    el.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (f.dataset.step === 'form') f.requestSubmit(); }
+    };
     f.onsubmit = async e => {
       e.preventDefault();
-      const v = Object.fromEntries(new FormData(f));
-      const sched = v.kind === 'keep' ? null : toSchedule(v, scheduler());
-      const err = f.querySelector('.job-form-err');
-      if (v.kind !== 'keep' && !sched) { err.textContent = 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8, 12 or 24 hours.'; return; }
+      err.textContent = '';
+      const { v, sch, schedule: sched, adv, clean, command } = payload();
+      if (v.kind !== 'keep' && !sched) {
+        err.textContent = v.kind === 'weekly' ? 'Pick at least one day.' : sch === 'cron' && ['minutes', 'hours'].includes(v.kind) ? 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8 or 12 hours.' : 'That schedule doesn’t fit ' + sch + '.';
+        return;
+      }
+      if (!j && sch === 'launchd') { const le = labelError(v.label.trim(), taken); if (le) { st.labelTouched = true; f.querySelector('.jc-more').open = true; sync(); f.label.focus(); return; } }
       const body = { schedule: sched };
-      if (cmd.editable && (!j || v.command !== cmd.text)) body.command = v.command; // unchanged: the server keeps it as written
-      if (j) body.id = j.id; else Object.assign(body, { scheduler: v.scheduler, label: v.label });
+      if (cmd.editable && (!j || command !== cmd.text)) body.command = command; // unchanged: the server keeps it as written
+      if (sch === 'launchd') {
+        if (!j) body.advanced = { ...adv, timeout: adv.timeout || undefined };
+        else {
+          // only what changed: an untouched log keeps separate stdout and stderr files
+          const a = {};
+          if (adv.cwd !== (j.cwd || '')) a.cwd = adv.cwd;
+          if (JSON.stringify(adv.env) !== env0) a.env = adv.env;
+          if (adv.log !== (j.stdout || '')) a.log = adv.log;
+          if (cmd.editable && adv.timeout !== (cmd.timeout || 0)) a.timeout = adv.timeout;
+          if (Object.keys(a).length) body.advanced = a;
+        }
+      }
+      if (clean) body.clean = clean;
+      if (j) body.id = j.id; else Object.assign(body, { scheduler: sch, label: v.label.trim() });
       const go = f.querySelector('.btn-primary');
       go.disabled = true;
-      const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; });
+      const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
       go.disabled = false;
-      if (ok) { close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }
+      if (!ok) return;
+      flash = sch === 'cron' ? command : (j ? j.label : body.label);
+      f.classList.add('done');
+      setTimeout(() => { close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
     };
+
     document.body.appendChild(el);
     sync();
-    (j ? f.command : f.querySelector('input:not([hidden]), select')).focus();
+    requestAnimationFrame(moveInd);
+    if (j) { which(); f.command.disabled ? f.querySelector('.jc-seg [aria-checked="true"]')?.focus() : f.command.focus(); }
+    else if (o.tpl) pickTpl(o.tpl, o.cleaner ? { cleaner: o.cleaner } : {});
+    else f.querySelector('.jc-card').focus();
   }
 
   // ask first where it can't be taken back lightly; true to go ahead
@@ -205,7 +685,7 @@
   const SCOPE = { user: 'User', app: 'App', 'system-agent': 'System agent', daemon: 'Daemon' };
   const data = () => DevDock.sourceData.jobs?.jobs || [];
   const group = j => j.kind === 'cron' ? 'cron' : j.app ? 'app' : j.scope;
-  let filter = 'all', open = null, showSystem = false;
+  let filter = 'all', open = null, showSystem = false, flash = null;
   const details = new Map();
   try { filter = localStorage.getItem('devdock:jobs-filter') || 'all'; showSystem = localStorage.getItem('devdock:jobs-system') === '1'; } catch {}
   // your own jobs (Mine and Cron) unless app and system ones are asked for
@@ -246,6 +726,7 @@
       editable(j) && ['Edit', 'DevDockViews.jobs.edit(this.dataset.id)'],
       editable(j) && (j.loaded === false ? a('enable', 'Enable') : a('disable', 'Disable')),
       editable(j) && j.kind === 'launchd' && j.loaded && a('run', 'Run now'),
+      j.kind === 'launchd' && j.stdout && ['View log', 'DevDockViews.jobs.viewLog(this.dataset.id)'],
       j.kind === 'launchd' && j.path && ['Show plist in Finder', 'DevDockViews.jobs.reveal(this.dataset.id)'],
       ['Copy label', `copyText(this.dataset.v, 'Label')`, '', j.label],
       j.program && ['Copy command', `copyText(this.dataset.v, 'Command')`, '', commandOf(j).text],
@@ -262,7 +743,8 @@
   }
 
   function rowHTML(j, n) {
-    return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
+    const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash;
+    return `<tr class="job-row${open === j.id ? ' is-open' : ''}${hi ? ' job-flash' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
@@ -287,6 +769,8 @@
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
       <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
+    // a job just made or saved lights up once, then the highlight goes
+    if (flash && list.some(j => (j.kind === 'cron' ? j.program : j.label) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
@@ -350,7 +834,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, TEMPLATES, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

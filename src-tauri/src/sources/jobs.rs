@@ -19,14 +19,41 @@ type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 
 /// Runs a command (program, args, stdin). Injected so tests never reach the real launchctl or crontab
 pub type Runner = Box<dyn Fn(&str, &[&str], Option<&str>) -> Out + Send + Sync>;
+pub type Tryer = Box<dyn Fn(&str, u64) -> Out + Send + Sync>;
+
+/// `/bin/sh -c script` in its own process group. At the timeout the whole group is killed; after a normal
+/// exit too, so a backgrounded child holding the pipes can't keep us waiting
+fn real_try(script: &str, secs: u64) -> Out {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let child = Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    let mut child = match child { Ok(c) => c, Err(e) => return Out { code: -1, stdout: String::new(), stderr: e.to_string() } };
+    let pg = child.id() as i32;
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| std::thread::spawn(move || { let mut b = Vec::new(); if let Some(mut r) = r { let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut r, 1 << 20), &mut b); } String::from_utf8_lossy(&b).into_owned() });
+    let (o, e) = (read(child.stdout.take().map(|x| Box::new(x) as _)), read(child.stderr.take().map(|x| Box::new(x) as _)));
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    let (code, late) = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break (st.code().unwrap_or(-1), false),
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => break (-1, true),
+        }
+    };
+    unsafe { libc::killpg(pg, libc::SIGKILL); }
+    let _ = child.wait();
+    let stderr = e.join().unwrap_or_default();
+    Out { code, stdout: o.join().unwrap_or_default(), stderr: if late { format!("timed out after {secs}s, stopped\n{stderr}") } else { stderr } }
+}
 
 pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
  pub runner: Runner, pub home: PathBuf,
+    /// Run once now: (script for /bin/sh -c, timeout seconds). Injected like `runner`
+    pub tryer: Tryer,
     /// held across every crontab read-modify-write so two edits can't drop each other's line
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), tryer: Box::new(real_try), home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -317,13 +344,14 @@ pub fn sh_cmd(a: &[Value]) -> Option<(String, u64)> {
     }
 }
 
-/// Folders a scheduled clean may never empty, under home; plus anything outside home but /tmp
-const PROTECTED: [&str; 11] = ["", "Documents", "Desktop", "Library", "Pictures", "Movies", "Music", "Applications", ".ssh", ".gnupg", "Library/Mobile Documents"];
-const SECRET: [&str; 4] = [".ssh", ".gnupg", "Library/Keychains", "Library/Mobile Documents"];
+/// Library folders a clean may reach into; the rest of ~/Library holds mail, messages, app data
+const LIB_OK: [&str; 3] = ["Library/Caches", "Library/Logs", "Library/Developer/Xcode/DerivedData"];
+/// Never cleaned, at any depth: your files, synced files and keys
+const NEVER: [&str; 9] = ["Documents", "Desktop", "Pictures", "Movies", "Music", "Applications", ".ssh", ".gnupg", "Library"];
 
-/// The one gate for a folder a clean job empties: resolved (symlinks and `..`), an existing folder,
-/// strictly inside home (not home itself, Documents, Desktop, Library and the like, nor anything holding
-/// keys) or /tmp. Returns the resolved path
+/// The one gate for a folder a clean job empties. Resolved first (symlinks and `..`), then: /tmp, or a
+/// folder strictly inside home that isn't in Documents, Desktop, Pictures, Movies, Music, ~/.ssh, ~/.gnupg,
+/// anything iCloud or CloudStorage, a .photoslibrary bundle, or ~/Library beyond Caches, Logs and DerivedData
 pub fn clean_dir(home: &Path, dir: &str) -> ApiResult<PathBuf> {
     let refuse = |why: &str| ApiErr::new(403, format!("DevDock won't schedule a clean of that folder: {why}"));
     if dir.contains(['\n', '\r']) { return Err(refuse("one line only")); }
@@ -333,16 +361,16 @@ pub fn clean_dir(home: &Path, dir: &str) -> ApiResult<PathBuf> {
     if !raw.is_absolute() { return Err(refuse("give a full path")); }
     let real = raw.canonicalize().map_err(|_| refuse("it doesn't exist"))?;
     if !real.is_dir() { return Err(refuse("it isn't a folder")); }
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    if let Ok(rel) = real.strip_prefix(&home) {
-        let r = rel.to_string_lossy();
-        if PROTECTED.contains(&r.as_ref()) { return Err(refuse("it holds your own files")); }
-        if SECRET.iter().any(|s| rel.starts_with(s)) { return Err(refuse("it holds keys or synced files")); }
-        return Ok(real);
-    }
     let tmp = Path::new("/tmp").canonicalize().unwrap_or_else(|_| "/private/tmp".into());
     if real.starts_with(&tmp) { return Ok(real); }
-    Err(refuse("only folders in your home or /tmp"))
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let rel = real.strip_prefix(&home).map_err(|_| refuse("only folders in your home or /tmp"))?;
+    if rel.as_os_str().is_empty() { return Err(refuse("that's your whole home folder")); }
+    let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if names.iter().any(|n| n.ends_with(".photoslibrary") || n == "CloudStorage" || n == "Mobile Documents") { return Err(refuse("it holds photos or synced files")); }
+    if LIB_OK.iter().any(|ok| rel.starts_with(ok)) { return Ok(real); }
+    if NEVER.contains(&names[0].as_str()) { return Err(refuse("it holds your own files")); }
+    Ok(real)
 }
 
 /// The tools the Clean template offers, and what Backup can use: name -> where it is
@@ -636,7 +664,8 @@ impl Jobs {
             ["pnpm", "npm", "brew", "docker", "rsync", "git"].iter().map(|t| (t.to_string(), json!(format!("/opt/homebrew/bin/{t}")))).collect()
         } else { TOOLS.iter().filter_map(|t| find_bin(t).map(|p| (t.to_string(), json!(p)))).collect() };
         let xcode = c.demo || self.home.join("Library/Developer/Xcode/DerivedData").is_dir();
-        json!({ "tools": tools, "xcode": xcode, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
+        let restic = !c.demo && self.home.join(".config/restic/password").is_file();
+        json!({ "tools": tools, "xcode": xcode, "resticPassword": restic, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
     }
 
     fn expand(&self, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => self.home.join(r), None => PathBuf::from(p) } }
@@ -644,10 +673,12 @@ impl Jobs {
     /// Does the command's program exist: the first word that isn't VAR=value, a path or a name on PATH
     fn which(&self, p: &Value) -> Value {
         let c = p["command"].as_str().unwrap_or("");
-        let Some(w) = c.split_whitespace().find(|w| !(w.contains('=') && !w.starts_with(['/', '~', '.']))) else { return json!({ "found": false }) };
-        let w = w.trim_matches(['"', '\'']);
+        let Some(w) = first_word(c) else { return json!({ "found": false }) };
+        let w = w.as_str();
         const BUILTIN: [&str; 14] = ["cd", "echo", "test", "[", "true", "false", "export", "set", ":", ".", "source", "exec", "if", "for"];
         if BUILTIN.contains(&w) { return json!({ "found": true, "path": "shell builtin" }); }
+        let h = self.home.to_string_lossy();
+        let w = &w.replacen("${HOME}", &h, 1).replacen("$HOME", &h, 1);
         let found = if w.contains('/') { let x = self.expand(w); x.is_file().then(|| x.to_string_lossy().into_owned()) } else { find_bin(w) };
         json!({ "found": found.is_some(), "path": found, "name": w })
     }
@@ -674,7 +705,7 @@ impl Jobs {
         if c.is_null() { return Ok(None); }
         let dir = clean_dir(&self.home, c["dir"].as_str().unwrap_or(""))?;
         let days = c["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
-        Ok(Some(format!("/usr/bin/find {} -mindepth 1 -mtime +{days} -delete", shq(&dir.to_string_lossy()))))
+        Ok(Some(format!("/usr/bin/find {} -mindepth 1 -ctime +{days} -delete", shq(&dir.to_string_lossy()))))
     }
 
     /// What a folder clean would remove now: `find -print`, read only. {count, bytes, sample}
@@ -682,7 +713,7 @@ impl Jobs {
         let dir = clean_dir(&self.home, p["dir"].as_str().unwrap_or(""))?;
         let days = p["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
         let d = dir.to_string_lossy();
-        let o = (self.runner)("/usr/bin/find", &[&d, "-mindepth", "1", "-mtime", &format!("+{days}"), "-print"], None);
+        let o = (self.runner)("/usr/bin/find", &[&d, "-mindepth", "1", "-ctime", &format!("+{days}"), "-print"], None);
         let lines: Vec<&str> = o.stdout.lines().filter(|l| !l.is_empty()).collect();
         let bytes: u64 = lines.iter().filter_map(|l| std::fs::symlink_metadata(l).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         let h = self.home.to_string_lossy();
@@ -699,7 +730,8 @@ impl Jobs {
         s += "exec /usr/bin/env";
         for (k, v) in env_of(&a["env"])? { s += &format!(" {}", shq(&format!("{k}={v}"))); }
         s += &format!(" /bin/sh -c {}", shq(&cmd));
-        let o = (self.runner)("/bin/sh", &["-c", &s], None);
+        let secs = a["timeout"].as_u64().filter(|t| *t > 0).unwrap_or(60).min(3600);
+        let o = (self.tryer)(&s, secs);
         Ok(json!({ "code": o.code, "stdout": o.stdout, "stderr": o.stderr }))
     }
 
@@ -748,6 +780,22 @@ impl Jobs {
             }
         }
         Ok(())
+    }
+}
+
+/// The program a shell line runs: the first word that isn't NAME=value, with its quotes taken off
+fn first_word(c: &str) -> Option<String> {
+    let mut it = c.trim().chars().peekable();
+    loop {
+        while it.peek().is_some_and(|c| c.is_whitespace()) { it.next(); }
+        it.peek()?;
+        let (mut w, mut q) = (String::new(), None::<char>);
+        while let Some(&ch) = it.peek() {
+            match q { Some(x) if ch == x => q = None, Some(_) => w.push(ch), None if ch == '"' || ch == '\'' => q = Some(ch), None if ch.is_whitespace() => break, None => w.push(ch) }
+            it.next();
+        }
+        let assign = w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if !assign { return Some(w); }
     }
 }
 
@@ -874,7 +922,9 @@ mod tests {
             }
         });
         let home = root.join("home").canonicalize().unwrap();
-        (Jobs { last: Default::default(), plists: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+        let c = calls.clone();
+        let tryer: Tryer = Box::new(move |s, t| { c.lock().unwrap().push(format!("/bin/sh -c {s} ({t}s)")); Out::default() });
+        (Jobs { last: Default::default(), plists: Default::default(), runner, tryer, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }
@@ -1025,18 +1075,19 @@ mod tests {
     fn the_clean_guard_refuses_every_dangerous_folder() {
         let (j, data, calls, _) = fake("cleanguard", "", "");
         let h = &j.home;
-        for d in ["Documents", "Desktop", "Library", "Pictures", ".ssh/keys", "Library/Keychains", "Library/Mobile Documents/x", "Downloads", "Library/Caches/pnpm", "proj/cache"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
+        for d in ["Documents/Work", "Pictures/Photos Library.photoslibrary", "Library/Messages/Attachments", "Library/Mail", "Library/CloudStorage/Dropbox", "proj/My.photoslibrary/x", "Library/Developer/Xcode/DerivedData/A", "Desktop", "Library", "Pictures", ".ssh/keys", "Library/Keychains", "Library/Mobile Documents/x", "Downloads", "Library/Caches/pnpm", "proj/cache"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
         std::os::unix::fs::symlink(h.join("Documents"), h.join("Downloads/docs-link")).unwrap();
         let hs = h.to_string_lossy().into_owned();
         for bad in ["/", "/etc", "/usr", "/System", "/Library", "/Applications", "/private/var", "~", "~/", &hs, "~/Documents", "~/Desktop", "~/Library",
             "~/Library/", "~/Pictures", "~/.ssh", "~/.ssh/keys", "~/Library/Keychains", "~/Library/Mobile Documents/x", "~/Downloads/../Documents",
-            "~/Downloads/docs-link", "~/nope", "relative/path", "", "~/Library/Caches/pnpm\n"] {
+            "~/Downloads/docs-link", "~/nope", "relative/path", "", "~/Library/Caches/pnpm\n", "~/Pictures/Photos Library.photoslibrary", "~/Documents/Work",
+            "~/Library/Messages/Attachments", "~/Library/Mail", "~/Library/CloudStorage/Dropbox", "~/proj/My.photoslibrary/x", "~/Library/Developer"] {
             assert!(clean_dir(h, bad).is_err(), "{bad:?} must be refused");
             assert!(j.dryrun(&json!({ "dir": bad, "days": 7 })).is_err(), "dry run {bad:?}");
             assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "x.y", "command": "x", "clean": { "dir": bad, "days": 7 }, "schedule": { "RunAtLoad": true } })).is_err());
         }
         assert!(calls.lock().unwrap().is_empty(), "nothing ran for a refused folder");
-        assert!(clean_dir(h, "~/Library/Caches/pnpm").is_ok() && clean_dir(h, "~/Downloads").is_ok() && clean_dir(h, &format!("{hs}/proj/cache")).is_ok());
+        assert!(clean_dir(h, "~/Library/Developer/Xcode/DerivedData/A").is_ok() && clean_dir(h, "~/Library/Caches/pnpm").is_ok() && clean_dir(h, "~/Downloads").is_ok() && clean_dir(h, &format!("{hs}/proj/cache")).is_ok());
         let tmp = Path::new("/tmp").join(format!("devdock-jobs-guard-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         assert!(clean_dir(h, &tmp.to_string_lossy()).is_ok(), "/tmp is the one place outside home");
@@ -1057,10 +1108,10 @@ mod tests {
         let r = j.dryrun(&json!({ "dir": "~/Library/Caches/x", "days": 7 })).unwrap();
         assert_eq!((r["count"].clone(), r["bytes"].clone(), r["sample"][0].clone()), (json!(1), json!(1000), json!("~/Library/Caches/x/a.bin")));
         let ds = dir.to_string_lossy();
-        assert_eq!(*calls.lock().unwrap(), [format!("/usr/bin/find {ds} -mindepth 1 -mtime +7 -print")]);
+        assert_eq!(*calls.lock().unwrap(), [format!("/usr/bin/find {ds} -mindepth 1 -ctime +7 -print")]);
         assert!(dir.join("a.bin").exists());
         let cmd = j.clean_cmd(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 14 } })).unwrap().unwrap();
-        assert_eq!(cmd, format!("/usr/bin/find '{ds}' -mindepth 1 -mtime +14 -delete"));
+        assert_eq!(cmd, format!("/usr/bin/find '{ds}' -mindepth 1 -ctime +14 -delete"));
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 
@@ -1092,7 +1143,23 @@ mod tests {
         let (j, data, calls, _) = fake("try", "", "");
         j.try_run(&json!({ "command": "echo hi", "advanced": { "cwd": "~/Library", "env": { "A": "1" } } })).unwrap();
         let h = j.home.join("Library");
-        assert_eq!(*calls.lock().unwrap(), [format!("/bin/sh -c cd '{}' && exec /usr/bin/env 'A=1' /bin/sh -c 'echo hi'", h.display())]);
+        assert_eq!(*calls.lock().unwrap(), [format!("/bin/sh -c cd '{}' && exec /usr/bin/env 'A=1' /bin/sh -c 'echo hi' (60s)", h.display())]);
+        assert_eq!(first_word(r#"A=1 "$HOME/My Scripts/x.sh" --go"#).as_deref(), Some("$HOME/My Scripts/x.sh"));
+        assert_eq!(first_word("  'a b' c").as_deref(), Some("a b"));
+        std::fs::create_dir_all(j.home.join("My Scripts")).unwrap();
+        std::fs::write(j.home.join("My Scripts/x.sh"), "").unwrap();
+        for c in [r#""$HOME/My Scripts/x.sh" --go"#, "'~/My Scripts/x.sh'"] { assert_eq!(j.which(&json!({ "command": c }))["found"], true, "{c}"); }
+        assert_eq!(j.which(&json!({ "command": "$HOME/nope.sh" }))["found"], false);
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_test_run_stops_its_whole_group_at_the_timeout() {
+        let t = std::time::Instant::now();
+        let o = real_try("sleep 30 & echo hi", 20);
+        assert_eq!((o.code, o.stdout.trim()), (0, "hi"), "an orphan holding the pipe doesn't block");
+        let o = real_try("sleep 30", 1);
+        assert_eq!(o.code, -1);
+        assert!(o.stderr.contains("timed out") && t.elapsed() < Duration::from_secs(8));
     }
 }

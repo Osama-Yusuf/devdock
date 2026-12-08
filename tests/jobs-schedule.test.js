@@ -215,7 +215,7 @@ test('cleaners show only when their tool is installed; storage rows map to them'
   assert.equal(J.cleanerForStorage('derived:MyApp-abc'), 'xcode');
   assert.equal(J.cleanerForStorage('cache:cargo'), null);
   assert.equal(J.TEMPLATES.clean.sched.kind, 'weekly', 'cleaning defaults to weekly');
-  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe), '/usr/bin/find "$HOME/Down loads" -mindepth 1 -mtime +30 -delete');
+  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe), '/usr/bin/find "$HOME/Down loads" -mindepth 1 -ctime +30 -delete');
   assert.equal(J.TEMPLATES.backup.build({ tool: 'rsync', from: '~/Documents', to: '/Volumes/B/Docs' }, probe), '/usr/bin/rsync -a "$HOME/Documents/" /Volumes/B/Docs/');
 });
 
@@ -228,4 +228,11 @@ test('the preview is the plist or crontab line that gets written', () => {
   assert.match(xml, /<string>echo &#34;a&#34; &#38; b<\/string>/);
   assert.equal(J.cronLine('0 9 * * *', 'date +%F'), '0 9 * * * date +\\%F');
   assert.deepEqual(J.commandOf({ kind: 'launchd', args: d.ProgramArguments }), { text: 'echo "a" & b', editable: true, timeout: 30 });
+});
+
+test('review fixes: every kind is rendered, restic needs a password file, cleaners need their tool', () => {
+  const h = J.formHTML(null, ['launchd', 'cron']);
+  for (const k of ['cron', 'boot', 'login', 'keepalive']) assert.match(h, new RegExp(`data-k="${k}"`), k);
+  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '/tmp/x', older: 7 }), "/usr/bin/find /tmp/x -mindepth 1 -ctime +7 -delete");
+  assert.match(J.TEMPLATES.backup.build({ tool: 'restic', from: '~/a', to: '~/b' }, { tools: { restic: '/opt/homebrew/bin/restic' } }), /--password-file "\$HOME\/.config\/restic\/password"/);
 });

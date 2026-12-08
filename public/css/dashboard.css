@@ -2960,7 +2960,7 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc-inrow > input { flex: 1; }
     .jc-row { display: flex; gap: 10px; }
     .jc-row > label { flex: 1; }
-    .jc-row > .jc-narrow { flex: 0 0 120px; }
+    .jc-row > .jc-narrow { flex: 0 0 150px; }
     .jc-narrow input { width: 70px; flex: none; }
     .jc-browse { flex: none; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: .74rem; cursor: pointer; }
     .jc-browse:hover { background: var(--bg-hover); color: var(--text); }

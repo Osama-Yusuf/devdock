@@ -208,8 +208,10 @@
   ];
   // the cleaners this Mac can run: a tool only when it's installed
   const cleanersFor = probe => CLEANERS.filter(c => c.tool ? probe?.tools?.[c.tool] : probe?.xcode);
-  const cleanerCmd = (c, probe) => c.cmd || `${probe?.tools?.[c.tool] || c.tool} ${c.args}`;
+  const cleanerCmd = (c, probe) => c.cmd || `${probe?.tools?.[c.tool]} ${c.args}`;
   // Storage's cleanup rows that one of these covers
+  // Storage asks while it draws: the answer waits for the probe (started here), then needs the tool installed
+  const autoCleaner = id => { const c = cleanerForStorage(id); if (!probeCache) { probe(); return null; } return c && cleanersFor(probeCache).some(x => x.id === c) ? c : null; };
   const cleanerForStorage = id => ({ 'cache:pnpm': 'pnpm', 'cache:npm': 'npm', 'cache:yarn': 'yarn', 'cache:brew': 'brew', 'cache:go': 'go', 'cache:pip': 'pip', 'docker:build': 'docker' })[id]
     || (/^derived:/.test(id || '') ? 'xcode' : null);
 
@@ -223,13 +225,13 @@
     custom: { title: 'Custom command', sub: 'Anything your shell can run', sched: { kind: 'daily', time: '09:00' } },
     clean: { title: 'Clean a cache', sub: 'pnpm, npm, Homebrew, Docker, a folder', sched: { kind: 'weekly', days: [0], time: '10:00' },
       fields: { cleaner: '', dir: '~/Downloads', older: 30 },
-      build: (v, probe) => v.cleaner === 'folder' ? `/usr/bin/find ${qpath(v.dir || '~/')} -mindepth 1 -mtime +${+v.older || 1} -delete`
+      build: (v, probe) => v.cleaner === 'folder' ? `/usr/bin/find ${qpath(v.dir || '~/')} -mindepth 1 -ctime +${+v.older || 1} -delete`
         : cleanerCmd(CLEANERS.find(c => c.id === v.cleaner) || cleanersFor(probe)[0] || CLEANERS[0], probe),
       label: v => v.cleaner === 'folder' ? slug(`clean ${v.dir}`) : `dev.devdock.clean-${v.cleaner}` },
     script: { title: 'Run a script', sub: 'A file of yours, on a schedule', sched: { kind: 'daily', time: '09:00' }, command: '~/' },
     backup: { title: 'Backup a folder', sub: 'rsync, restic or a plain copy', sched: { kind: 'daily', time: '02:00' },
       fields: { tool: '', from: '~/Documents', to: '~/Backups/Documents' },
-      build: (v, probe) => v.tool === 'restic' ? `${probe?.tools?.restic || 'restic'} -r ${qpath(v.to)} backup ${qpath(v.from)}`
+      build: (v, probe) => v.tool === 'restic' ? `${probe?.tools?.restic || 'restic'} -r ${qpath(v.to)} --password-file "$HOME/.config/restic/password" backup ${qpath(v.from)}`
         : v.tool === 'copy' ? `/usr/bin/ditto ${qpath(v.from)} ${qpath(v.to)}` : `/usr/bin/rsync -a ${qpath(v.from.replace(/\/?$/, '/'))} ${qpath(v.to.replace(/\/?$/, '/'))}`,
       label: v => slug(`backup ${v.from}`) },
     open: { title: 'Open a URL or app', sub: 'Standup notes every morning', sched: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
@@ -299,11 +301,11 @@
       const list = cleanersFor(probe);
       return `<fieldset class="jc-tpl"><legend>What to clean</legend><div class="jc-pills">${list.map(c => chip('cleaner', c.id, c.label, v.cleaner === c.id)).join('')}${chip('cleaner', 'folder', 'Custom folder…', v.cleaner === 'folder')}</div>
         ${list.length ? '' : '<div class="job-hint">None of pnpm, npm, yarn, Homebrew, Go, pip or Docker is installed: a folder can still be cleaned.</div>'}
-        <div class="jc-folder" ${v.cleaner === 'folder' ? '' : 'hidden'}><div class="jc-row">${path('dir', 'Folder')}<label class="jc-narrow">Older than<span class="jc-inrow"><input name="older" type="number" min="1" max="3650" value="${+v.older || 30}"> days</span></label></div>
+        <div class="jc-folder" ${v.cleaner === 'folder' ? '' : 'hidden'}><div class="jc-row">${path('dir', 'Folder')}<label class="jc-narrow" title="Counted from when each file was added or last changed in this folder">Not touched here for<span class="jc-inrow"><input name="older" type="number" min="1" max="3650" value="${+v.older || 30}"> days</span></label></div>
         <div class="jc-dry" aria-live="polite"></div></div></fieldset>`;
     }
     if (tpl === 'backup') {
-      const tools = [['rsync', 'rsync'], probe?.tools?.restic && ['restic', 'restic'], ['copy', 'Plain copy']].filter(Boolean);
+      const tools = [['rsync', 'rsync'], probe?.tools?.restic && probe.resticPassword && ['restic', 'restic'], ['copy', 'Plain copy']].filter(Boolean);
       return `<fieldset class="jc-tpl"><legend>Backup</legend><div class="jc-pills">${tools.map(([k, l]) => chip('tool', k, l, v.tool === k)).join('')}</div><div class="jc-row">${path('from', 'From')}${path('to', 'To')}</div></fieldset>`;
     }
     if (tpl === 'open') return `<fieldset class="jc-tpl"><legend>Open</legend><label>URL or app name<input name="target" value="${esc(v.target || '')}" placeholder="https://… or Notes" autocomplete="off"></label></fieldset>`;
@@ -317,7 +319,7 @@
     const p = Object.assign({}, defaults, j ? fromSchedule(j) : TEMPLATES[o.tpl || 'custom'].sched);
     const cmd = commandOf(j), sched = j ? j.kind : (o.scheduler || schedulers[0]);
     const kinds = presetsFor(sched);
-    const seg = (p.kind === 'keep' ? [['keep', 'Current']] : []).concat(PRESETS.filter(([k]) => k === p.kind || kinds.includes(k)));
+    const seg = (p.kind === 'keep' ? [['keep', 'Current']] : []).concat(PRESETS);
     return `<form class="modal jc job-form" role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${edit ? 'form' : 'pick'}">
       <div class="modal-header"><div class="modal-title">${edit ? `Edit <span class="code">${esc(j.kind === 'cron' ? 'cron line' : j.label)}</span>` : 'New job'}</div>
         <span class="jc-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd> ${edit ? 'save' : 'create'}</span><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
@@ -367,7 +369,10 @@
   }
 
   let probeCache = null;
-  const probe = async () => probeCache || (probeCache = await sourceAction('jobs', 'probe', {}, () => {}) || { tools: {} });
+  let probing = null;
+  // a failed probe isn't kept: the next open asks again
+  const probe = () => probeCache ? Promise.resolve(probeCache) : (probing ||= sourceAction('jobs', 'probe', {}, () => {}).then(r => { probing = null; if (r) probeCache = r; return r || { tools: {} }; }));
+  let opening = false;
   const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
   const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const fmtRun = d => d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -375,10 +380,11 @@
 
   // the composer: a template, then one form for command, schedule and options. o: { tpl, cleaner }
   async function form(j, o = {}) {
-    if (document.querySelector('.jc-ov')) return;
+    if (opening || document.querySelector('.jc-ov')) return;
+    opening = true;
     const schedulers = DevDock.sourceData.jobs?.schedulers || ['launchd'];
     const taken = data().filter(x => x.kind === 'launchd').map(x => x.label);
-    const pr = await probe();
+    const pr = await probe().finally(() => { opening = false; });
     const cmd = commandOf(j);
     const el = document.createElement('div');
     el.className = 'modal-overlay jc-ov';
@@ -470,6 +476,8 @@
       f.dataset.step = 'form';
       setKind(s.kind);
       rebuild();
+      autoLabel();
+      which();
       sync();
       requestAnimationFrame(moveInd);
       (tplBox.querySelector('input:not([type=radio]):not([type=checkbox])') || f.command).focus();
@@ -496,7 +504,7 @@
       let e;
       const r = await sourceAction('jobs', 'dryrun', { dir: v.dir, days: +v.older }, m => { e = m; });
       box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
-      box.html = !r ? escape(e) : !r.count ? `Nothing in there is older than ${+v.older} days right now.`
+      box.html = !r ? escape(e) : !r.count ? `Nothing in there has gone untouched here for ${+v.older} days right now.`
         : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
     }, 300);
 
@@ -589,16 +597,16 @@
     // ── run once now: the same /bin/sh -c the job runs, its output inline ──
     const out = f.querySelector('.jc-out'), tryBtn = f.querySelector('[data-try]');
     tryBtn.onclick = async () => {
-      const { adv, clean, command } = payload();
+      const { adv, clean, command, sch } = payload();
       if (!command) { err.textContent = 'Type a command first'; return; }
       if (clean && !await confirmDialog('Run this clean now?', 'It deletes what the preview lists, right away.', 'Run it')) return;
       morph(() => { out.hidden = false; });
       out.className = 'jc-out busy';
-      out.querySelector('.jc-out-st').textContent = 'Running…';
+      out.querySelector('.jc-out-st').textContent = sch === 'cron' ? 'Running (no folder, env or log: cron gives none)…' : 'Running…';
       out.querySelector('pre').textContent = '';
       tryBtn.disabled = true;
       let e;
-      const r = await sourceAction('jobs', 'try', { command, clean, advanced: adv }, m => { e = m; });
+      const r = await sourceAction('jobs', 'try', { command, clean, advanced: sch === 'cron' ? {} : adv }, m => { e = m; });
       tryBtn.disabled = false;
       out.className = `jc-out ${r && r.code === 0 ? 'ok' : 'bad'}`;
       out.querySelector('.jc-out-st').textContent = r ? (r.code === 0 ? '✓ exit 0' : r.code === -1 ? '⚠ stopped' : `⚠ exit ${r.code}`) : '⚠ didn’t run';
@@ -621,6 +629,7 @@
         err.textContent = v.kind === 'weekly' ? 'Pick at least one day.' : sch === 'cron' && ['minutes', 'hours'].includes(v.kind) ? 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8 or 12 hours.' : 'That schedule doesn’t fit ' + sch + '.';
         return;
       }
+      if (!j && sch === 'launchd' && !v.label.trim()) { f.label.value = v.label = uniqueLabel(TEMPLATES[st.tpl]?.label ? TEMPLATES[st.tpl].label(tplVals()) : slug(command), taken); }
       if (!j && sch === 'launchd') { const le = labelError(v.label.trim(), taken); if (le) { st.labelTouched = true; f.querySelector('.jc-more').open = true; sync(); f.label.focus(); return; } }
       const body = { schedule: sched };
       if (cmd.editable && (!j || command !== cmd.text)) body.command = command; // unchanged: the server keeps it as written
@@ -834,7 +843,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, TEMPLATES, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, autoCleaner, TEMPLATES, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

@@ -1066,6 +1066,8 @@
   let lastQ = '';
   window.addEventListener('devdock-bin-stale', () => { loadedAt = 0; });
   DevDockViews.storage = {
+    // the last cleanup scan's rows, for the Jobs composer's size hints (null before Storage has loaded)
+    cleanItems: () => items,
     leave() {
       loads++;
       clearInterval(recheckTimer);

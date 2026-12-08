@@ -741,13 +741,26 @@ impl Jobs {
         json!({ "items": items })
     }
 
-    /// Clean a folder template: the command DevDock builds from {dir, days} once the guard passes
+    /// Clean template: the command DevDock builds from {cleaners: [ids], dir, days}. Only known cleaners,
+    /// tool paths quoted, the folder through `clean_dir`'s guard; several run as one failure-tolerant sequence
     fn clean_cmd(&self, p: &Value) -> ApiResult<Option<String>> {
         let c = &p["clean"];
         if c.is_null() { return Ok(None); }
-        let dir = clean_dir(&self.home, c["dir"].as_str().unwrap_or(""))?;
-        let days = c["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
-        Ok(Some(find_cmd(&dir, days)))
+        let mut cmds = vec![];
+        for id in c["cleaners"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let id = id.as_str().unwrap_or("");
+            cmds.push(if id == "xcode" { XCODE_CLEAN.to_string() } else {
+                let (_, tool, args) = CLEANERS.iter().find(|x| x.0 == id).ok_or_else(|| ApiErr::bad("Unknown cleaner"))?;
+                format!("{} {args}", shq(&find_bin(tool).unwrap_or_else(|| tool.to_string())))
+            });
+        }
+        if c["dir"].is_string() {
+            let dir = clean_dir(&self.home, c["dir"].as_str().unwrap_or(""))?;
+            let days = c["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
+            cmds.push(find_cmd(&dir, days));
+        }
+        if cmds.is_empty() { return Err(ApiErr::bad("Pick something to clean")); }
+        Ok(Some(clean_seq(&cmds)))
     }
 
     /// What a folder clean would remove now: `find -print`, read only. {count, bytes, sample}
@@ -861,6 +874,19 @@ fn first_word(c: &str) -> Option<String> {
 fn find_cmd(dir: &Path, days: u64) -> String {
     let (d, keep) = (shq(&dir.to_string_lossy()), r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o");
     format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; /usr/bin/find {d} {keep} -type d -empty -ctime +{days} -exec /bin/rmdir {{}} + 2>/dev/null")
+}
+
+/// The cache cleaners a clean job can run: (id, tool, arguments). js/views/jobs.js shows the same list
+const CLEANERS: [(&str, &str, &str); 7] = [("pnpm", "pnpm", "store prune"), ("npm", "npm", "cache clean --force"), ("yarn", "yarn", "cache clean"), ("brew", "brew", "cleanup -s"), ("go", "go", "clean -cache"), ("pip", "pip3", "cache purge"), ("docker", "docker", "builder prune -f")];
+/// Only that one folder's contents, and only when it is there (a missing folder isn't a failure)
+const XCODE_CLEAN: &str = r#"d="$HOME/Library/Developer/Xcode/DerivedData"; [ ! -d "$d" ] || /usr/bin/find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +"#;
+
+/// Several cleaners in a row: each runs even when one before it failed, then a summary line,
+/// and the exit is non-zero when any failed. One cleaner runs as itself
+pub fn clean_seq(cmds: &[String]) -> String {
+    if cmds.len() == 1 { return cmds[0].clone(); }
+    let steps: String = cmds.iter().map(|c| format!("( {c} ) || f=$((f+1)); ")).collect();
+    format!("f=0; {steps}echo \"devdock: $(({n}-f)) of {n} cleaners ok\"; [ $f -eq 0 ]", n = cmds.len())
 }
 
 /// The dry run's walk: the first pass of `find_cmd`, printing instead of removing. `age` is find's -ctime value
@@ -1180,6 +1206,24 @@ mod tests {
         std::fs::create_dir_all(h.join("Downloads/proj/.git")).unwrap();
         assert!(clean_dir(h, "~/Downloads").is_ok(), "a big, deep folder with a repo inside is fine: the find prunes the repo");
         assert!(clean_dir(h, "~/Downloads/proj").is_err() && clean_dir(h, "~/Downloads/proj/.git").is_err());
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn several_cleaners_run_in_a_row_and_one_failing_doesnt_stop_the_rest() {
+        let (j, data, _, _) = fake("multi", "", "");
+        std::fs::create_dir_all(j.home.join("Downloads")).unwrap();
+        let cmd = j.clean_cmd(&json!({ "clean": { "cleaners": ["pnpm", "xcode"], "dir": "~/Downloads", "days": 30 } })).unwrap().unwrap();
+        assert!(cmd.starts_with("f=0; ( '") && cmd.contains("pnpm' store prune ) || f=$((f+1)); ( d=\"$HOME/Library/Developer/Xcode/DerivedData\""), "{cmd}");
+        assert!(cmd.contains("-ctime +30 -exec /bin/rm -f") && cmd.ends_with("of 3 cleaners ok\"; [ $f -eq 0 ]"), "{cmd}");
+        // one cleaner alone is just its command; an unknown one, nothing, or a guarded folder is refused
+        assert!(j.clean_cmd(&json!({ "clean": { "cleaners": ["docker"] } })).unwrap().unwrap().ends_with("docker' builder prune -f"));
+        assert!(j.clean_cmd(&json!({ "clean": { "cleaners": ["rm -rf ~"] } })).is_err());
+        assert!(j.clean_cmd(&json!({ "clean": { "cleaners": [] } })).is_err());
+        assert!(j.clean_cmd(&json!({ "clean": { "cleaners": ["npm"], "dir": "~", "days": 3 } })).is_err());
+        // the sequence itself, through a real sh with harmless steps: the failure is counted, the rest still run
+        let o = real_run("/bin/sh", &["-c", &clean_seq(&["echo a".into(), "false".into(), "echo b".into()])], None);
+        assert_eq!((o.code, o.stdout.as_str()), (1, "a\nb\ndevdock: 2 of 3 cleaners ok\n"));
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

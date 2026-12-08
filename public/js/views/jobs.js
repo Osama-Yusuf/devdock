@@ -183,10 +183,10 @@
     disable: { verb: 'Disable', body: (j, n) => n > 1 ? 'They won\'t run until you enable them.'
       : j.kind === 'cron' ? 'The line is commented out until you enable it.' : 'It stops and won\'t run until you enable it.' },
   };
-  async function confirmAct(action, jobs) {
+  async function confirmAct(action, jobs, note = '') {
     const w = WORDING[action], j = jobs[0], n = jobs.length;
     if (!w) return true;
-    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n), w.verb);
+    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n) + note, w.verb);
   }
   async function doAct(j, action) {
     const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
@@ -201,15 +201,15 @@
     if (j && await confirmAct(action, [j])) await doAct(j, action);
   }
 
-  const FILTERS = [['all', 'All'], ['user', 'User'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
-  const SCOPE = { user: 'User', 'system-agent': 'System agent', daemon: 'Daemon' };
+  const FILTERS = [['all', 'All'], ['user', 'Mine'], ['app', 'App'], ['system-agent', 'System agents'], ['daemon', 'Daemons'], ['cron', 'Cron']];
+  const SCOPE = { user: 'User', app: 'App', 'system-agent': 'System agent', daemon: 'Daemon' };
   const data = () => DevDock.sourceData.jobs?.jobs || [];
-  const group = j => j.kind === 'cron' ? 'cron' : j.scope;
+  const group = j => j.kind === 'cron' ? 'cron' : j.app ? 'app' : j.scope;
   let filter = 'all', open = null, showSystem = false;
   const details = new Map();
   try { filter = localStorage.getItem('devdock:jobs-filter') || 'all'; showSystem = localStorage.getItem('devdock:jobs-system') === '1'; } catch {}
-  // your own jobs (User and Cron) unless system ones are asked for
-  const SYSTEM = ['system-agent', 'daemon'];
+  // your own jobs (Mine and Cron) unless app and system ones are asked for
+  const SYSTEM = ['app', 'system-agent', 'daemon'];
   const scoped = (all, sys) => sys ? all : all.filter(j => !SYSTEM.includes(group(j)));
   const filtersFor = sys => sys ? FILTERS : FILTERS.filter(f => !SYSTEM.includes(f[0]));
 
@@ -264,7 +264,7 @@
   function rowHTML(j, n) {
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
-      <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[j.scope]}</span></td>
+      <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
       <td>${status(j)}</td>
       <td class="col-path"><span class="code trunc" title="${esc(j.program)}">${esc(j.program || '—')}</span></td>
@@ -286,7 +286,7 @@
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
-      <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show system jobs</label></div>`;
+      <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
@@ -322,15 +322,18 @@
   // ── selection (js/selection.js) ──
   function pick(key) {
     const j = data().find(x => x.id === key);
-    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[j.scope], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
+    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
   }
   // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
   // (crontab ids are line positions: the server rewrites all of them in one go)
   function bulk(items) {
-    const mine = items.map(i => i.raw).filter(editable);
+    // app jobs join a bulk action only when nothing but app jobs is picked
+    const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
+    const mine = own.length ? own : sel, skipped = sel.length - mine.length;
+    const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
     if (!mine.length) return [];
     const run = (op, verb) => async () => {
-      if (!await confirmAct(op, mine)) return false;
+      if (!await confirmAct(op, mine, note)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
       if (!r) return false;
       const failed = r.failed || [];
@@ -347,7 +350,7 @@
     return acts;
   }
 
-  const api = { render, pick, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, commandOf, presetsFor, formHTML, act, create: () => form(), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

@@ -100,14 +100,37 @@ test('job row menus: your jobs can change, system ones only copy and reveal', ()
 });
 
 test('jobs default to your own; the system toggle brings the rest back', () => {
-  const all = [{ kind: 'launchd', scope: 'user' }, { kind: 'cron' }, { kind: 'launchd', scope: 'system-agent' }, { kind: 'launchd', scope: 'daemon' }];
-  assert.equal(scoped(all, false).length, 2, 'User and Cron only');
-  assert.equal(scoped(all, true).length, 4);
-  assert.deepEqual(filtersFor(false).map(f => f[0]), ['all', 'user', 'cron']);
-  assert.deepEqual(filtersFor(true).map(f => f[0]), ['all', 'user', 'system-agent', 'daemon', 'cron']);
+  const all = [{ kind: 'launchd', scope: 'user' }, { kind: 'cron' }, { kind: 'launchd', scope: 'user', app: true }, { kind: 'launchd', scope: 'system-agent' }, { kind: 'launchd', scope: 'daemon' }];
+  assert.equal(scoped(all, false).length, 2, 'Mine and Cron only: app jobs hide by default');
+  assert.equal(scoped(all, true).length, 5);
+  assert.deepEqual(filtersFor(false).map(f => f[1]), ['All', 'Mine', 'Cron']);
+  assert.deepEqual(filtersFor(true).map(f => f[0]), ['all', 'user', 'app', 'system-agent', 'daemon', 'cron']);
+});
+
+test('an app job reads App and stays editable like a user job', () => {
+  const app = { id: 'a', kind: 'launchd', scope: 'user', app: true, label: 'com.google.keystone', loaded: true, path: '/Users/me/Library/LaunchAgents/k.plist', program: '/x', args: [] };
+  assert.match(menuHTML(app, 0), />Edit</);
 });
 
 test("a job id with a quote can't break out of its onclick", () => {
   const h = menuHTML({ id: "x'y", kind: 'cron', label: 'l', program: 'p' }, 0);
   assert.match(h, /onclick="DevDockViews\.jobs\.edit\(this\.dataset\.id\)" data-id="x&#39;y"/);
+});
+
+test('bulk leaves app jobs out unless only app jobs are picked', () => {
+  const { bulk } = require('../public/js/views/jobs.js');
+  const mine = { id: 'm', kind: 'launchd', scope: 'user', loaded: false }, app = { id: 'a', kind: 'launchd', scope: 'user', app: true, loaded: true };
+  const labels = items => bulk(items.map(raw => ({ raw }))).map(a => a.label);
+  assert.ok(!labels([mine, app]).includes('Disable'), 'the app job is not swept in');
+  assert.ok(labels([app]).includes('Disable'));
+});
+
+test('an app job reads App in its chip and in the selection facts', () => {
+  const { rowHTML, pick } = require('../public/js/views/jobs.js');
+  const app = { id: 'g', kind: 'launchd', scope: 'user', app: true, label: 'com.google.x', program: '/x', schedule: {} };
+  global.DevDock = { sourceData: { jobs: { jobs: [app] } } }; global.esc = String;
+  try {
+    assert.match(rowHTML(app, 0), /<span class="chip chip-mux">App<\/span>/);
+    assert.equal(pick('g').facts.kind, 'App');
+  } finally { delete global.DevDock; delete global.esc; }
 });

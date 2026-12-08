@@ -20,12 +20,14 @@ type Cache = HashMap<String, (Option<std::time::SystemTime>, Value)>;
 /// Runs a command (program, args, stdin). Injected so tests never reach the real launchctl or crontab
 pub type Runner = Box<dyn Fn(&str, &[&str], Option<&str>) -> Out + Send + Sync>;
 
-pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, pub runner: Runner, pub home: PathBuf,
+pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
+    /// app bundle IDs, read again only when /Applications or ~/Applications changes
+    apps: Mutex<(Vec<Option<std::time::SystemTime>>, Vec<String>)>, pub runner: Runner, pub home: PathBuf,
     /// held across every crontab read-modify-write so two edits can't drop each other's line
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), apps: Default::default(), runner: Box::new(real_run), home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -126,8 +128,31 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
     }))
 }
 
+/// Bundle IDs of the top-level apps in these folders (/Applications, ~/Applications)
+pub fn app_bundles(dirs: &[PathBuf]) -> Vec<String> {
+    dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|rd| rd.flatten())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "app"))
+        .filter_map(|e| plist_json(&e.path().join("Contents/Info.plist"), &["CFBundleIdentifier"])["CFBundleIdentifier"].as_str().map(String::from))
+        .collect()
+}
+
+/// The first two reverse-DNS parts of a label or bundle ID (`com.google`), when it has a dot
+fn dns2(s: &str) -> Option<String> { let p: Vec<&str> = s.splitn(3, '.').collect(); (p.len() >= 2 && p.iter().take(2).all(|x| !x.is_empty())).then(|| p[..2].join(".").to_lowercase()) }
+
+/// A user LaunchAgent an app installed (updaters and the like), not one of your own.
+/// DevDock's own jobs (`/bin/sh -c`) never are; Homebrew and other CLI paths aren't matched
+pub fn is_app(d: &Value, home: &Path, bundles: &[String]) -> bool {
+    let args: Vec<&str> = d["ProgramArguments"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    if args.len() >= 2 && args[0] == "/bin/sh" && args[1] == "-c" && d["Program"].is_null() { return false; }
+    let prog = d["Program"].as_str().or(args.first().copied()).unwrap_or("");
+    let prog = match prog.strip_prefix("~/") { Some(r) => home.join(r).to_string_lossy().into_owned(), None => prog.to_string() };
+    let h = home.to_string_lossy();
+    if prog.contains(".app/Contents/") || [format!("{h}/Library/Application Support/"), format!("{h}/Library/Google/"), "/Library/Application Support/".into()].iter().any(|p| prog.starts_with(p.as_str())) { return true; }
+    dns2(d["Label"].as_str().unwrap_or("")).is_some_and(|l| bundles.iter().any(|b| dns2(b).as_ref() == Some(&l)))
+}
+
 /// Every plist in the three launchd folders. `home` is passed in so tests can point it elsewhere
-pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64>)>, cache: &mut Cache) -> Vec<Value> {
+pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64>)>, cache: &mut Cache, bundles: &[String]) -> Vec<Value> {
     let dirs = [(home.join("Library/LaunchAgents"), "user"), ("/Library/LaunchAgents".into(), "system-agent"), ("/Library/LaunchDaemons".into(), "daemon")];
     let (mut out, mut seen) = (vec![], HashSet::new());
     for (dir, scope) in dirs {
@@ -138,7 +163,9 @@ pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64
             let (key, mtime) = (p.to_string_lossy().into_owned(), std::fs::metadata(&p).and_then(|m| m.modified()).ok());
             if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p, &KEYS);
                 cache.insert(key.clone(), (mtime, KEYS.iter().filter(|k| !d[**k].is_null()).map(|k| (k.to_string(), d[*k].clone())).collect())); }
-            out.push(launchd_job(&cache[&key].1, &key, scope, list));
+            let mut row = launchd_job(&cache[&key].1, &key, scope, list);
+            if scope == "user" { row["app"] = json!(is_app(&cache[&key].1, home, bundles)); }
+            out.push(row);
             seen.insert(key);
         }
     }
@@ -154,8 +181,14 @@ impl Jobs {
             let list = parse_list(&list.stdout);
             let h = home();
             let mut cache = std::mem::take(&mut *self.plists.lock().unwrap());
-            let (mut jobs, cache) = tokio::task::spawn_blocking(move || { let j = launchd_jobs(&h, &list, &mut cache); (j, cache) }).await.unwrap_or_default();
+            let mut apps = std::mem::take(&mut *self.apps.lock().unwrap());
+            let (mut jobs, cache, apps) = tokio::task::spawn_blocking(move || {
+                let dirs = [PathBuf::from("/Applications"), h.join("Applications")];
+                let mt: Vec<_> = dirs.iter().map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok()).collect();
+                if apps.0 != mt { apps = (mt, app_bundles(&dirs)); }
+                let j = launchd_jobs(&h, &list, &mut cache, &apps.1); (j, cache, apps) }).await.unwrap_or_default();
             *self.plists.lock().unwrap() = cache;
+            *self.apps.lock().unwrap() = apps;
             // launchctl failed: keep what the last scan knew rather than calling every job "not loaded"
             if !listed {
                 let last = self.last.lock().unwrap();
@@ -589,11 +622,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("com.t.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.t</string><key>StartInterval</key><integer>60</integer></dict></plist>"#).unwrap();
         let mut cache = Cache::new();
-        let jobs = launchd_jobs(&home, &HashMap::new(), &mut cache);
+        let jobs = launchd_jobs(&home, &HashMap::new(), &mut cache, &[]);
         assert_eq!(cache.len(), jobs.len());
         let j = jobs.iter().find(|j| j["scope"] == "user").unwrap();
         assert_eq!((j["label"].clone(), j["schedule"]["interval"].clone(), j["loaded"].clone()), (json!("com.t"), json!(60), json!(false)));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn app_installed_agents_are_told_from_your_own() {
+        let home = Path::new("/Users/me");
+        let job = |v: Value| is_app(&v, home, &[]);
+        assert!(job(json!({ "Label": "com.valvesoftware.steamclean", "Program": "/Users/me/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclean" })));
+        assert!(job(json!({ "Label": "x", "ProgramArguments": ["/Applications/Foo.app/Contents/MacOS/helper", "--bg"] })));
+        assert!(job(json!({ "Label": "x", "ProgramArguments": ["~/Library/Google/GoogleSoftwareUpdate/agent"] })));
+        assert!(job(json!({ "Label": "x", "Program": "/Library/Application Support/Vendor/tool" })));
+        assert!(!job(json!({ "Label": "homebrew.mxcl.redis", "ProgramArguments": ["/opt/homebrew/opt/redis/bin/redis-server"] })), "Homebrew stays user");
+        assert!(!job(json!({ "Label": "sh.atuin.daemon", "ProgramArguments": ["/Users/me/.atuin/bin/atuin", "daemon"] })));
+        assert!(!job(json!({ "Label": "com.me.backup", "ProgramArguments": ["/bin/sh", "-c", "/Applications/Foo.app/Contents/MacOS/x"] })), "DevDock-made stays user");
+
+        // a label sharing com.google with an installed app's bundle ID
+        let apps = std::env::temp_dir().join(format!("jobs-apps-{}", std::process::id()));
+        let info = apps.join("Chrome.app/Contents");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.google.Chrome</string></dict></plist>"#).unwrap();
+        let bundles = app_bundles(&[apps.clone()]);
+        assert_eq!(bundles, ["com.google.Chrome"]);
+        let ks = json!({ "Label": "com.google.keystone.agent", "ProgramArguments": ["/usr/local/bin/ks"] });
+        assert!(is_app(&ks, home, &bundles));
+        assert!(!is_app(&json!({ "Label": "com.googlex.y", "ProgramArguments": ["/usr/local/bin/ks"] }), home, &bundles));
+        std::fs::remove_dir_all(apps).unwrap();
     }
 
     use std::sync::Arc;
@@ -624,7 +682,7 @@ mod tests {
             }
         });
         let home = root.join("home").canonicalize().unwrap();
-        (Jobs { last: Default::default(), plists: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+        (Jobs { last: Default::default(), plists: Default::default(), apps: Default::default(), runner, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }

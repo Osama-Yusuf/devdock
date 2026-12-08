@@ -100,11 +100,16 @@ test('job row menus: your jobs can change, system ones only copy and reveal', ()
 });
 
 test('jobs default to your own; the system toggle brings the rest back', () => {
-  const all = [{ kind: 'launchd', scope: 'user' }, { kind: 'cron' }, { kind: 'launchd', scope: 'system-agent' }, { kind: 'launchd', scope: 'daemon' }];
-  assert.equal(scoped(all, false).length, 2, 'User and Cron only');
-  assert.equal(scoped(all, true).length, 4);
-  assert.deepEqual(filtersFor(false).map(f => f[0]), ['all', 'user', 'cron']);
-  assert.deepEqual(filtersFor(true).map(f => f[0]), ['all', 'user', 'system-agent', 'daemon', 'cron']);
+  const all = [{ kind: 'launchd', scope: 'user' }, { kind: 'cron' }, { kind: 'launchd', scope: 'user', app: true }, { kind: 'launchd', scope: 'system-agent' }, { kind: 'launchd', scope: 'daemon' }];
+  assert.equal(scoped(all, false).length, 2, 'Mine and Cron only: app jobs hide by default');
+  assert.equal(scoped(all, true).length, 5);
+  assert.deepEqual(filtersFor(false).map(f => f[1]), ['All', 'Mine', 'Cron']);
+  assert.deepEqual(filtersFor(true).map(f => f[0]), ['all', 'user', 'app', 'system-agent', 'daemon', 'cron']);
+});
+
+test('an app job reads App and stays editable like a user job', () => {
+  const app = { id: 'a', kind: 'launchd', scope: 'user', app: true, label: 'com.google.keystone', loaded: true, path: '/Users/me/Library/LaunchAgents/k.plist', program: '/x', args: [] };
+  assert.match(menuHTML(app, 0), />Edit</);
 });
 
 test("a job id with a quote can't break out of its onclick", () => {

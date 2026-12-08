@@ -199,9 +199,6 @@
   // a path for /bin/sh: ~/x as "$HOME/x" (tilde doesn't expand inside quotes), anything else single-quoted
   const qpath = p => /^~\//.test(p) ? `"$HOME/${p.slice(2).replace(/["$`\\]/g, '\\$&')}"` : quote(p);
 
-  // a folder clean as sources/jobs.rs writes it (find_cmd): repos inside are pruned, files go, then empty folders
-  const folderCmd = (d, n) => { const keep = '-mindepth 1 -type d -exec /bin/test -e {}/.git \\; -prune -o';
-    return `/usr/bin/find ${d} ${keep} \\( -type f -o -type l \\) -ctime +${n} -exec /bin/rm -f {} + ; /usr/bin/find ${d} ${keep} -type d -empty -ctime +${n} -exec /bin/rmdir {} + 2>/dev/null`; };
 
   // what a save sends: an edit whose schedule wasn't touched sends none, so the plist keeps its own form
   // (a StartInterval stays a StartInterval)
@@ -212,7 +209,7 @@
   }
 
   // ── Templates ──
-  // the same list as CLEANERS in sources/jobs.rs, which builds the real command
+  // the chips for CLEANERS in sources/jobs.rs, which alone builds the command (the `build` action)
   const CLEANERS = [
     { id: 'pnpm', tool: 'pnpm', name: 'pnpm store', glyph: 'pn', label: 'pnpm store prune', args: 'store prune' },
     { id: 'npm', tool: 'npm', name: 'npm cache', glyph: 'np', label: 'npm cache clean --force', args: 'cache clean --force' },
@@ -222,19 +219,8 @@
     { id: 'pip', tool: 'pip3', name: 'pip cache', glyph: 'py', label: 'pip cache purge', args: 'cache purge' },
     { id: 'docker', tool: 'docker', name: 'Docker build cache', glyph: 'dk', label: 'docker builder prune -f', args: 'builder prune -f' },
     // only that one folder's contents, and only when it is there (a missing folder isn't a failure)
-    { id: 'xcode', name: 'Xcode DerivedData', glyph: 'xc', label: 'Xcode DerivedData', cmd: 'd="$HOME/Library/Developer/Xcode/DerivedData"; [ ! -d "$d" ] || /usr/bin/find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +' },
+    { id: 'xcode', name: 'Xcode DerivedData', glyph: 'xc', label: 'Xcode DerivedData', },
   ];
-  const sq = x => `'${String(x).replace(/'/g, "'\\''")}'`;
-  // several cleaners in a row as sources/jobs.rs clean_seq writes it: each runs even when one before failed
-  const cleanSeq = cmds => cmds.length === 1 ? cmds[0]
-    : `f=0; ${cmds.map(c => `( ${c} ) || f=$((f+1)); `).join('')}echo "devdock: $((${cmds.length}-f)) of ${cmds.length} cleaners ok"; [ $f -eq 0 ]`;
-  // the clean command for a set of picks; 'folder' is the custom folder
-  function cleanCmd(v, probe) {
-    const picks = v.cleaners || [];
-    const cmds = CLEANERS.filter(c => picks.includes(c.id)).map(c => c.cmd || `${sq(probe?.tools?.[c.tool] || c.tool)} ${c.args}`);
-    if (picks.includes('folder')) cmds.push(folderCmd(qpath(v.dir || '~/'), +v.older || 1));
-    return cmds.length ? cleanSeq(cmds) : '';
-  }
   // Storage's last scan, when it has one: bytes each cleaner would reclaim
   function cleanerSizes(items) {
     const out = {};
@@ -243,7 +229,6 @@
   }
   // the cleaners this Mac can run: a tool only when it's installed
   const cleanersFor = probe => CLEANERS.filter(c => c.tool ? probe?.tools?.[c.tool] : probe?.xcode);
-  const cleanerCmd = (c, probe) => c.cmd || `${quote(probe?.tools?.[c.tool] || c.tool)} ${c.args}`;
   // Storage's cleanup rows that one of these covers
   // Storage asks while it draws: the answer waits for the probe (started here), then needs the tool installed
   let probeFails = 0, probeRetry = 0;
@@ -271,7 +256,6 @@
     custom: { title: 'Custom command', sub: 'Anything your shell can run', sched: { kind: 'daily', time: '09:00' } },
     clean: { title: 'Clean a cache', sub: 'pnpm, npm, Homebrew, Docker, a folder', sched: { kind: 'weekly', days: [0], time: '10:00' },
       fields: { cleaners: [], dir: '~/Downloads', older: 30 },
-      build: cleanCmd,
       label: v => { const c = v.cleaners || []; return c.length > 1 ? 'dev.devdock.clean-caches' : c[0] === 'folder' ? slug(`clean ${v.dir}`) : `dev.devdock.clean-${c[0] || 'caches'}`; } },
     script: { title: 'Run a script', sub: 'A file of yours, on a schedule', sched: { kind: 'daily', time: '09:00' }, command: '~/' },
     backup: { title: 'Backup a folder', sub: 'rsync, restic or a plain copy', sched: { kind: 'daily', time: '02:00' },
@@ -500,8 +484,9 @@
 
     // ── schedule ──
     const vals = () => {
-      const v = Object.fromEntries(new FormData(f));
-      v.days = new FormData(f).getAll('days').map(Number);
+      const fd = new FormData(f), v = Object.fromEntries(fd);
+      v.days = fd.getAll('days').map(Number);
+      v.cleaners = fd.getAll('cleaners');
       return v;
     };
     const ind = f.querySelector('.jc-seg-ind');
@@ -542,28 +527,44 @@
 
     // ── template ──
     const tplBox = f.querySelector('.jc-tplbox');
-    const tplVals = () => {
+    const tplVals = (v = vals()) => {
       const t = TEMPLATES[st.tpl]; if (!t?.fields) return {};
-      const v = vals(), shown = !!tplBox.firstChild;
-      return Object.fromEntries(Object.keys(t.fields).map(k => [k, k === 'cleaners' ? (shown ? new FormData(f).getAll('cleaners') : st.vals[k]) : v[k] ?? st.vals[k]]));
+      const shown = !!tplBox.firstChild;
+      return Object.fromEntries(Object.keys(t.fields).map(k => [k, k === 'cleaners' ? (shown ? v.cleaners : st.vals[k]) : v[k] ?? st.vals[k]]));
     };
+    // a clean's command comes from the server, the same builder create uses: shown in the preview and Review
+    let buildN = 0;
+    const buildClean = debounce(async () => {
+      const n = ++buildN, clean = payload().clean;
+      const r = clean && await sourceAction('jobs', 'build', { clean }, () => {});
+      if (n !== buildN || !isClean() || !el.isConnected) return;
+      f.command.value = r?.command || '';
+      sync();
+    }, 150);
+    const allLabel = () => { const b = f.querySelector('[data-allcl]'), bs = [...f.querySelectorAll('[name=cleaners]')]; if (b) b.textContent = bs.length && bs.every(x => x.checked) ? 'Select none' : 'Select all'; };
     const isClean = () => st.tpl === 'clean';
     const rebuild = () => {
       const t = TEMPLATES[st.tpl];
-      if (!t?.build) return;
-      const v = tplVals();
-      // a clean is built and guarded by DevDock: its command follows the picks, shown in the preview only
-      if (!st.cmdTouched || isClean()) f.command.value = t.build(v, pr);
       f.command.readOnly = isClean();
       f.querySelector('.jc-cmd').hidden = isClean();
-      const folder = isClean() && v.cleaners.includes('folder');
-      f.querySelector('.jc-folder')?.toggleAttribute('hidden', !folder);
+      if (isClean()) {
+        // built and guarded by DevDock: the command follows the picks
+        const v = tplVals(), folder = v.cleaners.includes('folder');
+        f.querySelector('.jc-folder')?.toggleAttribute('hidden', !folder);
+        allLabel();
+        buildClean();
+        if (folder) dry();
+        return;
+      }
+      if (!t?.build) return;
+      if (!st.cmdTouched) f.command.value = t.build(tplVals(), pr);
       if (folder) dry();
     };
     const pickTpl = (k, extra = {}) => morph(() => {
       st.tpl = k; st.cmdTouched = false; st.labelTouched = false;
       const t = TEMPLATES[k];
       st.vals = Object.assign({}, t.fields || {}, extra);
+      st.picked = true;
       if (k === 'clean') st.vals.cleaners = extra.cleaner ? [extra.cleaner] : [cleanersFor(pr)[0]?.id || 'folder'];
       if (k === 'backup') st.vals.tool = 'rsync';
       tplBox.html = tplHTML(k, st.vals, pr, { sizes });
@@ -583,7 +584,7 @@
     f.querySelector('[data-s="pick"]')?.addEventListener('click', e => { const c = e.target.closest('[data-tpl]'); if (c) { dirty = true; pickTpl(c.dataset.tpl); } });
 
     // ── steps ──
-    const state = () => ({ tpl: st.tpl, v: { ...vals(), ...tplVals() }, command: f.command.value, editable: cmd.editable, scheduler: scheduler(), edit: !!j, taken });
+    const state = (v = vals()) => ({ tpl: st.tpl, v: { ...v, ...tplVals(v) }, command: f.command.value, editable: cmd.editable, scheduler: scheduler(), edit: !!j, taken });
     const why = f.querySelector('.jc-why'), nextBtn = f.querySelector('[data-next]');
     // the first focusable thing on a step
     const focusStep = k => {
@@ -705,7 +706,7 @@
       f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(kind); });
       const nm = f.querySelector('.jc-sched-name'); if (nm) nm.textContent = sch;
       f.label.required = !j && sch === 'launchd';
-      const v = vals();
+      const v = vals(), tv = tplVals(v);
       f.querySelector('.jc-sum-t').textContent = kind === 'keep' ? `Keeps: ${schedule(j.schedule, j.scope)}` : summary(v);
       const runs = kind === 'keep' ? [] : nextRuns(v, new Date(), 3, sch);
       f.querySelector('.jc-next').html = runs.map((d, i) => `<span style="--i:${i}">${fmtRun(d)}</span>`).join('');
@@ -718,12 +719,12 @@
       moveInd();
       paintPreview();
       // the step's gate and the review card
-      const s = state(), k = f.dataset.step, why0 = k === 'review' || k === 'pick' ? '' : stepError(k, s);
+      const s = state(v), k = f.dataset.step, why0 = k === 'review' || k === 'pick' ? '' : stepError(k, s);
       why.textContent = why0;
       nextBtn.disabled = !!why0;
       f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
       const cw = f.querySelector('.jc-cs-what');
-      if (isClean()) { const t = tplVals(); cw.textContent = [...cleanersFor(pr).filter(c => t.cleaners.includes(c.id)).map(c => c.name), ...(t.cleaners.includes('folder') ? [`${t.dir} (older than ${+t.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
+      if (isClean()) { const t = tv; cw.textContent = [...cleanersFor(pr).filter(c => t.cleaners.includes(c.id)).map(c => c.name), ...(t.cleaners.includes('folder') ? [`${t.dir} (older than ${+t.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
       else { cw.textContent = f.command.value || '—'; cw.title = ''; }
       f.querySelector('.jc-cs-when').textContent = f.querySelector('.jc-sum-t').textContent;
     }
@@ -750,7 +751,6 @@
       if (!e.target.closest('[data-allcl]')) return;
       const bs = [...f.querySelectorAll('[name=cleaners]')], all = bs.every(b => b.checked);
       bs.forEach(b => { b.checked = !all; });
-      e.target.textContent = all ? 'Select all' : 'Select none';
       bs[0]?.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
@@ -784,9 +784,14 @@
     el.addEventListener('mousedown', e => { if (e.target === el && !dirty) close(); });
     el.onkeydown = e => {
       if (e.key === 'Escape') { e.preventDefault(); close(); }
-      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); create(); }
-      // Enter moves on; on Review, buttons and toggles keep their own Enter
-      else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && f.dataset.step !== 'review' && f.dataset.step !== 'pick' && e.target.tagName === 'INPUT' && !['checkbox', 'radio'].includes(e.target.type)) { e.preventDefault(); next(); }
+      // ⌘↵ never from Template; from What only once a template was picked (or on an edit)
+      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        const k = f.dataset.step;
+        if (k !== 'pick' && (j || st.picked || k === 'when' || k === 'review')) create();
+      }
+      // Enter in a text field moves on, or creates from Review; buttons and toggles keep their own Enter
+      else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && f.dataset.step !== 'pick' && e.target.tagName === 'INPUT' && !['checkbox', 'radio'].includes(e.target.type)) { e.preventDefault(); f.dataset.step === 'review' ? create() : next(); }
     };
     f.onsubmit = e => e.preventDefault();
     f.querySelector('[data-create]').onclick = () => create();
@@ -819,10 +824,10 @@
       }
       if (clean) body.clean = clean;
       if (j) body.id = j.id; else Object.assign(body, { scheduler: sch, label: v.label.trim() });
-      const go = f.querySelector('.btn-primary');
-      go.disabled = busy = true;
+      const btn = f.querySelector('[data-create]');
+      btn.disabled = busy = true;
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
-      go.disabled = false;
+      btn.disabled = false;
       if (!ok) { busy = false; return; }
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');
@@ -1015,7 +1020,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanCmd, cleanerSizes, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

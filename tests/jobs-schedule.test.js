@@ -215,14 +215,10 @@ test('cleaners show only when their tool is installed; storage rows map to them'
   const probe = { tools: { pnpm: '/opt/homebrew/bin/pnpm', docker: '/usr/local/bin/docker' }, xcode: false };
   assert.deepEqual(J.cleanersFor(probe).map(c => c.id), ['pnpm', 'docker']);
   assert.deepEqual(J.cleanersFor({ tools: {}, xcode: true }).map(c => c.id), ['xcode']);
-  assert.equal(J.cleanerCmd(J.cleanersFor(probe)[0], probe), '/opt/homebrew/bin/pnpm store prune');
   assert.equal(J.cleanerForStorage('cache:pnpm'), 'pnpm');
   assert.equal(J.cleanerForStorage('derived:MyApp-abc'), 'xcode');
   assert.equal(J.cleanerForStorage('cache:cargo'), null);
   assert.equal(J.TEMPLATES.clean.sched.kind, 'weekly', 'cleaning defaults to weekly');
-  const fc = J.TEMPLATES.clean.build({ cleaners: ['folder'], dir: '~/Down loads', older: 30 }, probe);
-  assert.ok(fc.startsWith('/usr/bin/find "$HOME/Down loads" -mindepth 1 -type d -exec /bin/test -e {}/.git \\; -prune -o \\( -type f -o -type l \\) -ctime +30 -exec /bin/rm -f {} +'), fc);
-  assert.ok(!fc.includes('-delete'));
   assert.equal(J.TEMPLATES.backup.build({ tool: 'rsync', from: '~/Documents', to: '/Volumes/B/Docs' }, probe), '/usr/bin/rsync -a "$HOME/Documents/" /Volumes/B/Docs/');
 });
 
@@ -240,7 +236,6 @@ test('the preview is the plist or crontab line that gets written', () => {
 test('review fixes: every kind is rendered, restic needs a password file, cleaners need their tool', () => {
   const h = J.formHTML(null, ['launchd', 'cron']);
   for (const k of ['cron', 'boot', 'login', 'keepalive']) assert.match(h, new RegExp(`data-k="${k}"`), k);
-  assert.match(J.TEMPLATES.clean.build({ cleaners: ['folder'], dir: '/tmp/x', older: 7 }), /-prune -o .* -ctime \+7 -exec \/bin\/rm -f/);
   assert.match(J.TEMPLATES.backup.build({ tool: 'restic', from: '~/a', to: '~/b' }, { tools: { restic: '/opt/homebrew/bin/restic' } }), /--password-file "\$HOME\/.config\/restic\/password"/);
 });
 
@@ -252,13 +247,7 @@ test('an edit that leaves the schedule alone keeps StartInterval', () => {
   assert.deepEqual(J.scheduleToSend({ kind: 'daily', time: '09:00', runAtLoad: 'on' }, 'launchd'), { StartCalendarInterval: { Hour: 9, Minute: 0 }, RunAtLoad: true });
 });
 
-test('several cleaners and a custom folder make one failure-tolerant sequence', () => {
-  const probe = { tools: { pnpm: '/opt/homebrew/bin/pnpm', docker: '/usr/local/bin/docker' } };
-  const c = J.cleanCmd({ cleaners: ['pnpm', 'docker', 'folder'], dir: '~/Downloads', older: 30 }, probe);
-  assert.ok(c.startsWith("f=0; ( '/opt/homebrew/bin/pnpm' store prune ) || f=$((f+1)); ( '/usr/local/bin/docker' builder prune -f ) || f=$((f+1)); ( /usr/bin/find \"$HOME/Downloads\""), c);
-  assert.ok(c.endsWith('echo "devdock: $((3-f)) of 3 cleaners ok"; [ $f -eq 0 ]'), c);
-  assert.equal(J.cleanCmd({ cleaners: ['npm'] }, { tools: { npm: '/usr/bin/npm' } }), "'/usr/bin/npm' cache clean --force", 'one cleaner runs as itself');
-  assert.equal(J.cleanCmd({ cleaners: [] }), '');
+test('clean labels and Storage size hints (the command itself is built server side)', () => {
   assert.equal(J.TEMPLATES.clean.label({ cleaners: ['pnpm', 'folder'] }), 'dev.devdock.clean-caches');
   assert.equal(J.TEMPLATES.clean.label({ cleaners: ['brew'] }), 'dev.devdock.clean-brew');
   assert.deepEqual(J.cleanerSizes([{ id: 'cache:pnpm', size: 5 }, { id: 'derived:A', size: 2 }, { id: 'derived:B', size: 3 }, { id: 'cache:cargo', size: 9 }]), { pnpm: 5, xcode: 5 });

@@ -247,6 +247,8 @@ impl Jobs {
             "reveal" => return self.reveal(c, p).await,
             "probe" => return Ok(self.probe(c)),
             "which" => return Ok(self.which(p)),
+            // the clean command as create would write it, for the preview: built, never run
+            "build" => return Ok(json!({ "command": self.clean_cmd(p)? })),
             "complete" => return Ok(if c.demo { json!({ "items": [] }) } else { self.complete(p) }),
             "dryrun" => return if c.demo { Ok(json!({ "count": 214, "bytes": 1_873_000_000u64, "sample": ["~/Downloads/old-installer.dmg", "~/Downloads/screen-recording.mov"] })) } else { tokio::task::block_in_place(|| self.dryrun(p)) },
             "pick" | "try" | "tryStop" | "log" if c.demo => return Err(ApiErr::new(403, "Disabled in demo mode")),
@@ -790,7 +792,10 @@ impl Jobs {
         if !env.iter().any(|(k, _)| k == "PATH") { s += " PATH=/usr/bin:/bin:/usr/sbin:/sbin"; }
         for (k, v) in env { s += &format!(" {}", shq(&format!("{k}={v}"))); }
         s += &format!(" /bin/sh -c {}", shq(&cmd));
-        Ok((s, a["timeout"].as_u64().filter(|t| *t > 0).unwrap_or(60).min(300)))
+        // a clean sequence gets a minute per step by default
+        let c = &p["clean"];
+        let steps = c["cleaners"].as_array().map_or(0, Vec::len) as u64 + c["dir"].is_string() as u64;
+        Ok((s, a["timeout"].as_u64().filter(|t| *t > 0).unwrap_or(60 * steps.max(1)).min(300)))
     }
 
     #[cfg(test)]
@@ -1224,6 +1229,11 @@ mod tests {
         // the sequence itself, through a real sh with harmless steps: the failure is counted, the rest still run
         let o = real_run("/bin/sh", &["-c", &clean_seq(&["echo a".into(), "false".into(), "echo b".into()])], None);
         assert_eq!((o.code, o.stdout.as_str()), (1, "a\nb\ndevdock: 2 of 3 cleaners ok\n"));
+        // Run once now: a minute per cleaner by default, capped at 300s; a set timeout wins
+        let secs = |c: Value, t: u64| j.try_script(&json!({ "clean": c, "advanced": { "timeout": t } })).unwrap().1;
+        assert_eq!(secs(json!({ "cleaners": ["npm", "xcode"], "dir": "~/Downloads", "days": 3 }), 0), 180);
+        assert_eq!(secs(json!({ "cleaners": ["npm", "pnpm", "brew", "go", "pip", "docker"] }), 0), 300);
+        assert_eq!(secs(json!({ "cleaners": ["npm"] }), 20), 20);
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

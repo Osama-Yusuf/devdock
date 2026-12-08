@@ -24,12 +24,22 @@ pub type Tryer = Box<dyn Fn(&str, u64) -> Out + Send + Sync>;
 /// `/bin/sh -c script` in its own process group. At the timeout the whole group is killed; after a normal
 /// exit too, so a backgrounded child holding the pipes can't keep us waiting
 fn real_try(script: &str, secs: u64) -> Out {
+    use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let child = Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => return Out { code: -1, stdout: String::new(), stderr: e.to_string() } };
     let pg = child.id() as i32;
-    let read = |r: Option<Box<dyn std::io::Read + Send>>| std::thread::spawn(move || { let mut b = Vec::new(); if let Some(mut r) = r { let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut r, 1 << 20), &mut b); } String::from_utf8_lossy(&b).into_owned() });
+    // each pipe drains to the end so the command never gets SIGPIPE; past 1 MiB the rest is dropped
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut b, mut cut, mut buf) = (Vec::new(), false, [0u8; 8192]);
+            if let Some(mut r) = r { while let Ok(n) = r.read(&mut buf) { if n == 0 { break; } if b.len() < 1 << 20 { b.extend_from_slice(&buf[..n]); } else { cut = true; } } }
+            let _ = tx.send(format!("{}{}", String::from_utf8_lossy(&b), if cut { "\n… (output truncated at 1 MiB)" } else { "" }));
+        });
+        rx
+    };
     let (o, e) = (read(child.stdout.take().map(|x| Box::new(x) as _)), read(child.stderr.take().map(|x| Box::new(x) as _)));
     let end = std::time::Instant::now() + Duration::from_secs(secs);
     let (code, late) = loop {
@@ -41,8 +51,10 @@ fn real_try(script: &str, secs: u64) -> Out {
     };
     unsafe { libc::killpg(pg, libc::SIGKILL); }
     let _ = child.wait();
-    let stderr = e.join().unwrap_or_default();
-    Out { code, stdout: o.join().unwrap_or_default(), stderr: if late { format!("timed out after {secs}s, stopped\n{stderr}") } else { stderr } }
+    // a grandchild that left the group could still hold a pipe: wait at most 2s, then give up on it
+    let wait = |rx: std::sync::mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let stderr = wait(e);
+    Out { code, stdout: wait(o), stderr: if late { format!("timed out after {secs}s, stopped\n{stderr}") } else { stderr } }
 }
 
 pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
@@ -362,15 +374,30 @@ pub fn clean_dir(home: &Path, dir: &str) -> ApiResult<PathBuf> {
     let real = raw.canonicalize().map_err(|_| refuse("it doesn't exist"))?;
     if !real.is_dir() { return Err(refuse("it isn't a folder")); }
     let tmp = Path::new("/tmp").canonicalize().unwrap_or_else(|_| "/private/tmp".into());
-    if real.starts_with(&tmp) { return Ok(real); }
+    if real.starts_with(&tmp) { return if real == tmp { Err(refuse("only folders inside /tmp, not /tmp itself")) } else if in_repo(&real, &tmp) { Err(refuse("it is or holds a git repository")) } else { Ok(real) }; }
     let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     let rel = real.strip_prefix(&home).map_err(|_| refuse("only folders in your home or /tmp"))?;
     if rel.as_os_str().is_empty() { return Err(refuse("that's your whole home folder")); }
     let names: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     if names.iter().any(|n| n.ends_with(".photoslibrary") || n == "CloudStorage" || n == "Mobile Documents") { return Err(refuse("it holds photos or synced files")); }
-    if LIB_OK.iter().any(|ok| rel.starts_with(ok)) { return Ok(real); }
-    if NEVER.contains(&names[0].as_str()) { return Err(refuse("it holds your own files")); }
+    if names[0].starts_with('.') && ![".cache", ".npm", ".pnpm-store"].contains(&names[0].as_str()) { return Err(refuse("dot-folders in your home hold settings and keys")); }
+    if !LIB_OK.iter().any(|ok| rel.starts_with(ok)) && NEVER.contains(&names[0].as_str()) { return Err(refuse("it holds your own files")); }
+    if in_repo(&real, &home) { return Err(refuse("it is or holds a git repository")); }
     Ok(real)
+}
+
+/// A git repository at `dir`, above it (up to `top`) or anywhere below it. Symlinks aren't followed
+fn in_repo(dir: &Path, top: &Path) -> bool {
+    if dir.ancestors().take_while(|a| a.starts_with(top)).any(|a| a.join(".git").exists()) { return true; }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if e.file_name() == ".git" { return true; }
+            if e.file_type().is_ok_and(|t| t.is_dir()) { stack.push(e.path()); }
+        }
+    }
+    false
 }
 
 /// The tools the Clean template offers, and what Backup can use: name -> where it is
@@ -515,6 +542,7 @@ impl Jobs {
                 let line = format!("{} {}\n", cron_expr(&p["schedule"])?, cron_cmd(&cmd));
                 let _g = self.cron_lock.lock().unwrap();
                 let old = self.crontab()?;
+                if old.lines().any(|l| l.trim() == line.trim()) { return Ok(json!({ "message": "That line is already in your crontab" })); }
                 let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
                 self.set_crontab(data, &old, &format!("{old}{sep}{line}"))
             }
@@ -718,7 +746,7 @@ impl Jobs {
         let bytes: u64 = lines.iter().filter_map(|l| std::fs::symlink_metadata(l).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         let h = self.home.to_string_lossy();
         let sample: Vec<String> = lines.iter().take(5).map(|l| l.strip_prefix(h.as_ref()).map_or(l.to_string(), |r| format!("~{r}"))).collect();
-        Ok(json!({ "count": lines.len(), "bytes": bytes, "sample": sample, "partial": o.code != 0 }))
+        Ok(json!({ "count": lines.len(), "bytes": bytes, "sample": sample, "partial": o.code != 0, "timedOut": o.code == -1 && o.stderr.contains("timed out") }))
     }
 
     /// Run the command once, as the job would (its folder, its environment, /bin/sh -c), and answer its output
@@ -1034,6 +1062,8 @@ mod tests {
         let t = cron.lock().unwrap().clone();
         j.create(&data, &json!({ "scheduler": "cron", "command": "date +%F", "schedule": "@reboot" })).unwrap();
         assert_eq!(*cron.lock().unwrap(), format!("{t}\n@reboot date +\\%F\n"));
+        j.create(&data, &json!({ "scheduler": "cron", "command": "date +%F", "schedule": "@reboot" })).unwrap();
+        assert_eq!(*cron.lock().unwrap(), format!("{t}\n@reboot date +\\%F\n"), "an exact duplicate isn't added");
         assert_eq!(parse_crontab(&cron.lock().unwrap()).last().unwrap()["program"], "date +%F", "shown unescaped");
         assert!(j.create(&data, &json!({ "scheduler": "cron", "command": "x", "schedule": "* * *" })).is_err());
         assert_eq!(backups(&data), 6);
@@ -1075,19 +1105,20 @@ mod tests {
     fn the_clean_guard_refuses_every_dangerous_folder() {
         let (j, data, calls, _) = fake("cleanguard", "", "");
         let h = &j.home;
-        for d in ["Documents/Work", "Pictures/Photos Library.photoslibrary", "Library/Messages/Attachments", "Library/Mail", "Library/CloudStorage/Dropbox", "proj/My.photoslibrary/x", "Library/Developer/Xcode/DerivedData/A", "Desktop", "Library", "Pictures", ".ssh/keys", "Library/Keychains", "Library/Mobile Documents/x", "Downloads", "Library/Caches/pnpm", "proj/cache"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
+        for d in [".aws", ".config/x", ".kube", ".cache/x", "Projects/app/.git", "Projects/app/node_modules", "Documents/Work", "Pictures/Photos Library.photoslibrary", "Library/Messages/Attachments", "Library/Mail", "Library/CloudStorage/Dropbox", "proj/My.photoslibrary/x", "Library/Developer/Xcode/DerivedData/A", "Desktop", "Library", "Pictures", ".ssh/keys", "Library/Keychains", "Library/Mobile Documents/x", "Downloads", "Library/Caches/pnpm", "proj/cache"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
         std::os::unix::fs::symlink(h.join("Documents"), h.join("Downloads/docs-link")).unwrap();
         let hs = h.to_string_lossy().into_owned();
         for bad in ["/", "/etc", "/usr", "/System", "/Library", "/Applications", "/private/var", "~", "~/", &hs, "~/Documents", "~/Desktop", "~/Library",
             "~/Library/", "~/Pictures", "~/.ssh", "~/.ssh/keys", "~/Library/Keychains", "~/Library/Mobile Documents/x", "~/Downloads/../Documents",
             "~/Downloads/docs-link", "~/nope", "relative/path", "", "~/Library/Caches/pnpm\n", "~/Pictures/Photos Library.photoslibrary", "~/Documents/Work",
-            "~/Library/Messages/Attachments", "~/Library/Mail", "~/Library/CloudStorage/Dropbox", "~/proj/My.photoslibrary/x", "~/Library/Developer"] {
+            "~/Library/Messages/Attachments", "~/Library/Mail", "~/Library/CloudStorage/Dropbox", "~/proj/My.photoslibrary/x", "~/Library/Developer", "/tmp", "~/.aws", "~/.config/x", "~/.kube",
+            "~/Projects/app", "~/Projects/app/node_modules", "~/Projects"] {
             assert!(clean_dir(h, bad).is_err(), "{bad:?} must be refused");
             assert!(j.dryrun(&json!({ "dir": bad, "days": 7 })).is_err(), "dry run {bad:?}");
             assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "x.y", "command": "x", "clean": { "dir": bad, "days": 7 }, "schedule": { "RunAtLoad": true } })).is_err());
         }
         assert!(calls.lock().unwrap().is_empty(), "nothing ran for a refused folder");
-        assert!(clean_dir(h, "~/Library/Developer/Xcode/DerivedData/A").is_ok() && clean_dir(h, "~/Library/Caches/pnpm").is_ok() && clean_dir(h, "~/Downloads").is_ok() && clean_dir(h, &format!("{hs}/proj/cache")).is_ok());
+        assert!(clean_dir(h, "~/.cache/x").is_ok() && clean_dir(h, "~/Library/Developer/Xcode/DerivedData/A").is_ok() && clean_dir(h, "~/Library/Caches/pnpm").is_ok() && clean_dir(h, "~/Downloads").is_ok() && clean_dir(h, &format!("{hs}/proj/cache")).is_ok());
         let tmp = Path::new("/tmp").join(format!("devdock-jobs-guard-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         assert!(clean_dir(h, &tmp.to_string_lossy()).is_ok(), "/tmp is the one place outside home");
@@ -1161,5 +1192,7 @@ mod tests {
         let o = real_try("sleep 30", 1);
         assert_eq!(o.code, -1);
         assert!(o.stderr.contains("timed out") && t.elapsed() < Duration::from_secs(8));
+        let o = real_try("head -c 3000000 /dev/zero | tr '\\0' a; echo done >&2", 20);
+        assert!(o.stdout.len() < 1_100_000 && o.stdout.ends_with("(output truncated at 1 MiB)") && o.stderr.trim() == "done", "drained past 1 MiB, no SIGPIPE");
     }
 }

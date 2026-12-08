@@ -62,7 +62,6 @@
 
   // ── Schedules: the composer's kinds as what each scheduler stores ──
   // p: { kind, n, minute, time 'HH:MM', days [0-6], day 1-31, expr }
-  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const hm = p => String(p.time || '0:0').split(':').map(Number);
   const daysOf = p => [...new Set([].concat(p.days ?? p.weekday ?? []).map(d => +d % 7))].sort((a, b) => a - b);
   // every N hours on the clock (0, N, 2N…) when N divides 24; otherwise a plain interval
@@ -71,13 +70,13 @@
   // null: that kind doesn't fit the scheduler (Keep alive on cron, a 45-minute step on cron)
   function toSchedule(p, scheduler) {
     const [h, m] = hm(p), n = +p.n, mi = +(p.minute || 0), days = daysOf(p);
-    if (p.kind !== 'cron' && p.kind !== 'boot' && ['minutes', 'hours'].includes(p.kind) && !(n > 0)) return null;
+    if (['minutes', 'hours'].includes(p.kind) && !(n > 0)) return null;
     if (scheduler === 'cron') {
       // cron steps restart each hour (or day): only even ones keep the gap the form promises
       const step = n < 60 && 60 % n === 0 ? `*/${n} * * * *` : n % 60 === 0 && 24 % (n / 60) === 0 ? `0 */${n / 60} * * *` : null;
       return {
         minutes: step, hours: n === 1 ? `${mi} * * * *` : clockHours(n) ? `${mi} */${n} * * *` : null,
-        hourly: `${mi} * * * *`, daily: `${m} ${h} * * *`, weekly: days.length ? `${m} ${h} * * ${days.join(',')}` : null,
+        daily: `${m} ${h} * * *`, weekly: days.length ? `${m} ${h} * * ${days.join(',')}` : null,
         monthly: `${m} ${h} ${+p.day || 1} * *`, boot: '@reboot', cron: (p.expr || '').trim(),
       }[p.kind] ?? null;
     }
@@ -86,7 +85,6 @@
       minutes: { StartInterval: n * 60 },
       hours: n === 1 ? { StartCalendarInterval: { Minute: mi } } : clockHours(n)
         ? { StartCalendarInterval: Array.from({ length: 24 / n }, (_, i) => ({ Hour: i * n, Minute: mi })) } : { StartInterval: n * 3600 },
-      hourly: { StartCalendarInterval: { Minute: mi } },
       daily: { StartCalendarInterval: at },
       weekly: days.length === 1 ? { StartCalendarInterval: { Weekday: days[0], ...at } } : days.length ? { StartCalendarInterval: days.map(d => ({ Weekday: d, ...at })) } : null,
       monthly: { StartCalendarInterval: { Day: +p.day || 1, ...at } },
@@ -114,6 +112,7 @@
     const { runAtLoad, ...rest } = s, keys = Object.keys(rest), extra = runAtLoad ? { runAtLoad: true } : {};
     if (!keys.length) return runAtLoad ? { kind: 'login' } : { kind: 'keep' };
     if (keys.length !== 1) return { kind: 'keep' };
+    if (rest.interval >= 3600 && rest.interval % 3600 === 0) return { kind: 'hours', n: rest.interval / 3600, ...extra };
     if (rest.interval) return rest.interval % 60 === 0 && rest.interval <= 86400 ? { kind: 'minutes', n: rest.interval / 60, ...extra } : { kind: 'keep' };
     const c = rest.calendar, key = x => Object.keys(x).sort().join();
     if (Array.isArray(c) && c.length) {
@@ -133,12 +132,18 @@
 
   // The next `count` runs after `from`, worked out here. Every N minutes counts from now
   // (launchd counts from when the job loads); login, keep alive and raw cron have none
-  function nextRuns(p, from = new Date(), count = 3) {
+  function nextRuns(p, from = new Date(), count = 3, scheduler = 'launchd') {
     const [h, m] = hm(p), n = +p.n, mi = +(p.minute || 0), days = daysOf(p);
     const step = ms => Array.from({ length: count }, (_, i) => new Date(from.getTime() + (i + 1) * ms));
     let times = [[h, m]], ok = () => true;
-    if (p.kind === 'minutes') return n > 0 ? step(n * 60000) : [];
-    if (p.kind === 'hours') { if (!(n > 0)) return []; if (!clockHours(n)) return step(n * 3600000); times = Array.from({ length: 24 / n }, (_, i) => [i * n, mi]); }
+    // cron's */N starts again on each hour (or day): runs land on the clock, not N minutes from now
+    if (p.kind === 'minutes' && scheduler === 'cron') {
+      if (n > 0 && n < 60 && 60 % n === 0) times = Array.from({ length: 24 * 60 / n }, (_, i) => [Math.floor(i * n / 60), (i * n) % 60]);
+      else if (n % 60 === 0 && 24 % (n / 60) === 0) times = Array.from({ length: 24 * 60 / n }, (_, i) => [i * n / 60, 0]);
+      else return [];
+    }
+    else if (p.kind === 'minutes') return n > 0 ? step(n * 60000) : [];
+    else if (p.kind === 'hours') { if (!(n > 0)) return []; if (!clockHours(n)) return step(n * 3600000); times = Array.from({ length: 24 / n }, (_, i) => [i * n, mi]); }
     else if (p.kind === 'weekly') { if (!days.length) return []; ok = d => days.includes(d.getDay()); }
     else if (p.kind === 'monthly') ok = d => d.getDate() === (+p.day || 1);
     else if (p.kind !== 'daily') return [];
@@ -164,7 +169,7 @@
       case 'weekly': {
         const s = days.join();
         if (!days.length) return 'Pick at least one day';
-        return `${s === '0,1,2,3,4,5,6' ? 'Every day' : s === '1,2,3,4,5' ? 'Every weekday' : s === '0,6' ? 'Every weekend day' : days.length === 1 ? `Every ${DAYS[days[0]]}` : `Every ${days.map(d => WD[d]).join(', ')}`} ${at}`;
+        return `${s === '0,1,2,3,4,5,6' ? 'Every day' : s === '1,2,3,4,5' ? 'Every weekday' : s === '0,6' ? 'Every weekend day' : days.length === 1 ? `Every ${DAYS[days[0]]}` : `Every ${days.map(d => DAYS[d].slice(0, 3)).join(', ')}`} ${at}`;
       }
       case 'monthly': return `Monthly on day ${+p.day || 1} ${at}${+p.day > 28 ? ' (months without that day are skipped)' : ''}`;
       case 'login': return 'At login';
@@ -208,10 +213,10 @@
   ];
   // the cleaners this Mac can run: a tool only when it's installed
   const cleanersFor = probe => CLEANERS.filter(c => c.tool ? probe?.tools?.[c.tool] : probe?.xcode);
-  const cleanerCmd = (c, probe) => c.cmd || `${probe?.tools?.[c.tool]} ${c.args}`;
+  const cleanerCmd = (c, probe) => c.cmd || `${quote(probe?.tools?.[c.tool] || c.tool)} ${c.args}`;
   // Storage's cleanup rows that one of these covers
   // Storage asks while it draws: the answer waits for the probe (started here), then needs the tool installed
-  const autoCleaner = id => { const c = cleanerForStorage(id); if (!probeCache) { probe(); return null; } return c && cleanersFor(probeCache).some(x => x.id === c) ? c : null; };
+  const autoCleaner = id => { const c = cleanerForStorage(id); if (!probeCache) { if (!probing) probe().then(r => { if (r?.tools && DevDock.tab === 'storage') DevDockViews.storage?.render?.(); }); return null; } return c && cleanersFor(probeCache).some(x => x.id === c) ? c : null; };
   const cleanerForStorage = id => ({ 'cache:pnpm': 'pnpm', 'cache:npm': 'npm', 'cache:yarn': 'yarn', 'cache:brew': 'brew', 'cache:go': 'go', 'cache:pip': 'pip', 'docker:build': 'docker' })[id]
     || (/^derived:/.test(id || '') ? 'xcode' : null);
 
@@ -231,7 +236,7 @@
     script: { title: 'Run a script', sub: 'A file of yours, on a schedule', sched: { kind: 'daily', time: '09:00' }, command: '~/' },
     backup: { title: 'Backup a folder', sub: 'rsync, restic or a plain copy', sched: { kind: 'daily', time: '02:00' },
       fields: { tool: '', from: '~/Documents', to: '~/Backups/Documents' },
-      build: (v, probe) => v.tool === 'restic' ? `${probe?.tools?.restic || 'restic'} -r ${qpath(v.to)} --password-file "$HOME/.config/restic/password" backup ${qpath(v.from)}`
+      build: (v, probe) => v.tool === 'restic' ? `${quote(probe?.tools?.restic || 'restic')} -r ${qpath(v.to)} --password-file "$HOME/.config/restic/password" backup ${qpath(v.from)}`
         : v.tool === 'copy' ? `/usr/bin/ditto ${qpath(v.from)} ${qpath(v.to)}` : `/usr/bin/rsync -a ${qpath(v.from.replace(/\/?$/, '/'))} ${qpath(v.to.replace(/\/?$/, '/'))}`,
       label: v => slug(`backup ${v.from}`) },
     open: { title: 'Open a URL or app', sub: 'Standup notes every morning', sched: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
@@ -240,7 +245,7 @@
       label: v => 'dev.devdock.open-' + (String(v.target).replace(/^[a-z]+:\/\//i, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 30) || 'url') },
     git: { title: 'Git pull a repo', sub: 'Start each morning up to date', sched: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '08:30' },
       fields: { repo: '~/' },
-      build: (v, probe) => `${probe?.tools?.git || '/usr/bin/git'} -C ${qpath(v.repo)} pull --ff-only`,
+      build: (v, probe) => `${quote(probe?.tools?.git || '/usr/bin/git')} -C ${qpath(v.repo)} pull --ff-only`,
       label: v => slug(`git ${v.repo}`).replace('dev.devdock.git-', 'dev.devdock.pull-') },
   };
 
@@ -275,7 +280,7 @@
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
     if (!j.hasProgram && a.length === 3 && a[0] === '/bin/sh' && a[1] === '-c') return { text: a[2], editable: true };
-    if (!j.hasProgram && a.length === 7 && a[0] === '/usr/bin/perl' && a[2] === 'alarm shift; exec @ARGV' && a[4] === '/bin/sh' && a[5] === '-c') return { text: a[6], editable: true, timeout: +a[3] };
+    if (!j.hasProgram && a.length === 7 && a[0] === '/usr/bin/perl' && a[1] === '-e' && a[2] === 'alarm shift; exec @ARGV' && a[4] === '/bin/sh' && a[5] === '-c') return { text: a[6], editable: true, timeout: +a[3] };
     return { text: a.length ? a.map(quote).join(' ') : j.program || '', editable: false };
   }
 
@@ -320,7 +325,7 @@
     const cmd = commandOf(j), sched = j ? j.kind : (o.scheduler || schedulers[0]);
     const kinds = presetsFor(sched);
     const seg = (p.kind === 'keep' ? [['keep', 'Current']] : []).concat(PRESETS);
-    return `<form class="modal jc job-form" role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${edit ? 'form' : 'pick'}">
+    return `<form class="modal jc job-form" novalidate role="dialog" aria-label="${edit ? 'Edit job' : 'New job'}" data-step="${edit ? 'form' : 'pick'}">
       <div class="modal-header"><div class="modal-title">${edit ? `Edit <span class="code">${esc(j.kind === 'cron' ? 'cron line' : j.label)}</span>` : 'New job'}</div>
         <span class="jc-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd> ${edit ? 'save' : 'create'}</span><button type="button" class="modal-close" data-close aria-label="Close">&times;</button></div>
       <div class="jc-body">
@@ -337,7 +342,7 @@
           <div class="jc-when">
             <label data-kind="minutes hours" class="jc-inline">Every<input name="n" type="number" min="1" max="1440" value="${p.n}"><span data-kind="minutes">minutes</span><span data-kind="hours">hours</span></label>
             <label data-kind="hours" class="jc-inline">at minute<input name="minute" type="number" min="0" max="59" value="${p.minute}"></label>
-            <div data-kind="weekly" class="jc-days" role="group" aria-label="Days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label class="jc-chip"><input type="checkbox" name="days" value="${d}"${daysOf(p).includes(d) ? ' checked' : ''}><span>${WD[d]}</span></label>`).join('')}</div>
+            <div data-kind="weekly" class="jc-days" role="group" aria-label="Days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label class="jc-chip"><input type="checkbox" name="days" value="${d}"${daysOf(p).includes(d) ? ' checked' : ''}><span>${DAYS[d].slice(0, 3)}</span></label>`).join('')}</div>
             <label data-kind="monthly" class="jc-inline">on day<input name="day" type="number" min="1" max="31" value="${p.day}"></label>
             <label data-kind="daily weekly monthly" class="jc-inline">at<input name="time" type="time" value="${p.time}"></label>
             <label data-kind="cron" class="jc-inline jc-grow">Expression<input name="expr" class="code" value="${esc(p.expr || '')}" placeholder="m h dom mon dow"></label>
@@ -346,7 +351,7 @@
         </div>
         ${!edit && schedulers.includes('cron') ? `<div class="jc-sched"><label class="toggle"><input type="checkbox" name="useCron"${sched === 'cron' ? ' checked' : ''}><span class="toggle-slider"></span></label>
           <span><b class="jc-sched-name">${sched}</b> <span class="job-hint">launchd catches up on runs missed while the Mac slept, cron skips them.</span></span></div>` : ''}
-        <details class="jc-more" data-for="launchd"${edit ? '' : ''}><summary>More</summary>
+        <details class="jc-more" data-for="launchd"><summary>More</summary>
           <label>Label<input name="label" required pattern="[A-Za-z0-9._\\-]+" placeholder="dev.devdock.backup" value="${esc(j?.kind === 'launchd' ? j.label : o.label || '')}"${edit ? ' disabled' : ''} spellcheck="false" autocomplete="off"><span class="jc-field-err"></span></label>
         </details>
         <details class="jc-adv" data-for="launchd"><summary>Advanced</summary>
@@ -505,7 +510,7 @@
       const r = await sourceAction('jobs', 'dryrun', { dir: v.dir, days: +v.older }, m => { e = m; });
       box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
       box.html = !r ? escape(e) : !r.count ? `Nothing in there has gone untouched here for ${+v.older} days right now.`
-        : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
+        : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.timedOut ? ' (timed out: counted so far only)' : r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
     }, 300);
 
     // ── path completion: the word being typed, when it starts with ~/ or / ──
@@ -568,7 +573,7 @@
       f.label.required = !j && sch === 'launchd';
       const v = vals();
       f.querySelector('.jc-sum-t').textContent = kind === 'keep' ? `Keeps: ${schedule(j.schedule, j.scope)}` : summary(v);
-      const runs = kind === 'keep' ? [] : nextRuns(v);
+      const runs = kind === 'keep' ? [] : nextRuns(v, new Date(), 3, sch);
       f.querySelector('.jc-next').html = runs.map((d, i) => `<span style="--i:${i}">${fmtRun(d)}</span>`).join('');
       f.runAtLoad.disabled = kind === 'keep' || kind === 'login' || kind === 'keepalive';
       if (!j && !logTouched) f.log.value = logDefault();
@@ -619,12 +624,18 @@
     el.addEventListener('mousedown', e => { if (e.target === el) close(); });
     el.onkeydown = e => {
       if (e.key === 'Escape') { e.preventDefault(); close(); }
-      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (f.dataset.step === 'form') f.requestSubmit(); }
+      else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (f.dataset.step === 'form' && !busy && !f.classList.contains('done')) f.requestSubmit(); }
     };
+    let busy = false;
     f.onsubmit = async e => {
       e.preventDefault();
+      if (busy || f.classList.contains('done')) return;
       err.textContent = '';
       const { v, sch, schedule: sched, adv, clean, command } = payload();
+      // the browser's checks are off (novalidate): only what's on screen is checked, here
+      const bad = [...f.querySelectorAll('.jc-form input[type=number]')].find(i => i.offsetParent && !i.disabled && (i.value === '' || +i.value < +i.min || +i.value > +i.max));
+      if (bad) { err.textContent = `${bad.closest('label')?.firstChild?.textContent?.trim() || 'That number'}: ${bad.min} to ${bad.max}`; bad.focus(); return; }
+      if (cmd.editable && !clean && !command) { err.textContent = 'Type a command'; f.command.focus(); return; }
       if (v.kind !== 'keep' && !sched) {
         err.textContent = v.kind === 'weekly' ? 'Pick at least one day.' : sch === 'cron' && ['minutes', 'hours'].includes(v.kind) ? 'Cron can only repeat every N minutes when N divides 60, or every 1, 2, 3, 4, 6, 8 or 12 hours.' : 'That schedule doesn’t fit ' + sch + '.';
         return;
@@ -648,9 +659,9 @@
       if (clean) body.clean = clean;
       if (j) body.id = j.id; else Object.assign(body, { scheduler: sch, label: v.label.trim() });
       const go = f.querySelector('.btn-primary');
-      go.disabled = true;
+      go.disabled = busy = true;
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
-      go.disabled = false;
+      go.disabled = busy = false;
       if (!ok) return;
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');

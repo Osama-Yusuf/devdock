@@ -35,7 +35,7 @@ const { toSchedule, fromSchedule } = require('../public/js/views/jobs.js');
 test('form presets map to plist keys and cron expressions', () => {
   const cases = [
     [{ kind: 'minutes', n: '15' }, { StartInterval: 900 }, '*/15 * * * *'],
-    [{ kind: 'hourly', minute: '5' }, { StartCalendarInterval: { Minute: 5 } }, '5 * * * *'],
+    [{ kind: 'hours', n: '1', minute: '5' }, { StartCalendarInterval: { Minute: 5 } }, '5 * * * *'],
     [{ kind: 'daily', time: '03:30' }, { StartCalendarInterval: { Hour: 3, Minute: 30 } }, '30 3 * * *'],
     [{ kind: 'weekly', weekday: '1', time: '09:00' }, { StartCalendarInterval: { Weekday: 1, Hour: 9, Minute: 0 } }, '0 9 * * 1'],
     [{ kind: 'login' }, { RunAtLoad: true }, null],
@@ -78,7 +78,8 @@ const { presetsFor } = require('../public/js/views/jobs.js');
 test('each scheduler offers its own presets', () => {
   assert.deepEqual(presetsFor('cron'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'boot', 'cron']);
   assert.deepEqual(presetsFor('launchd'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'login', 'keepalive']);
-  assert.equal(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }).kind, 'keep');
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 90000 } }), { kind: 'hours', n: 25 });
+  assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 7200 } }), { kind: 'hours', n: 2 });
 });
 
 const { formHTML } = require('../public/js/views/jobs.js');
@@ -89,6 +90,7 @@ test('the label pattern renders as a valid regex', () => {
   const re = new RegExp(`^(?:${pat})$`, 'v');
   assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
   assert.match(html, /name="useCron"/);
+  assert.match(html, / novalidate /);
   assert.doesNotMatch(formHTML(null, ['launchd']), /useCron/, 'no cron switch without crontab');
 });
 
@@ -154,6 +156,9 @@ test('next runs: daily, weekly days, every N hours, monthly on day 31', () => {
   assert.deepEqual(J.nextRuns({ kind: 'monthly', day: 29, time: '03:00' }, at(2027, 1, 30)).map(stamp)[0], '2027-03-29 03:00', 'no Feb 29 in 2027');
   assert.deepEqual(J.nextRuns({ kind: 'minutes', n: 15 }, from).map(stamp), ['2026-01-30 10:15', '2026-01-30 10:30', '2026-01-30 10:45']);
   assert.deepEqual(J.nextRuns({ kind: 'login' }, from), []);
+  assert.deepEqual(J.nextRuns({ kind: 'minutes', n: 15 }, at(2026, 1, 30, 10, 7), 3, 'cron').map(stamp), ['2026-01-30 10:15', '2026-01-30 10:30', '2026-01-30 10:45'], 'cron */15 is on the clock');
+  assert.deepEqual(J.nextRuns({ kind: 'minutes', n: 120 }, from, 2, 'cron').map(stamp), ['2026-01-30 12:00', '2026-01-30 14:00']);
+  assert.deepEqual(J.nextRuns({ kind: 'minutes', n: 45 }, from, 3, 'cron'), []);
 });
 
 test('schedules read back in plain words', () => {

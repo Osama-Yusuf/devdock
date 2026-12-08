@@ -199,6 +199,18 @@
   // a path for /bin/sh: ~/x as "$HOME/x" (tilde doesn't expand inside quotes), anything else single-quoted
   const qpath = p => /^~\//.test(p) ? `"$HOME/${p.slice(2).replace(/["$`\\]/g, '\\$&')}"` : quote(p);
 
+  // a folder clean as sources/jobs.rs writes it (find_cmd): repos inside are pruned, files go, then empty folders
+  const folderCmd = (d, n) => { const keep = '-mindepth 1 -type d -exec /bin/test -e {}/.git \\; -prune -o';
+    return `/usr/bin/find ${d} ${keep} \\( -type f -o -type l \\) -ctime +${n} -exec /bin/rm -f {} + ; /usr/bin/find ${d} ${keep} -type d -empty -ctime +${n} -exec /bin/rmdir {} + 2>/dev/null`; };
+
+  // what a save sends: an edit whose schedule wasn't touched sends none, so the plist keeps its own form
+  // (a StartInterval stays a StartInterval)
+  function scheduleToSend(v, scheduler, { edit = false, touched = true } = {}) {
+    if (v.kind === 'keep' || (edit && !touched)) return null;
+    const s = toSchedule(v, scheduler);
+    return s && scheduler === 'launchd' && v.runAtLoad && v.kind !== 'login' && v.kind !== 'keepalive' ? { ...s, RunAtLoad: true } : s;
+  }
+
   // ── Templates ──
   const CLEANERS = [
     { id: 'pnpm', tool: 'pnpm', label: 'pnpm store prune', args: 'store prune' },
@@ -241,7 +253,7 @@
     custom: { title: 'Custom command', sub: 'Anything your shell can run', sched: { kind: 'daily', time: '09:00' } },
     clean: { title: 'Clean a cache', sub: 'pnpm, npm, Homebrew, Docker, a folder', sched: { kind: 'weekly', days: [0], time: '10:00' },
       fields: { cleaner: '', dir: '~/Downloads', older: 30 },
-      build: (v, probe) => v.cleaner === 'folder' ? `/usr/bin/find ${qpath(v.dir || '~/')} -mindepth 1 -ctime +${+v.older || 1} -delete`
+      build: (v, probe) => v.cleaner === 'folder' ? folderCmd(qpath(v.dir || '~/'), +v.older || 1)
         : cleanerCmd(CLEANERS.find(c => c.id === v.cleaner) || cleanersFor(probe)[0] || CLEANERS[0], probe),
       label: v => v.cleaner === 'folder' ? slug(`clean ${v.dir}`) : `dev.devdock.clean-${v.cleaner}` },
     script: { title: 'Run a script', sub: 'A file of yours, on a schedule', sched: { kind: 'daily', time: '09:00' }, command: '~/' },
@@ -565,8 +577,7 @@
     function payload() {
       const v = vals(), sch = scheduler();
       // an edit leaves the schedule exactly as written unless you changed it
-      let schedule = v.kind === 'keep' || (j && !schedTouched) ? null : toSchedule(v, sch);
-      if (schedule && sch === 'launchd' && v.runAtLoad && v.kind !== 'login' && v.kind !== 'keepalive') schedule = { ...schedule, RunAtLoad: true };
+      const schedule = scheduleToSend(v, sch, { edit: !!j, touched: schedTouched });
       const adv = { cwd: (v.cwd || '').trim(), env: envOf(), log: v.logOn ? (v.log || '').trim() : '', timeout: +v.timeout || 0 };
       const tv = tplVals(), clean = st.tpl === 'clean' && tv.cleaner === 'folder' ? { dir: tv.dir, days: +tv.older } : null;
       return { v, sch, schedule, adv, clean, command: f.command.value.trim() };
@@ -880,7 +891,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, autoCleaner, TEMPLATES, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerCmd, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

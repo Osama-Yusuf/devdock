@@ -220,7 +220,9 @@ test('cleaners show only when their tool is installed; storage rows map to them'
   assert.equal(J.cleanerForStorage('derived:MyApp-abc'), 'xcode');
   assert.equal(J.cleanerForStorage('cache:cargo'), null);
   assert.equal(J.TEMPLATES.clean.sched.kind, 'weekly', 'cleaning defaults to weekly');
-  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe), '/usr/bin/find "$HOME/Down loads" -mindepth 1 -ctime +30 -delete');
+  const fc = J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '~/Down loads', older: 30 }, probe);
+  assert.ok(fc.startsWith('/usr/bin/find "$HOME/Down loads" -mindepth 1 -type d -exec /bin/test -e {}/.git \\; -prune -o \\( -type f -o -type l \\) -ctime +30 -exec /bin/rm -f {} +'), fc);
+  assert.ok(!fc.includes('-delete'));
   assert.equal(J.TEMPLATES.backup.build({ tool: 'rsync', from: '~/Documents', to: '/Volumes/B/Docs' }, probe), '/usr/bin/rsync -a "$HOME/Documents/" /Volumes/B/Docs/');
 });
 
@@ -238,6 +240,14 @@ test('the preview is the plist or crontab line that gets written', () => {
 test('review fixes: every kind is rendered, restic needs a password file, cleaners need their tool', () => {
   const h = J.formHTML(null, ['launchd', 'cron']);
   for (const k of ['cron', 'boot', 'login', 'keepalive']) assert.match(h, new RegExp(`data-k="${k}"`), k);
-  assert.equal(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '/tmp/x', older: 7 }), "/usr/bin/find /tmp/x -mindepth 1 -ctime +7 -delete");
+  assert.match(J.TEMPLATES.clean.build({ cleaner: 'folder', dir: '/tmp/x', older: 7 }), /-prune -o .* -ctime \+7 -exec \/bin\/rm -f/);
   assert.match(J.TEMPLATES.backup.build({ tool: 'restic', from: '~/a', to: '~/b' }, { tools: { restic: '/opt/homebrew/bin/restic' } }), /--password-file "\$HOME\/.config\/restic\/password"/);
+});
+
+test('an edit that leaves the schedule alone keeps StartInterval', () => {
+  const job = { kind: 'launchd', schedule: { interval: 7200 } };
+  const v = J.fromSchedule(job);
+  assert.equal(J.scheduleToSend(v, 'launchd', { edit: true, touched: false }), null, 'nothing sent: the plist keeps StartInterval 7200');
+  assert.deepEqual(J.scheduleToSend({ ...v, kind: 'minutes', n: 120 }, 'launchd', { edit: true, touched: true }), { StartInterval: 7200 });
+  assert.deepEqual(J.scheduleToSend({ kind: 'daily', time: '09:00', runAtLoad: 'on' }, 'launchd'), { StartCalendarInterval: { Hour: 9, Minute: 0 }, RunAtLoad: true });
 });

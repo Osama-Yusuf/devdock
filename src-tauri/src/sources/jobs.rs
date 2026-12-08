@@ -401,24 +401,14 @@ pub fn clean_dir(home: &Path, dir: &str) -> ApiResult<PathBuf> {
 }
 
 fn repo_ok(dir: &Path, top: &Path) -> Result<(), &'static str> {
-    match in_repo(dir, top) { Some(false) => Ok(()), Some(true) => Err("it is or holds a git repository"), None => Err("it's too big to check for git repositories; pick a smaller folder") }
+    if in_repo(dir, top) { Err("it is or is inside a git repository") } else { Ok(()) }
 }
 
 /// A git repository at `dir`, above it (up to `top`) or anywhere below it. Symlinks aren't followed
-/// None: too big to check (deeper than 6, over 20k entries or past 1s), which the guard refuses
-fn in_repo(dir: &Path, top: &Path) -> Option<bool> {
-    if dir.ancestors().take_while(|a| a.starts_with(top) && *a != top).any(|a| a.join(".git").exists()) { return Some(true); }
-    let (mut stack, mut seen, end) = (vec![(dir.to_path_buf(), 0)], 0, std::time::Instant::now() + Duration::from_secs(1));
-    while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            if e.file_name() == ".git" { return Some(true); }
-            seen += 1;
-            if seen > 20_000 || std::time::Instant::now() > end { return None; }
-            if e.file_type().is_ok_and(|t| t.is_dir()) { if depth >= 6 { return None; } stack.push((e.path(), depth + 1)); }
-        }
-    }
-    Some(false)
+/// `dir` is a git repository or inside one, below `top` (a dotfiles repo at ~ itself doesn't count).
+/// Repos further down are left to the clean itself: its find prunes them
+fn in_repo(dir: &Path, top: &Path) -> bool {
+    dir.ancestors().take_while(|a| a.starts_with(top) && *a != top).any(|a| a.join(".git").exists())
 }
 
 /// The tools the Clean template offers, and what Backup can use: name -> where it is
@@ -765,7 +755,8 @@ impl Jobs {
         let dir = clean_dir(&self.home, p["dir"].as_str().unwrap_or(""))?;
         let days = p["days"].as_u64().filter(|d| (1..=3650).contains(d)).ok_or_else(|| ApiErr::bad("Days: 1 to 3650"))?;
         let d = dir.to_string_lossy();
-        let o = (self.runner)("/usr/bin/find", &[&d, "-mindepth", "1", "-ctime", &format!("+{days}"), "-print"], None);
+        let args = dry_args(&d, &format!("+{days}"));
+        let o = (self.runner)("/usr/bin/find", &args.iter().map(String::as_str).collect::<Vec<_>>(), None);
         let lines: Vec<&str> = o.stdout.lines().filter(|l| !l.is_empty()).collect();
         let bytes: u64 = lines.iter().filter_map(|l| std::fs::symlink_metadata(l).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         let h = self.home.to_string_lossy();
@@ -865,7 +856,17 @@ fn first_word(c: &str) -> Option<String> {
 }
 
 /// The command a folder clean job runs, exactly as written to the plist
-fn find_cmd(dir: &Path, days: u64) -> String { format!("/usr/bin/find {} -mindepth 1 -ctime +{days} -delete", shq(&dir.to_string_lossy())) }
+/// Two passes, never -delete (it implies -depth, which turns -prune off): files and links not changed here
+/// for `days` go, then empty folders. Both walks prune any folder holding .git, so a repo inside is never touched
+fn find_cmd(dir: &Path, days: u64) -> String {
+    let (d, keep) = (shq(&dir.to_string_lossy()), r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o");
+    format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; /usr/bin/find {d} {keep} -type d -empty -ctime +{days} -exec /bin/rmdir {{}} + 2>/dev/null")
+}
+
+/// The dry run's walk: the first pass of `find_cmd`, printing instead of removing. `age` is find's -ctime value
+fn dry_args(dir: &str, age: &str) -> Vec<String> {
+    [dir, "-mindepth", "1", "-type", "d", "-exec", "/bin/test", "-e", "{}/.git", ";", "-prune", "-o", "(", "-type", "f", "-o", "-type", "l", ")", "-ctime", age, "-print"].map(String::from).to_vec()
+}
 
 /// Make a log's folder; answers the topmost folder it made, so a failed create can take it away again
 fn make_dir(dir: Option<PathBuf>) -> ApiResult<Option<PathBuf>> {
@@ -1160,7 +1161,7 @@ mod tests {
             "~/Library/", "~/Pictures", "~/.ssh", "~/.ssh/keys", "~/Library/Keychains", "~/Library/Mobile Documents/x", "~/Downloads/../Documents",
             "~/Downloads/docs-link", "~/nope", "relative/path", "", "~/Library/Caches/pnpm\n", "~/Pictures/Photos Library.photoslibrary", "~/Documents/Work",
             "~/Library/Messages/Attachments", "~/Library/Mail", "~/Library/CloudStorage/Dropbox", "~/proj/My.photoslibrary/x", "~/Library/Developer", "/tmp", "~/.aws", "~/.config/x", "~/.kube",
-            "~/Projects/app", "~/Projects/app/node_modules", "~/Projects"] {
+            "~/Projects/app", "~/Projects/app/node_modules"] {
             assert!(clean_dir(h, bad).is_err(), "{bad:?} must be refused");
             assert!(j.dryrun(&json!({ "dir": bad, "days": 7 })).is_err(), "dry run {bad:?}");
             assert!(j.create(&data, &json!({ "scheduler": "launchd", "label": "x.y", "command": "x", "clean": { "dir": bad, "days": 7 }, "schedule": { "RunAtLoad": true } })).is_err());
@@ -1174,8 +1175,11 @@ mod tests {
         assert!(j.dryrun(&json!({ "dir": "~/Downloads", "days": 0 })).is_err(), "days must be at least 1");
         std::fs::create_dir_all(h.join(".git")).unwrap();
         assert!(clean_dir(h, "~/Downloads").is_ok(), "a dotfiles repo at ~ itself doesn't count");
-        std::fs::create_dir_all(h.join("Downloads/deep/1/2/3/4/5/6/7")).unwrap();
-        assert!(clean_dir(h, "~/Downloads").unwrap_err().msg.contains("too big to check"));
+        std::fs::create_dir_all(h.join("Downloads/deep/1/2/3/4/5/6/7/8/9")).unwrap();
+        for i in 0..2000 { std::fs::create_dir_all(h.join(format!("Downloads/many/{i}"))).unwrap(); }
+        std::fs::create_dir_all(h.join("Downloads/proj/.git")).unwrap();
+        assert!(clean_dir(h, "~/Downloads").is_ok(), "a big, deep folder with a repo inside is fine: the find prunes the repo");
+        assert!(clean_dir(h, "~/Downloads/proj").is_err() && clean_dir(h, "~/Downloads/proj/.git").is_err());
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 
@@ -1191,10 +1195,25 @@ mod tests {
         let r = j.dryrun(&json!({ "dir": "~/Library/Caches/x", "days": 7 })).unwrap();
         assert_eq!((r["count"].clone(), r["bytes"].clone(), r["sample"][0].clone()), (json!(1), json!(1000), json!("~/Library/Caches/x/a.bin")));
         let ds = dir.to_string_lossy();
-        assert_eq!(*calls.lock().unwrap(), [format!("/usr/bin/find {ds} -mindepth 1 -ctime +7 -print")]);
+        assert_eq!(*calls.lock().unwrap(), [format!("/usr/bin/find {}", dry_args(&ds, "+7").join(" "))]);
         assert!(dir.join("a.bin").exists());
         let cmd = j.clean_cmd(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 14 } })).unwrap().unwrap();
-        assert_eq!(cmd, format!("/usr/bin/find '{ds}' -mindepth 1 -ctime +14 -delete"));
+        let keep = r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o";
+        assert_eq!(cmd, format!(r"/usr/bin/find '{ds}' {keep} \( -type f -o -type l \) -ctime +14 -exec /bin/rm -f {{}} + ; /usr/bin/find '{ds}' {keep} -type d -empty -ctime +14 -exec /bin/rmdir {{}} + 2>/dev/null"));
+        assert!(!cmd.contains("-delete") && !cmd.contains("-depth"), "-prune must stay in effect");
+
+        // the real find, read-only (-print), over a folder with a repo inside: the repo's files never show up
+        let t = j.home.join("Downloads/mix");
+        for f in ["a.txt", "sub/b.txt", "repo/.git/HEAD", "repo/src/c.rs", "sub/deep/repo2/.git/x", "sub/deep/repo2/d.txt"] {
+            std::fs::create_dir_all(t.join(f).parent().unwrap()).unwrap();
+            std::fs::write(t.join(f), "x").unwrap();
+        }
+        let ts = t.to_string_lossy().into_owned();
+        let o = real_run("/usr/bin/find", &dry_args(&ts, "-1").iter().map(String::as_str).collect::<Vec<_>>(), None);
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        let mut got: Vec<_> = o.stdout.lines().map(|l| l.strip_prefix(&format!("{ts}/")).unwrap_or(l).to_string()).collect();
+        got.sort();
+        assert_eq!(got, ["a.txt", "sub/b.txt"]);
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

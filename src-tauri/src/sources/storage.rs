@@ -109,7 +109,7 @@ pub struct Storage {
 }
 
 #[derive(Default)]
-struct VolScan { path: String, mount: String, folder: bool, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
+struct VolScan { path: String, mount: String, gone: String, skipped: usize, running: bool, walking: bool, started: i64, took: i64, at: i64, tree: Option<Arc<Tree>>, used: i64 }
 
 #[derive(Default)]
 struct St {
@@ -220,7 +220,10 @@ impl Storage {
         let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
         let path = self.vol.lock().unwrap().path.clone();
         let mount = self.vol.lock().unwrap().mount.clone();
-        if !path.is_empty() && host_of(&mount).is_none_or(|h| h.path != mount) { self.vol_let_go(i64::MAX); } // its disk unmounted
+        if !path.is_empty() && host_of(&mount).is_none_or(|h| h.path != mount) { // its disk unmounted: the page lets a folder go too
+            self.vol_let_go(i64::MAX);
+            self.vol.lock().unwrap().gone = path;
+        }
         v
     }
 
@@ -251,6 +254,7 @@ impl Storage {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
+                if h.path == path { return Ok(json!({ "path": path, "disk": true })); } // a disk's own mount picks that disk
                 Ok(json!({ "path": path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
                     "total": h.total, "free": h.free } }))
             }
@@ -482,7 +486,8 @@ impl Storage {
         if v.running { return if v.path == path { Ok(false) } else { Err("Another disk's scan is still finishing. Try again in a moment") }; }
         if v.walking { return Err("The stopped scan is still finishing. Try again in a moment"); }
         // a rescan of the same disk keeps its map until the new one is done
-        if v.path != path { *v = VolScan { path: path.into(), mount: mount.into(), folder: path != mount, ..Default::default() }; }
+        if v.path != path { *v = VolScan { path: path.into(), mount: mount.into(), ..Default::default() }; }
+        v.gone.clear();
         (v.running, v.walking, v.started, v.used) = (true, true, now_ms(), now_ms());
         self.vprog.stop.store(false, Ordering::Relaxed);
         self.vprog.files.store(0, Ordering::Relaxed);
@@ -492,7 +497,13 @@ impl Storage {
 
     /// Walks another disk from its mount path: blocking, after begin_volume
     fn walk_volume(&self, path: &str) {
-        let tree = walk::walk(path, &[], &self.vprog);
+        // the startup scan's skip list: folders macOS asks about, counted for the Full Disk Access line
+        let h = home().to_string_lossy().into_owned();
+        let skip: Vec<String> = if full_disk_access() { vec![] } else {
+            ASKS.iter().map(|s| format!("{h}/{s}")).filter(|s| s.starts_with(&format!("{path}/")) && Path::new(s).exists()).collect()
+        };
+        self.vol.lock().unwrap().skipped = skip.len();
+        let tree = walk::walk(path, &skip, &self.vprog);
         let mounted = Path::new(path).is_dir();
         let mut v = self.vol.lock().unwrap();
         (v.running, v.walking) = (false, false);
@@ -507,7 +518,7 @@ impl Storage {
     fn vol_json(&self) -> Value {
         let v = self.vol.lock().unwrap();
         let (files, bytes) = (self.vprog.files.load(Ordering::Relaxed), self.vprog.bytes.load(Ordering::Relaxed));
-        json!({ "path": v.path, "folder": v.folder, "scan": { "running": v.running, "files": files, "bytes": bytes, "started": v.started, "took": v.took, "at": v.at,
+        json!({ "path": v.path, "gone": v.gone, "skipped": v.skipped, "scan": { "running": v.running, "files": files, "bytes": bytes, "started": v.started, "took": v.took, "at": v.at,
             "scanned": v.tree.as_ref().map(|t| t.nodes[0].size) } })
     }
 
@@ -1657,7 +1668,6 @@ mod tests {
         assert_eq!(host_of("/").unwrap().path, "/");
         assert_eq!(host_of("/usr/bin").unwrap().path, "/", "a folder lives on the disk mounted above it");
         assert!(host_of("/System/Volumes/Data/Users").unwrap().path.starts_with("/System/Volumes/Data"));
-        assert!(filevault() == filevault(), "cached");
     }
 
     #[test]

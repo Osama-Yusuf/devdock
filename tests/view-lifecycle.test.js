@@ -1738,7 +1738,8 @@ test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goe
   root.dispatchEvent({ type: 'click', target: root.querySelector('[data-act="scan"]') });
   assert.ok(asked.some(([a, v, f]) => a === 'stop' && v === dir && f === true), 'Stop stops the folder walk');
   replies.set('/api/sources/storage/tree', { path: dir, s: 7, kids: [{ n: 'Summer', s: 7, d: 1 }] });
-  storage.vol = { path: dir, scan: { at: 5, scanned: 7 } };
+  storage.vol = { path: dir, skipped: 2, scan: { at: 5, scanned: 7 } };
+  storage.fda = false;
   context.DevDockViews.storage.render();
   await settle();
   assert.ok(asked.some(([a, v]) => a === 'tree' && v === dir), 'the map comes from the folder');
@@ -1747,9 +1748,11 @@ test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goe
   assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Photos/);
   assert.equal(root.querySelector('#stOf').textContent, 'in this folder', 'the gauge is the folder, not its disk');
   assert.match(root.querySelector('#stVolSpace').textContent, /free on Backup/);
+  assert.match(root.querySelector('#stLegend').firstChild._parentHTML, /2 folders need Full Disk Access/, 'skipped protected folders are counted');
   // its disk unmounts: the folder goes and the startup disk is back
   replies.set('/api/sources/storage/volumes', [boot]);
   replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'boot-stuff', s: 9 }] });
+  storage.vol = { path: dir, gone: dir, scan: {} }; // the backend saw its disk go
   picker.dispatchEvent({ type: 'focus' });
   await settle(); await settle();
   assert.doesNotMatch(picker.dataset.opts, /Photos/);
@@ -1777,7 +1780,7 @@ test('Storage Scan a folder: a refused scan stays on the current disk, a disk mo
   await settle(); await settle();
   assert.doesNotMatch(picker.dataset.opts, /x · Folder/, 'refused: no folder root');
   assert.ok(!asked.some(([a, v]) => a === 'tree' && v === '/Users/me/x'));
-  replies.set('/api/sources/storage/chooseFolder', { path: ext.path, host: { path: ext.path, name: 'Backup' } });
+  replies.set('/api/sources/storage/chooseFolder', { path: ext.path, disk: true });
   picker.value = '#folder';
   root.dispatchEvent({ type: 'change', target: picker });
   await settle(); await settle();

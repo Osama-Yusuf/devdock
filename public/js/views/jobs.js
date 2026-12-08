@@ -216,7 +216,18 @@
   const cleanerCmd = (c, probe) => c.cmd || `${quote(probe?.tools?.[c.tool] || c.tool)} ${c.args}`;
   // Storage's cleanup rows that one of these covers
   // Storage asks while it draws: the answer waits for the probe (started here), then needs the tool installed
-  const autoCleaner = id => { const c = cleanerForStorage(id); if (!probeCache) { if (!probing) probe().then(r => { if (r?.tools && DevDock.tab === 'storage') DevDockViews.storage?.render?.(); }); return null; } return c && cleanersFor(probeCache).some(x => x.id === c) ? c : null; };
+  let probeFails = 0, probeRetry = 0;
+  const autoCleaner = id => {
+    const c = cleanerForStorage(id);
+    if (!probeCache) {
+      // one retry, a minute after a failure; a redraw only once there is something to offer
+      if (c && !probing && probeFails < 2 && Date.now() >= probeRetry) probe().then(() => {
+        if (probeCache && Object.keys(probeCache.tools || {}).length + (probeCache.xcode ? 1 : 0)) { if (DevDock.tab === 'storage') DevDockViews.storage?.render?.(); }
+        else if (!probeCache) { probeFails++; probeRetry = Date.now() + 60000; }
+      });
+      return null;
+    } return c && cleanersFor(probeCache).some(x => x.id === c) ? c : null;
+  };
   const cleanerForStorage = id => ({ 'cache:pnpm': 'pnpm', 'cache:npm': 'npm', 'cache:yarn': 'yarn', 'cache:brew': 'brew', 'cache:go': 'go', 'cache:pip': 'pip', 'docker:build': 'docker' })[id]
     || (/^derived:/.test(id || '') ? 'xcode' : null);
 
@@ -430,12 +441,13 @@
       if (k === 'hours' && +f.n.value > 23) f.n.value = 1;
       sync();
     };
-    f.querySelector('.jc-seg').onclick = e => { const b = e.target.closest('button'); if (b) morph(() => setKind(b.dataset.k)); };
+    let schedTouched = false, dirty = false, busy = false, trying = false;
+    f.querySelector('.jc-seg').onclick = e => { const b = e.target.closest('button'); if (b) { schedTouched = dirty = true; morph(() => setKind(b.dataset.k)); } };
     f.querySelector('.jc-seg').onkeydown = e => {
       if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       const bs = [...f.querySelectorAll('.jc-seg button:not([hidden])')], i = bs.findIndex(b => b.dataset.k === f.kind.value);
       const b = bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length];
-      setKind(b.dataset.k); b.focus(); e.preventDefault();
+      schedTouched = dirty = true; setKind(b.dataset.k); b.focus(); e.preventDefault();
     };
 
     // ── env rows ──
@@ -501,13 +513,18 @@
       check.textContent = r.found ? '✓' : '⚠';
       check.title = r.found ? `Runs ${r.path}` : `${r.name || 'The program'} isn't on this Mac's PATH`;
     }, 250);
+    let dryN = 0;
     const dry = debounce(async () => {
       const box = f.querySelector('.jc-dry'), v = tplVals();
       if (!box || v.cleaner !== 'folder') return;
       box.className = 'jc-dry busy';
       box.textContent = 'Looking…';
       let e;
+      const n = ++dryN;
       const r = await sourceAction('jobs', 'dryrun', { dir: v.dir, days: +v.older }, m => { e = m; });
+      if (n !== dryN || tplVals().cleaner !== 'folder') return; // a newer folder or days was asked for
+      // the exact line DevDock will write, folder resolved
+      if (r?.command) { f.command.value = r.command; paintPreview(); }
       box.className = `jc-dry ${r ? (r.count ? 'has' : 'none') : 'bad'}`;
       box.html = !r ? escape(e) : !r.count ? `Nothing in there has gone untouched here for ${+v.older} days right now.`
         : `<b>${r.count.toLocaleString()} item${r.count === 1 ? '' : 's'} · ${fmtBytes(r.bytes)}</b> would go if it ran now${r.timedOut ? ' (timed out: counted so far only)' : r.partial ? ' (some folders couldn’t be read)' : ''}.<ul>${r.sample.map(s => `<li class="code">${escape(s)}</li>`).join('')}</ul>`;
@@ -547,7 +564,8 @@
     const prev = f.querySelector('.jc-prev'), pvBtn = f.querySelector('[data-preview]');
     function payload() {
       const v = vals(), sch = scheduler();
-      let schedule = v.kind === 'keep' ? null : toSchedule(v, sch);
+      // an edit leaves the schedule exactly as written unless you changed it
+      let schedule = v.kind === 'keep' || (j && !schedTouched) ? null : toSchedule(v, sch);
       if (schedule && sch === 'launchd' && v.runAtLoad && v.kind !== 'login' && v.kind !== 'keepalive') schedule = { ...schedule, RunAtLoad: true };
       const adv = { cwd: (v.cwd || '').trim(), env: envOf(), log: v.logOn ? (v.log || '').trim() : '', timeout: +v.timeout || 0 };
       const tv = tplVals(), clean = st.tpl === 'clean' && tv.cleaner === 'folder' ? { dir: tv.dir, days: +tv.older } : null;
@@ -587,6 +605,8 @@
 
     f.addEventListener('input', e => {
       const n = e.target.name;
+      dirty = true;
+      if (e.target.closest('.jc-sec') || n === 'runAtLoad') schedTouched = true;
       if (n === 'command') { st.cmdTouched = true; autoLabel(); which(); }
       else if (n === 'label') st.labelTouched = true;
       else if (n === 'log') logTouched = true;
@@ -594,6 +614,8 @@
       sync();
     });
     f.addEventListener('change', e => {
+      dirty = true;
+      if (e.target.closest('.jc-sec') || e.target.name === 'runAtLoad') schedTouched = true;
       if (e.target.name === 'cleaner' || e.target.name === 'tool') { st.cmdTouched = false; morph(() => { rebuild(); autoLabel(); which(); sync(); }); }
       else if (e.target.name === 'useCron') morph(sync);
       else sync();
@@ -601,7 +623,9 @@
 
     // ── run once now: the same /bin/sh -c the job runs, its output inline ──
     const out = f.querySelector('.jc-out'), tryBtn = f.querySelector('[data-try]');
+    const stopTry = () => { if (trying) sourceAction('jobs', 'tryStop', {}, () => {}); };
     tryBtn.onclick = async () => {
+      if (trying) return stopTry();
       const { adv, clean, command, sch } = payload();
       if (!command) { err.textContent = 'Type a command first'; return; }
       if (clean && !await confirmDialog('Run this clean now?', 'It deletes what the preview lists, right away.', 'Run it')) return;
@@ -609,24 +633,26 @@
       out.className = 'jc-out busy';
       out.querySelector('.jc-out-st').textContent = sch === 'cron' ? 'Running (no folder, env or log: cron gives none)…' : 'Running…';
       out.querySelector('pre').textContent = '';
-      tryBtn.disabled = true;
+      trying = true; tryBtn.textContent = '■ Stop';
       let e;
       const r = await sourceAction('jobs', 'try', { command, clean, advanced: sch === 'cron' ? {} : adv }, m => { e = m; });
-      tryBtn.disabled = false;
+      trying = false; tryBtn.textContent = '▶ Run once now';
+      if (!el.isConnected) return;
       out.className = `jc-out ${r && r.code === 0 ? 'ok' : 'bad'}`;
       out.querySelector('.jc-out-st').textContent = r ? (r.code === 0 ? '✓ exit 0' : r.code === -1 ? '⚠ stopped' : `⚠ exit ${r.code}`) : '⚠ didn’t run';
       out.querySelector('pre').textContent = r ? ((r.stdout || '') + (r.stderr || '')).trim() || '(no output)' : e;
     };
 
     // ── close, keys, submit ──
-    const close = () => { el.classList.add('leave'); setTimeout(() => el.remove(), reduced() ? 0 : 160); };
+    // never mid-save; a test run still going is stopped with it
+    const close = () => { if (busy) return; stopTry(); el.classList.add('leave'); setTimeout(() => el.remove(), reduced() ? 0 : 160); };
     el.querySelectorAll('[data-close]').forEach(b => { b.onclick = close; });
-    el.addEventListener('mousedown', e => { if (e.target === el) close(); });
+    // a stray click outside only closes a sheet with nothing typed in it
+    el.addEventListener('mousedown', e => { if (e.target === el && !dirty) close(); });
     el.onkeydown = e => {
       if (e.key === 'Escape') { e.preventDefault(); close(); }
       else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (f.dataset.step === 'form' && !busy && !f.classList.contains('done')) f.requestSubmit(); }
     };
-    let busy = false;
     f.onsubmit = async e => {
       e.preventDefault();
       if (busy || f.classList.contains('done')) return;
@@ -661,11 +687,11 @@
       const go = f.querySelector('.btn-primary');
       go.disabled = busy = true;
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
-      go.disabled = busy = false;
-      if (!ok) return;
+      go.disabled = false;
+      if (!ok) { busy = false; return; }
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');
-      setTimeout(() => { close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
+      setTimeout(() => { busy = false; close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
     };
 
     document.body.appendChild(el);

@@ -85,7 +85,7 @@ test('folders_needing_full_disk_access_are_counted_not_zeroed', () => {
 
 test('the disk picker ends with Scan a folder, which asks the Finder', () => {
   const esc = s => String(s);
-  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, encrypted: true }], esc, 'Boot', '/Users/me/src');
+  const html = CleanProgress.volOptions([{ name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, encrypted: true }, { name: 'src', path: '/Users/me/src', kind: 'folder' }], esc, 'Boot');
   assert.match(html, /Macintosh HD · Encrypted startup disk/);
   assert.match(html, /src · Folder/);
   assert.ok(html.endsWith(`<option value="${CleanProgress.FOLDER}">Scan a folder…</option>`));

@@ -1707,3 +1707,57 @@ test('Storage volume picker: shown with one disk, boot-only panes hide on anothe
   assert.ok(!saved.includes('map'), 'switching disks never saves the pane');
   assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'back on the startup disk');
 });
+
+test('Storage Scan a folder: the folder gets its own scan, map and Stop, and goes with its disk', async () => {
+  const { context, document, replies } = dashboard();
+  const boot = { name: 'Boot', path: '/', total: 100, free: 40, boot: true };
+  const ext = { name: 'Backup', path: '/Volumes/Backup', total: 50, free: 10, kind: 'removable' };
+  const storage = { scan: { at: 1 }, disk: { total: 100, free: 40, data: 50 }, vol: { path: '', scan: {} } };
+  replies.set('/api/sources/storage/volumes', [boot, ext]);
+  context.DevDock.sourceData.storage = storage;
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'boot-stuff', s: 9 }] });
+  replies.set('/api/sources/storage/clean', { items: [] });
+  replies.set('/api/sources/storage/freed', { log: [] });
+  context.setTab('storage');
+  await settle();
+  const root = document.getElementById('storageView'), picker = root.querySelector('#stVol');
+  const asked = [], real = context.sourceAction;
+  context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume, payload?.folder]); return real(id, action, payload); };
+  const dir = '/Volumes/Backup/Photos';
+  replies.set('/api/sources/storage/chooseFolder', { path: dir });
+  picker.value = '#folder';
+  root.dispatchEvent({ type: 'change', target: picker });
+  await settle();
+  assert.ok(asked.some(([a, v, f]) => a === 'scan' && v === dir && f === true), 'the folder is scanned as a root');
+  assert.match(picker.dataset.opts, /Photos · Folder/);
+  assert.match(picker.dataset.opts, /Scan a folder…<\/option>$/);
+  // its scan runs, Stop stops that walk, then a finished scan loads its own map
+  storage.vol = { path: dir, scan: { running: true } };
+  context.DevDockViews.storage.render();
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-act="scan"]') });
+  assert.ok(asked.some(([a, v, f]) => a === 'stop' && v === dir && f === true), 'Stop stops the folder walk');
+  replies.set('/api/sources/storage/tree', { path: dir, s: 7, kids: [{ n: 'Summer', s: 7, d: 1 }] });
+  storage.vol = { path: dir, scan: { at: 5, scanned: 7 } };
+  context.DevDockViews.storage.render();
+  await settle();
+  assert.ok(asked.some(([a, v]) => a === 'tree' && v === dir), 'the map comes from the folder');
+  assert.match(root.querySelector('#stList').firstChild._parentHTML, /Summer/);
+  assert.doesNotMatch(root.querySelector('#stList').firstChild._parentHTML, /boot-stuff/);
+  assert.match(root.querySelector('#stCrumbs').firstChild._parentHTML, /Photos/);
+  // its disk unmounts: the folder goes and the startup disk is back
+  replies.set('/api/sources/storage/volumes', [boot]);
+  replies.set('/api/sources/storage/tree', { path: '/', s: 9, kids: [{ n: 'boot-stuff', s: 9 }] });
+  picker.dispatchEvent({ type: 'focus' });
+  await settle(); await settle();
+  assert.doesNotMatch(picker.dataset.opts, /Photos/);
+  assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'back on the startup disk');
+});
+
+test('Storage Scan a folder: a listed disk picks that disk, / stays the startup disk', () => {
+  const S = require('../public/js/views/storage.js');
+  const disks = [{ path: '/' }, { path: '/Volumes/Backup' }];
+  assert.equal(S.folderRoot('/', disks), null);
+  assert.equal(S.folderRoot('/Volumes/Backup', disks), null);
+  assert.equal(S.folderRoot('/Volumes/Backup/x', disks).host, '/Volumes/Backup');
+  assert.equal(S.folderRoot('/Users/me', disks).host, '/');
+});

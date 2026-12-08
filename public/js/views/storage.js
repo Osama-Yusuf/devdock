@@ -38,14 +38,19 @@
     }
   }
   // the disk picker: every listed disk with its kind and free/total, shown even with one disk
-  const VOL_KIND = { internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network' };
+  const VOL_KIND = { internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network', folder: 'Folder' };
   const volKind = v => v.kind || (v.boot ? 'internal' : 'external');
   const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext' })[volKind(v)] || 'disk';
   const FOLDER = '#folder'; // the picker's "Scan a folder…" entry, never a real path
-  const volOptions = (list, esc, root, folder) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
+  const volOptions = (list, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
     `<option value="${esc(v.path)}">${esc(v.name)} · ${v.boot && v.encrypted ? 'Encrypted startup disk' : VOL_KIND[volKind(v)] || 'External'}</option>`).join('')
-    + (folder ? `<option value="${esc(folder)}">${esc(folder.split('/').pop())} · Folder</option>` : '')
     + `<option value="${FOLDER}">Scan a folder…</option>`;
+  // a chosen folder: a listed disk's own mount picks that disk, else a root of its own on the disk that holds it
+  const folderRoot = (path, disks) => {
+    if (disks.some(v => v.path === path)) return null;
+    const host = disks.filter(v => v.path === '/' || path.startsWith(v.path + '/')).sort((a, b) => b.path.length - a.path.length)[0];
+    return { name: path.split('/').pop() || path, path, kind: 'folder', host: host?.path || '/' };
+  };
   // a picked entry: the folder one asks the Finder for a folder first
   const volChoice = (value, choose, pick) => value === FOLDER ? choose() : pick(value);
   // free/total sits beside the picker, so a refresh never rewrites an open list
@@ -62,19 +67,24 @@
   // folders skipped without Full Disk Access: a count, never a silent 0
   // hidden after "Not now", and after Grant until the next scan
   const accessCount = (s, choice) => s.fda !== false || choice === 'no' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
-  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volChoice, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
+  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volChoice, folderRoot, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
   let vol = null, folder = null, vols = [], volsAt = 0, fdaChoice = null;
   try { fdaChoice = localStorage.getItem('devdock:storage-fda-pill'); } catch {}
   const S = () => {
-    const s = DevDock.sourceData.storage || {}, v = vol && vols.find(x => x.path === vol);
+    const s = DevDock.sourceData.storage || {}, v = vol && roots().find(x => x.path === vol);
     if (!v) return s;
     return { demo: s.demo, home: s.home, disk: { total: v.total, free: v.free, data: v.used ?? v.total - v.free }, scan: s.vol?.path === vol ? s.vol.scan : {} };
   };
   const atRoot = p => p === '/' || p === vol;
-  const rootName = () => vols.find(v => v.path === (vol || '/'))?.name || (vol && vol === folder ? folder.split('/').pop() : 'Macintosh HD');
+  // the listed disks, then a picked folder with its disk's space
+  const roots = () => {
+    const host = folder && vols.find(v => v.path === folder.host);
+    return host ? [...vols, { ...folder, total: host.total, free: host.free, used: host.used }] : vols;
+  };
+  const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
@@ -596,6 +606,7 @@
     sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
       if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
       vols = v;
+      if (folder && !v.some(x => x.path === folder.host)) folder = null; // its disk went: render falls back to the startup disk
       if (raw) setTree(raw); // the root ring is named after its disk
       DevDockViews.storage.render();
     });
@@ -621,9 +632,11 @@
     view.querySelector('#stVol').value = vol || '/'; // until the Finder answers
     sourceAction('storage', 'chooseFolder').then(r => {
       if (!r?.path) return;
-      folder = r.path;
-      pickVolume(r.path);
-      sourceAction('storage', 'scan', { volume: r.path, folder: true });
+      const f = folderRoot(r.path, vols);
+      if (!f) return pickVolume(r.path);
+      folder = f;
+      pickVolume(f.path);
+      sourceAction('storage', 'scan', { volume: f.path, folder: true });
     });
   }
 
@@ -652,7 +665,7 @@
     }
     else if (act === 'freed') { ui.freed = PERIODS[(PERIODS.findIndex(p => p[0] === ui.freed) + 1) % PERIODS.length][0]; save(); paintFreed(); }
     else if (act === 'mode') { ui.mode = v; save(); paint(); relayout(); }
-    else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan', { volume: vol, folder: !!vol && vol === folder });
+    else if (act === 'scan' && !S().demo) sourceAction('storage', S().scan?.running ? 'stop' : 'scan', { volume: vol, folder: !!vol && vol === folder?.path });
     else if (act === 'crumb') { if (path !== tree?.path) zoomTo(path); }
     else if (act === 'open') { const s = shapes.find(x => x.path === path && x.depth === 1); zoomTo(path, s); }
     else if (act === 'reveal') sourceAction('storage', 'reveal', { path, volume: vol });
@@ -755,10 +768,10 @@
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
-    const opts = volOptions(vols, esc, rootName(), folder);
+    const opts = volOptions(roots(), esc, rootName());
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     if (picker.value !== (vol || '/')) picker.value = vol || '/';
-    const cur = vols.find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
+    const cur = roots().find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
     if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.html = I[icon]; }
     view.querySelector('#stVolSpace').textContent = vol ? volSpace(cur, fmt) : ''; // the gauge already shows the startup disk
     const needFda = accessCount(s, fdaChoice);
@@ -1120,7 +1133,7 @@
       if (DevDock.tab !== 'storage' || !DevDock.sourceData.storage) return;
       // the picked disk was unmounted: back to the startup disk
       askVolumes(!canvas);
-      if (vol && vol !== folder && !vols.some(v => v.path === vol)) return pickVolume('/');
+      if (vol && !roots().some(v => v.path === vol)) return pickVolume('/');
       if (!canvas) {
         if (S().demo) ui.pane = 'map';
         build(); if (ui.pane === 'apps') showApps(); if (ui.pane === 'dupes') showDupes();

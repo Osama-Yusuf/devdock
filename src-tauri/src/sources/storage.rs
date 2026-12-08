@@ -7,7 +7,7 @@ mod tool;
 use hidden::{Skipped, Snapshots};
 
 use crate::state::Ctx;
-use crate::util::{find_bin, home, now_ms, run, secs, ApiErr, ApiResult, Get};
+use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use crate::walk::{self, Node, Progress, Tree, MARKERS};
 use super::{dupes, uninstall};
 use serde_json::{json, Value};
@@ -248,9 +248,8 @@ impl Storage {
             "chooseFolder" if c.demo => Ok(json!({ "cancelled": true })),
             // a folder of its own as the map root, scanned like a disk (read-only)
             "chooseFolder" => {
-                let r = run("/usr/bin/osascript", &["-e", "POSIX path of (choose folder with prompt \"Pick a folder to map\")"], secs(300)).await;
-                let path = r.stdout.trim().trim_end_matches('/');
-                if r.code != 0 || path.is_empty() { return Ok(json!({ "cancelled": true })); }
+                let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
+                let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 Ok(json!({ "path": path }))
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
@@ -1386,12 +1385,21 @@ fn volumes() -> Vec<Value> {
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
         // the startup disk too: an external boot disk says external
         // FileVault: the volume's encrypted flag says false on Apple silicon, fdesetup knows
-        let encrypted = path == "/" && std::process::Command::new("/usr/bin/fdesetup").arg("isactive").output()
-            .is_ok_and(|o| o.stdout.starts_with(b"true"));
+        let encrypted = path == "/" && filevault();
         let kind = if flag(keys[2]) { "removable" } else if flag(keys[1]) { "internal" } else { "external" };
         json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/", "encrypted": encrypted })
     }).collect()
+}
+
+/// FileVault on? Asked at most hourly: turning it on or off is rare
+fn filevault() -> bool {
+    static AT: Mutex<(i64, bool)> = Mutex::new((0, false));
+    let mut g = AT.lock().unwrap();
+    if g.0 == 0 || now_ms() - g.0 > 3_600_000 {
+        *g = (now_ms(), std::process::Command::new("/usr/bin/fdesetup").arg("isactive").output().is_ok_and(|o| o.stdout.starts_with(b"true")));
+    }
+    g.1
 }
 
 /// Is a disk still mounted right at `path`? One statfs, nothing that waits on a server

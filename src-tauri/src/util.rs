@@ -142,3 +142,11 @@ mod tests {
         assert_eq!(pid_of(&serde_json::json!(-3)), None);
     }
 }
+
+/// The Finder's folder chooser: its POSIX path (ends in /), None when cancelled
+pub async fn choose_folder(prompt: &str) -> Option<String> {
+    let o = run("/usr/bin/osascript", &["-e", "on run argv", "-e", "set p to item 1 of argv", "-e",
+        "if p is \"\" then return POSIX path of (choose folder)", "-e", "POSIX path of (choose folder with prompt p)", "-e", "end run", prompt], secs(300)).await;
+    let path = o.stdout.trim();
+    (o.code == 0 && !path.is_empty()).then(|| path.to_string())
+}

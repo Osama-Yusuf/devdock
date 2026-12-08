@@ -1311,10 +1311,39 @@ fn vol_of(p: &Value) -> &str { match p.str_of("volume") { "/" => "", v => v } }
 /// A mount as getmntinfo lists it
 pub struct Mount { pub path: String, pub fs: String, pub flags: u32 }
 
+/// What Disk Arbitration says about a mount's device: a disk image, or a disk on an external bus
+#[derive(Default, Clone, Copy)]
+pub struct Device { pub image: bool, pub external: bool }
+
+impl Device {
+    /// `internal`: Disk Arbitration's DeviceInternal, None when it doesn't say
+    fn from_da(model: &str, protocol: &str, internal: Option<bool>) -> Self {
+        let image = model == "Disk Image" || matches!(protocol, "Disk Image" | "Virtual Interface");
+        Self { image, external: !image && internal == Some(false) }
+    }
+}
+
 /// Disks Finder lists as locations: the startup disk and every mount not marked nobrowse, never macOS's own
 pub fn browsable(m: &Mount) -> bool {
     m.path == "/" || m.flags & libc::MNT_DONTBROWSE as u32 == 0 && !m.path.starts_with("/System/Volumes/")
         && !m.path.starts_with("/private/var/") && !matches!(m.fs.as_str(), "devfs" | "autofs")
+}
+
+/// Time Machine's own mounts: backup destinations and snapshot mounts
+fn time_machine(path: &str, from: &str) -> bool {
+    path.contains("com.apple.TimeMachine") || path.contains(".timemachine") || from.contains("TimeMachine")
+}
+
+/// Worth asking Disk Arbitration about: any local mount under /Volumes that isn't Time Machine's
+fn candidate(m: &Mount, from: &str) -> bool {
+    m.path.starts_with("/Volumes/") && m.flags & libc::MNT_LOCAL as u32 != 0 && !time_machine(&m.path, from)
+}
+
+/// The disk picker's list: browsable disks plus nobrowse disks under /Volumes on an external bus. Never a
+/// mounted .dmg, Time Machine, or a nobrowse network mount
+pub fn listed(m: &Mount, from: &str, dev: Device) -> bool {
+    if dev.image || time_machine(&m.path, from) { return false; }
+    browsable(m) || candidate(m, from) && dev.external
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
@@ -1322,8 +1351,12 @@ fn volumes() -> Vec<Value> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
+    let da = Da::default();
     mounts().into_iter().filter(|m| {
-        m.f_blocks != 0 && browsable(&Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags })
+        if m.f_blocks == 0 { return false; }
+        let (mount, from) = (Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags }, cstr(&m.f_mntfromname));
+        let dev = if candidate(&mount, &from) { da.device(&from) } else { Device::default() };
+        listed(&mount, &from, dev)
     }).map(|m| {
         let path = cstr(&m.f_mntonname);
         let (total, free) = (m.f_blocks * m.f_bsize as u64, m.f_bavail * m.f_bsize as u64);
@@ -1340,8 +1373,8 @@ fn volumes() -> Vec<Value> {
             .unwrap_or(name);
         // its own share, not its APFS container's (0 where the filesystem can't say)
         let used = Some(volume_used(&path)).filter(|u| *u > 0).unwrap_or(total.saturating_sub(free));
-        // only a read-only disk other than the startup disk is worth asking Disk Arbitration about
-        let kind = if path == "/" { "startup" } else if m.f_flags & libc::MNT_RDONLY as u32 != 0 && disk_image(&cstr(&m.f_mntfromname)) { "disk image" } else if flag(keys[1]) { "internal" } else { "external" };
+        // the startup disk too: an external boot disk says external
+        let kind = if flag(keys[2]) { "removable" } else if flag(keys[1]) { "internal" } else { "external" };
         json!({ "name": name, "path": path, "total": total, "free": free, "used": used, "kind": kind,
                 "internal": flag(keys[1]), "removable": flag(keys[2]), "boot": path == "/" })
     }).collect()
@@ -1365,38 +1398,57 @@ fn mounts() -> Vec<libc::statfs> {
     buf
 }
 
-/// Is /dev/diskNsM a mounted disk image (an installer .dmg)? Disk Arbitration's model says so
-fn disk_image(dev: &str) -> bool {
-    use std::ffi::{c_char, c_void, CString};
-    type Ref = *const c_void;
-    #[link(name = "DiskArbitration", kind = "framework")]
-    unsafe extern "C" {
-        fn DASessionCreate(a: Ref) -> Ref;
-        fn DADiskCreateFromBSDName(a: Ref, s: Ref, name: *const c_char) -> Ref;
-        fn DADiskCopyDescription(d: Ref) -> Ref;
-        static kDADiskDescriptionDeviceModelKey: Ref;
+/// One Disk Arbitration session per listing, made on the first question
+#[derive(Default)]
+struct Da(std::cell::OnceCell<CfRef>);
+
+type CfRef = *const std::ffi::c_void;
+#[link(name = "DiskArbitration", kind = "framework")]
+unsafe extern "C" {
+    fn DASessionCreate(a: CfRef) -> CfRef;
+    fn DADiskCreateFromBSDName(a: CfRef, s: CfRef, name: *const std::ffi::c_char) -> CfRef;
+    fn DADiskCopyDescription(d: CfRef) -> CfRef;
+    static kDADiskDescriptionDeviceModelKey: CfRef;
+    static kDADiskDescriptionDeviceProtocolKey: CfRef;
+    static kDADiskDescriptionDeviceInternalKey: CfRef;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDictionaryGetValue(d: CfRef, k: CfRef) -> CfRef;
+    fn CFStringGetCString(s: CfRef, buf: *mut std::ffi::c_char, len: isize, enc: u32) -> bool;
+    fn CFGetTypeID(r: CfRef) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFRelease(r: CfRef);
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(b: CfRef) -> bool;
+}
+
+impl Da {
+    /// /dev/diskNsM by its model and bus protocol
+    fn device(&self, dev: &str) -> Device {
+        let Ok(name) = std::ffi::CString::new(dev.trim_start_matches("/dev/")) else { return Device::default() };
+        let session = *self.0.get_or_init(|| unsafe { DASessionCreate(std::ptr::null()) });
+        if session.is_null() { return Device::default(); }
+        unsafe {
+            let disk = DADiskCreateFromBSDName(std::ptr::null(), session, name.as_ptr());
+            let desc = if disk.is_null() { std::ptr::null() } else { DADiskCopyDescription(disk) };
+            let text = |key: CfRef| -> String {
+                let v = if desc.is_null() { std::ptr::null() } else { CFDictionaryGetValue(desc, key) };
+                let mut buf = [0 as std::ffi::c_char; 64];
+                if v.is_null() || CFGetTypeID(v) != CFStringGetTypeID() || !CFStringGetCString(v, buf.as_mut_ptr(), 64, 0x0800_0100) { return String::new(); }
+                std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+            };
+            let iv = if desc.is_null() { std::ptr::null() } else { CFDictionaryGetValue(desc, kDADiskDescriptionDeviceInternalKey) };
+            let internal = (!iv.is_null() && CFGetTypeID(iv) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(iv));
+            let d = Device::from_da(&text(kDADiskDescriptionDeviceModelKey), &text(kDADiskDescriptionDeviceProtocolKey), internal);
+            for r in [desc, disk] { if !r.is_null() { CFRelease(r); } }
+            d
+        }
     }
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
-        fn CFStringGetCString(s: Ref, buf: *mut c_char, len: isize, enc: u32) -> bool;
-        fn CFGetTypeID(r: Ref) -> usize;
-        fn CFStringGetTypeID() -> usize;
-        fn CFRelease(r: Ref);
-    }
-    let Ok(name) = CString::new(dev.trim_start_matches("/dev/")) else { return false };
-    unsafe {
-        let session = DASessionCreate(std::ptr::null());
-        if session.is_null() { return false; }
-        let disk = DADiskCreateFromBSDName(std::ptr::null(), session, name.as_ptr());
-        let desc = if disk.is_null() { std::ptr::null() } else { DADiskCopyDescription(disk) };
-        let mut buf = [0 as c_char; 64];
-        let model = if desc.is_null() { std::ptr::null() } else { CFDictionaryGetValue(desc, kDADiskDescriptionDeviceModelKey) };
-        let image = !model.is_null() && CFGetTypeID(model) == CFStringGetTypeID() && CFStringGetCString(model, buf.as_mut_ptr(), 64, 0x0800_0100)
-            && std::ffi::CStr::from_ptr(buf.as_ptr()).to_bytes() == b"Disk Image";
-        for r in [desc, disk, session] { if !r.is_null() { CFRelease(r); } }
-        image
-    }
+}
+
+impl Drop for Da {
+    fn drop(&mut self) { if let Some(&s) = self.0.get() { if !s.is_null() { unsafe { CFRelease(s) } } } }
 }
 
 /// A volume's own share of its container: statfs only knows the container's total
@@ -1545,7 +1597,22 @@ mod tests {
         assert!(browsable(&m("/", "apfs", local | ro)), "the sealed startup disk is read-only too");
         let kept: Vec<&str> = all.iter().filter(|x| browsable(x)).map(|x| x.path.as_str()).collect();
         assert_eq!(kept, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/Prizm", "/Volumes/NTFS"], "read-only images and NFS stay, nobrowse and cryptexes go");
-        assert!(!disk_image("/dev/no-such-disk"));
+        // the picker: nobrowse physical disks under /Volumes come back; images, Time Machine and nobrowse network mounts never do
+        let (none, usb, image) = (Device::default(), Device::from_da("", "USB", Some(false)), Device::from_da("Disk Image", "", Some(false)));
+        assert!(Device::from_da("", "Virtual Interface", Some(false)).image && Device::from_da("", "Disk Image", None).image);
+        assert!(Device::from_da("", "PCI-Express", Some(false)).external, "a Thunderbolt NVMe enclosure is external");
+        assert!(!Device::from_da("", "SATA", Some(true)).external && !Device::from_da("", "USB", None).external);
+        assert!(!listed(&m("/Volumes/Work", "apfs", local), "/dev/disk7s1", image), "a writable dmg or sparsebundle is an image");
+        assert!(!candidate(&m("/System/Volumes/Data", "apfs", local), ""), "never asked outside /Volumes");
+        let dev = |x: &Mount| if x.path == "/Volumes/Prizm" || x.path.starts_with("/Volumes/dmg.") { image } else { none };
+        let picked: Vec<&str> = all.iter().filter(|x| listed(x, "", dev(x))).map(|x| x.path.as_str()).collect();
+        assert_eq!(picked, ["/", "/Volumes/Backup", "/Volumes/USB", "/Users/me/OrbStack", "/Volumes/NTFS"]);
+        assert!(listed(&m("/Volumes/Card", "exfat", local | hide), "/dev/disk5s1", usb), "a nobrowse USB disk shows");
+        assert!(!listed(&m("/Volumes/Card", "exfat", local | hide), "/dev/disk5s1", Device::from_da("", "SATA", Some(true))), "a nobrowse internal disk doesn't");
+        assert!(!listed(&m("/Volumes/Share", "smbfs", hide), "//nas/share", usb), "nobrowse network never");
+        assert!(!listed(&m("/Volumes/.timemachine/x/2024.backup", "apfs", local), "/dev/disk6s1", usb));
+        assert!(!listed(&m("/Volumes/Backups of Mac", "apfs", local), "com.apple.TimeMachine.2024@/dev/disk6s1", usb));
+        assert!(!Da::default().device("/dev/no-such-disk").image);
         assert_eq!(vol_of(&json!({ "volume": "/" })), "");
         assert_eq!(vol_of(&json!({})), "");
         assert!(mounted_at("/") && !mounted_at("/usr") && !mounted_at("/no/such/disk"));

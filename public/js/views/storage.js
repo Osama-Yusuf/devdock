@@ -38,21 +38,24 @@
     }
   }
   // the disk picker: every listed disk with its kind and free/total, shown even with one disk
-  const VOL_KIND = { startup: 'Internal', internal: 'Internal', external: 'External', network: 'Network' };
-  const volKind = v => v.kind === 'network' ? 'network' : v.boot || v.internal || v.kind === 'startup' || v.kind === 'internal' ? 'internal' : 'external';
-  const volOptions = (list, current, fmt, esc) => (list.length ? list : [{ name: 'Macintosh HD', path: '/', boot: true }]).map(v =>
-    `<option value="${esc(v.path)}"${v.path === current ? ' selected' : ''}>${esc(v.name)} · ${VOL_KIND[volKind(v)]}${v.total ? ` · ${fmt(v.free)} free of ${fmt(v.total)}` : ''}</option>`).join('');
+  const VOL_KIND = { startup: 'Internal', internal: 'Internal', external: 'External', removable: 'Removable', network: 'Network' };
+  const volKind = v => v.removable ? 'removable' : v.kind || (v.boot ? 'startup' : 'external');
+  const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext' })[volKind(v)] || 'disk';
+  const volOptions = (list, current, fmt, esc, root) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
+    `<option value="${esc(v.path)}"${v.path === current ? ' selected' : ''}>${esc(v.name)} · ${VOL_KIND[volKind(v)] || 'External'}${v.total ? ` · ${fmt(v.free)} free of ${fmt(v.total)}` : ''}</option>`).join('');
+  const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
   // snapshots and purgeable space as their own lines; anything estimated says "about"
   function systemLines(s, fmt) {
     const snap = s.hidden?.snapshots || {}, lines = [];
     lines.push({ key: 'snapshots', title: 'Time Machine local snapshots' + (snap.count == null ? '' : ` (${snap.count})`),
-      size: snap.measured ? 'about ' + fmt(snap.measuredBytes) : snap.count === 0 ? fmt(0) : 'Size unknown' });
-    if (s.disk?.purgeable > 0) lines.push({ key: 'purgeable', title: 'Purgeable space', size: 'about ' + fmt(s.disk.purgeable) });
+      size: snap.measured ? about(snap.measuredBytes, fmt) : snap.count === 0 ? fmt(0) : 'Size unknown' });
+    if (s.disk?.purgeable > 0) lines.push({ key: 'purgeable', title: 'Purgeable space', size: about(s.disk.purgeable, fmt) });
     return lines;
   }
   // folders skipped without Full Disk Access: a count, never a silent 0
-  const accessCount = s => s.fda === false ? s.hidden?.folders?.home?.count || 0 : 0;
-  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, systemLines, accessCount }); return; }
+  // hidden after "Not now", and after Grant until the next scan
+  const accessCount = (s, choice) => s.fda !== false || choice === '1' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
+  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, volIcon, systemLines, accessCount }); return; }
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
@@ -649,7 +652,7 @@
     else if (act === 'review') review();
     else if (act === 'hidden') toggleHidden();
     else if (act === 'thinSnapshots') thinSnapshots();
-    else if (act === 'fda') { sourceAction('storage', 'fda'); try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
+    else if (act === 'fda') { sourceAction('storage', 'fda'); try { localStorage.setItem('devdock:storage-fda', 'grant:' + S().scan?.at); } catch {} paintNotes(); paintHero(); }
     else if (act === 'fdaNo') { try { localStorage.setItem('devdock:storage-fda', '1'); } catch {} paintNotes(); }
   }
 
@@ -698,7 +701,7 @@
     const folder = (key, title, detail, action) => {
       const group = h.folders?.[key];
       const paths = (group?.paths || []).map(p => `<code>${esc(tilde(p))}</code>`).join(' · ');
-      const size = group?.measured ? 'about ' + fmt(group.measuredBytes) : group?.count === 0 ? fmt(0) : 'Unmeasured';
+      const size = group?.measured ? about(group.measuredBytes, fmt) : group?.count === 0 ? fmt(0) : 'Unmeasured';
       const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}.${share(group)} ` : '';
       return row(title, size,
         (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action);
@@ -717,7 +720,7 @@
         : row(l.title, l.size, 'Reported by macOS: space it frees by itself when needed. It can overlap the snapshots above and files, and is already counted in disk usage.')).join('')
       + folder('users', 'Other users’ home folders', 'Each account controls access to its files.')
       + folder('system', 'System-only folders', 'macOS restricts access to these folders.')
-      + row('Other system data', 'about ' + fmt(h.other), 'Remaining Data volume usage: unmeasured folders and snapshots, filesystem overhead, and changes since the scan.');
+      + row('Other system data', about(h.other, fmt), 'Remaining Data volume usage: unmeasured folders and snapshots, filesystem overhead, and changes since the scan.');
   }
 
   // the disk as one ring: macOS, your files, swap, purgeable, free
@@ -727,10 +730,12 @@
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
-    const opts = volOptions(vols, vol || '/', fmt, esc);
+    const opts = volOptions(vols, vol || '/', fmt, esc, rootName());
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
-    const cur = vols.find(v => v.path === (vol || '/')) || { boot: true };
-    view.querySelector('#stVolIcon').html = I[volKind(cur) === 'network' ? 'net' : volKind(cur) === 'external' ? 'ext' : 'disk'];
+    const icon = volIcon(vols.find(v => v.path === (vol || '/')) || { boot: true }), iconEl = view.querySelector('#stVolIcon');
+    if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.html = I[icon]; }
+    let fdaChoice = null; try { fdaChoice = localStorage.getItem('devdock:storage-fda'); } catch {}
+    const needFda = accessCount(s, fdaChoice);
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],
       [vol ? 'Used' : 'Your files', files, 'url(#stGrad)'],
@@ -752,8 +757,8 @@
       const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b>`;
       return n === 'Hidden by macOS' && s.hidden ? `<button ${disclosure}>${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
-      + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>about ${fmt(d.purgeable)}</b></span>` : '')
-      + (accessCount(s) ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${accessCount(s)} folder${accessCount(s) === 1 ? '' : 's'} need Full Disk Access<b>Grant</b></button>` : '');
+      + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
+      + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} need Full Disk Access<b>Grant</b></button>` : '');
     const details = view.querySelector('#stHiddenDetails');
     details.hidden = !hiddenOpen || !s.hidden || !(hidden || snapshotNote);
     details.html = details.hidden ? '' : hiddenRows(s);

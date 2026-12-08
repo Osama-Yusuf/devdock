@@ -1657,7 +1657,7 @@ test('Storage volume picker: shown with one disk, boot-only panes hide on anothe
   assert.doesNotMatch(picker.dataset.opts, /Backup/, 'a render alone does not ask for the disks again');
   picker.dispatchEvent({ type: 'focus' }); // opening the picker does
   await settle();
-  assert.match(picker.dataset.opts, /Backup · External/);
+  assert.match(picker.dataset.opts, /Backup · Removable/);
   const asked = [];
   const real = context.sourceAction;
   let late;

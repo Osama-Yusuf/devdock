@@ -906,6 +906,8 @@
     .sessions-table th:nth-child(7) { width: 90px; }
     .sessions-table th:nth-child(8) { width: 56px; }
     .jobs-table th:nth-child(1) { width: 260px; }
+    .jobs-table .job-sub { display: block; font-size: 0.72rem; color: var(--text-dim); font-family: var(--mono); }
+    .jobs-table .job-origin { font-size: 0.66rem; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
     .jobs-table th:nth-child(2) { width: 110px; }
     .jobs-table th:nth-child(3) { width: 220px; }
     .jobs-table th:nth-child(4) { width: 100px; }

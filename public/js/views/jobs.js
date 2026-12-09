@@ -921,9 +921,9 @@
   }
 
   function rowHTML(j, n) {
-    const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash;
+    const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash, main = j.name || j.label;
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}${hi ? ' job-flash' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
-      <td class="col-name"><span class="trunc" title="${esc(j.label)}">${esc(j.label)}</span></td>
+      <td class="col-name"><span class="trunc" title="${esc(main)}">${esc(main)}${j.origin ? ` <span class="chip job-origin">${esc(j.origin)}</span>` : ''}</span>${main !== j.label ? `<span class="trunc job-sub" title="${esc(j.label)}">${esc(j.label)}</span>` : ''}</td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
       <td>${status(j)}</td>
@@ -938,7 +938,7 @@
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
-      && (!q || [j.label, j.program, j.path, schedule(j.schedule, j.scope)].join(' ').toLowerCase().includes(q)));
+      && (!q || [j.name, j.origin, j.label, j.program, j.path, schedule(j.schedule, j.scope)].join(' ').toLowerCase().includes(q)));
     document.getElementById('viewStats').html = all ? `
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
       <div class="stat"><span class="stat-value">${all.filter(j => j.pid).length}</span><span class="stat-label">running</span></div>

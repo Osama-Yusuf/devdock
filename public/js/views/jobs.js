@@ -2,6 +2,7 @@
 // A row opens to show `launchctl print` and the tail of its logs. Your own LaunchAgents and
 // crontab lines can be created, edited, enabled or disabled, run and deleted from a small form.
 (function () {
+  const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const pad = n => String(n).padStart(2, '0');
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -992,7 +993,7 @@
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
       ${running ? `<div class="stat"><span class="status-dot running"></span><span class="stat-value">${running}</span><span class="stat-label">running</span></div>` : ''}
       ${broken ? `<div class="stat stat-bad"><span class="status-dot bad"></span><span class="stat-value">${broken}</span><span class="stat-label">failed</span></div>` : ''}` : '';
-    document.getElementById('viewTools').html = all ? '<button class="btn-primary madd-icon" title="New job" aria-label="New job" onclick="DevDockViews.jobs.create()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>' : '';
+    document.getElementById('viewTools').html = all ? '<button class="btn-primary madd-icon" title="New job" aria-label="New job" onclick="DevDockViews.jobs.create()">' + svg('<path d="M12 5v14M5 12h14"/>', 14) + '</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
       ${hidden.control('jobs', '', (inScope || []).map(hideKey))}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;

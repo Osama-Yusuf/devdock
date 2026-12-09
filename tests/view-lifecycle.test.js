@@ -1837,7 +1837,9 @@ test('Storage Scan a folder keeps the startup disk and listed disks in the picke
     document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
     await settle(); await settle();
     assert.equal(pick.value, '/', 'back on the startup disk');
-    assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'the map comes from the startup disk');
+    const trees = asked.filter(([a]) => a === 'tree');
+    assert.ok(trees.length, 'the startup disk is asked for its tree');
+    assert.ok(trees.at(-1)[1] == null, 'the map comes from the startup disk');
   }
 });
 

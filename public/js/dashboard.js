@@ -577,6 +577,27 @@
         pill.innerHTML = `${runtimeIconHTML(rt, color, runtimeDefs[rt]?.icon, 12)}<span class="pill-count">${count}</span>`;
         runtimePills.appendChild(pill);
       });
+      const more = document.createElement('span');
+      more.className = 'runtime-pill runtime-more';
+      runtimePills.appendChild(more);
+      fitRuntimePills();
+    }
+
+    // Show the pills that keep the Ports header on one line; the rest fold into "+N". Narrow windows still wrap.
+    function fitRuntimePills() {
+      const row = runtimePills.parentElement, more = runtimePills.querySelector('.runtime-more');
+      if (!more) return;
+      const pills = [...runtimePills.children].filter(p => p !== more);
+      const oneLine = () => row.offsetHeight <= row.firstElementChild.offsetHeight + 12;
+      pills.forEach(p => { p.hidden = false; });
+      more.hidden = true;
+      let shown = pills.length;
+      while (shown > 0 && !oneLine()) {
+        pills[--shown].hidden = true;
+        more.hidden = false;
+        more.textContent = `+${pills.length - shown}`;
+        more.title = pills.slice(shown).map(p => p.title).join('\n');
+      }
     }
 
     // ── Render (reconciliation — only patch what changed) ─────────────
@@ -1326,7 +1347,7 @@
       const h = Math.round(header.offsetHeight);
       if (h !== navHeight) document.documentElement.style.setProperty('--nav-height', (navHeight = h) + 'px');
     }
-    new ResizeObserver(setNavHeight).observe(header, { box: 'border-box' });
+    new ResizeObserver(() => { fitRuntimePills(); setNavHeight(); }).observe(header, { box: 'border-box' }); // the header resizes whenever the Ports row would wrap
     header.addEventListener('transitionend', e => { if (e.target === header) setNavHeight(); });
     new IntersectionObserver(([entry]) => {
       header.classList.toggle('is-scrolled', !entry.isIntersecting);

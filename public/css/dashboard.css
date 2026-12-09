@@ -173,17 +173,14 @@
     .stat-value { font-size: 1.3rem; font-weight: 600; }
     .stat-label { font-size: 0.8rem; color: var(--text-muted); }
     /* Header metrics: one quiet row, number + muted label, hairline dividers; a dot only where state matters */
-    /* Dividers sit in the 14px gap; clip-path hides the one left of each line's first item, so wrapped rows stay clean */
-    .card-header .stats-left { column-gap: 14px; row-gap: 6px; clip-path: inset(-4px -4px -4px 0); }
+    /* Header metrics: one quiet row, number + muted label, a hairline centred in the gap between metrics */
+    .card-header .stats-left { --stat-gap: 14px; column-gap: var(--stat-gap); row-gap: 6px; }
     .card-header .stat { position: relative; align-items: center; gap: 5px; font-size: 0.8rem; line-height: 1; }
-    .card-header .stat::before { content: ''; position: absolute; left: -7.5px; top: 50%; height: 12px; margin-top: -6px; border-left: 1px solid var(--border); }
+    .card-header .stat:not(:first-child)::before { content: ''; position: absolute; left: calc(var(--stat-gap) / -2); top: 50%; height: 12px; margin-top: -6px; border-left: 1px solid var(--border); }
     .card-header .stat-value { font-size: inherit; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
     .card-header .stat-label { font-size: inherit; color: var(--text-muted); }
-    :is(.stat-ok, .stat-bad, .stat-working, .stat-needs-you) .stat-value::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: currentColor; }
-    /* Ports: one line; runtime pills that don't fit drop out whole instead of wrapping the header */
-    .card-header .stats-left[data-view="servers"] { flex-wrap: nowrap; }
-    .card-header .stats-left[data-view="servers"] > * { flex-shrink: 0; }
-    .card-header .stats-left[data-view="servers"] > .runtime-pills { flex-shrink: 1; min-width: 0; max-height: 22px; overflow: hidden; order: 1; }
+    .card-header .stat .status-dot { margin-right: 1px; }
+    .runtime-more { color: var(--text-muted); border: 1px solid var(--border); }
 
     .runtime-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
@@ -1644,11 +1641,14 @@
     .ast-idle { color: var(--text-dim); }
     html[data-theme="light"] .ast-working { color: #2563eb; }
     html[data-theme="light"] .ast-needs-you { color: #b45309; }
-    .stat-needs-you .stat-value::before { color: var(--yellow); }
-    .stat-working .stat-value::before { color: var(--accent); }
-    .stat-ok .stat-value::before { color: var(--green); }
-    .stat-bad .stat-value::before { color: var(--red); }
+    .status-dot.warn { background: var(--yellow); }
+    .status-dot.bad { background: var(--red); }
+    .status-dot.working { background: var(--accent); }
+    html[data-theme="light"] .status-dot.warn { background: #b45309; }
+    html[data-theme="light"] .status-dot.bad { background: #b91c1c; }
+    html[data-theme="light"] .status-dot.working { background: #2563eb; }
     .stat-bad .stat-value { color: var(--red); }
+    html[data-theme="light"] .stat-bad .stat-value { color: #b91c1c; }
     @keyframes astPulse { 50% { opacity: .45; } }
 
     /* ── Agents tab ───────────────────────────────────────────────── */

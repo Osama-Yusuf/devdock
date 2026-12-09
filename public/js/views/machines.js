@@ -128,7 +128,7 @@
     if (openId && !m) { DevDockViews.machines.panel?.close(); openId = null; }
     const regions = Live.regions();
     document.getElementById('viewStats').html = !openId && list.length
-      ? `<div class="stat${on ? ' stat-ok' : ''}"><span class="stat-value">${on}/${list.length}</span><span class="stat-label">online</span></div>` : '';
+      ? `<div class="stat"><span class="status-dot ${on === list.length ? 'running' : 'warn'}"></span><span class="stat-value">${on}/${list.length}</span><span class="stat-label">online</span></div>` : '';
     document.getElementById('viewTools').html = openId ? '' : `<button class="btn-primary madd-icon" title="Add machine" aria-label="Add machine" onclick="DevDockViews.machines.openAdd()">${ICON.plus}</button>`;
     if (adding) renderAdd();
     if (m) {

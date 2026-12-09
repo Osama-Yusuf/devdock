@@ -981,8 +981,8 @@
     const running = (all || []).filter(j => j.pid).length, broken = (all || []).filter(failed).length;
     document.getElementById('viewStats').html = all ? `
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
-      ${running ? `<div class="stat stat-ok"><span class="stat-value">${running}</span><span class="stat-label">running</span></div>` : ''}
-      ${broken ? `<div class="stat stat-bad"><span class="stat-value">${broken}</span><span class="stat-label">failed</span></div>` : ''}` : '';
+      ${running ? `<div class="stat"><span class="status-dot running"></span><span class="stat-value">${running}</span><span class="stat-label">running</span></div>` : ''}
+      ${broken ? `<div class="stat stat-bad"><span class="status-dot bad"></span><span class="stat-value">${broken}</span><span class="stat-label">failed</span></div>` : ''}` : '';
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>

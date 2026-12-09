@@ -71,16 +71,15 @@
  const k8sStopped = () => DevDock.sourceData.containers.containers.filter(c => c.k8s && stopped(c)).length;
   const stopped = c => !['running', 'paused', 'restarting'].includes(c.state);
 
-  const { rowMenu: menu, shq, hidden } = DevDockRow; // js/rowmenu.js
-  // a pod's workload: web-5d8f9c7b6-x2k4q and its restarts are all "web" (Deployment, DaemonSet, Job pods)
-  const workload = pod => pod.replace(/-[a-z0-9]{6,10}-[a-z0-9]{5}$/, '').replace(/-[a-z0-9]{5}$/, '');
+  const { rowMenu: menu, shq, hidden, k8sWho } = DevDockRow; // js/rowmenu.js
   // what Hide remembers a row by: names, not ids, so it stays hidden when recreated. Images by their
   // first repo:tag (a re-pull of the same tag stays hidden), a dangling one by its id
   const HIDE = {
-    containers: c => c.k8s ? `k8s:${c.k8s.namespace}/${workload(c.k8s.pod)}/${c.k8s.container}` : c.name,
+    // a k8s container: its pod's identity as Kubernetes mode keys it (Docker's labels carry no owner, so the pod)
+    containers: c => c.k8s?.pod && c.k8s.namespace ? `k8s:${c.k8s.namespace}/${k8sWho({ name: c.k8s.pod })}/${c.k8s.container}` : c.name,
     stacks: s => s.name, images: i => i.tags[0] || i.id, volumes: v => v.name,
   };
-  const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${workload(c.k8s.pod)}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
+  const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${c.k8s.pod}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
   // what a docker prune of each kind takes that you hid: the button and its confirm say so
   const PRUNES = { containers: ['containers', c => stopped(c)], dangling: ['images', i => !i.containers && !i.tags.length], images: ['images', i => !i.containers], volumes: ['volumes', v => !v.containers] };
   const hiddenIn = kinds => { const d = DevDock.sourceData.containers; return d ? kinds.reduce((n, k) => { const p = PRUNES[k]; if (!p) return n; const m = hidden.map(`containers:${p[0]}`); return n + d[p[0]].filter(x => p[1](x) && HIDE[p[0]](x) in m).length; }, 0) : 0; };
@@ -431,28 +430,22 @@
   const EMPTY_ICON = svg('<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><polyline points="3 8 12 13 21 8"/>', 22);
   const strip = h => String(h).replace(/<[^>]*>/g, '');
   // each row as rendered: search matches what's on screen, not the raw fields
-  const prep = (t, r, n) => ({ r, sub: SUB[t]?.(r), tds: KCOLS[t].map(([, f]) => f(r)), menu: kMenu(t, r, page, n) });
+  const prep = (t, r, n) => { const hk = k8sHideKey(t, r, page); return { r, hk, sub: SUB[t]?.(r), tds: KCOLS[t].map(([, f]) => f(r)), menu: kMenu(t, r, page, n, hk) }; };
   // ⋯ on each row: read-only, the commands pinned to the context and namespace the rows came from
   const kubectlFor = (t, at) => `kubectl --context ${shq(at.context)}${t === 'nodes' ? '' : ` -n ${shq(at.namespace)}`}`;
   const KIND1 = { pods: 'pod', deployments: 'deployment', statefulsets: 'statefulset', daemonsets: 'daemonset', jobs: 'job', cronjobs: 'cronjob', services: 'service', ingresses: 'ingress', configmaps: 'configmap', secrets: 'secret', nodes: 'node', events: 'event' };
   const copyBtn = (v, what, text, cls = '') => `<button${cls ? ` class="${cls}"` : ''} onclick="copyText(this.dataset.v, '${what}')" data-v="${esc(v)}">${ICON.copy}${text}</button>`;
-  const kMenu = (t, r, at, n) => `<td class="actions-cell" style="text-align:right;">${menu(`k8s-${n}`, [
+  const kMenu = (t, r, at, n, hk) => `<td class="actions-cell" style="text-align:right;">${menu(`k8s-${n}`, [
     copyBtn(r.name, 'Name', 'Copy name'),
     at?.context && copyBtn(`${kubectlFor(t, at)} describe ${shq(`${KIND1[t] || t}/${r.name}`)}`, 'kubectl command', 'Copy describe command'),
     `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'describe')" data-v="${esc(r.name)}">${ICON.file}Describe</button>`,
     t === 'pods' && `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'logs')" data-v="${esc(r.name)}">${ICON.list}Logs</button>`,
     t === 'pods' && at?.context && !DevDock.sourceData.k8s?.demo && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
-    at && hidden.item('k8s', k8sHideKey(t, r, at), `${k8sWho(t, r)}${t === 'nodes' ? '' : ` · ${at.namespace}`}`),
+    hk && hidden.item('k8s', hk, `${hk.slice(k8sScope(t, at).length)}${t === 'nodes' ? '' : ` · ${at.namespace}`}`),
   ])}</td>`;
-  // a pod is hidden by its workload, so its restarts stay hidden: a ReplicaSet's Deployment, else its owner;
-  // a pod nothing owns (or a StatefulSet's, already stable) by its name
-  const k8sWho = (t, r) => {
-    if (t !== 'pods' || !r.owner) return `${KIND1[t] || t}/${r.name}`;
-    const [k, n] = r.owner.split('/');
-    return k === 'ReplicaSet' ? `deployment/${n.replace(/-[a-z0-9]{6,10}$/, '')}` : k === 'StatefulSet' ? `pod/${r.name}` : `${k.toLowerCase()}/${n}`;
-  };
+  // a pod by its owner (js/rowmenu.js k8sWho), so its restarts stay hidden; anything else by its name
   const k8sScope = (t, at) => `${at.context}/${t === 'nodes' ? '' : at.namespace}/${t}/`;
-  const k8sHideKey = (t, r, at) => k8sScope(t, at) + k8sWho(t, r);
+  const k8sHideKey = (t, r, at) => at?.context ? k8sScope(t, at) + (t === 'pods' ? k8sWho(r) : `${KIND1[t] || t}/${r.name}`) : null;
   const kTable = (t, rows, key, none) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map(({ r, sub, tds, menu }) =>
     `<tr class="k8s-row" data-key="${esc(key + r.name)}" data-kname="${esc(r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${menu}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
@@ -506,13 +499,13 @@
       ${k.contexts?.length ? searchSelect('context', 'Context', k.context, '', 'c') : ''}
       ${k.context ? searchSelect('namespace', 'Namespace', k.namespace, k.nsError, 'n') : ''}
       ${c?.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
-      ${k.context ? hidden.control('k8s', k8sScope(kind, page)) : ''}
+      <span class="k8s-hidden">${k.context ? hidden.control('k8s', k8sScope(kind, page)) : ''}</span>
       <span class="k8s-right">${c ? `<span class="subbar-count k8s-at" title="${new Date(c.at).toLocaleString()}">Updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}
       <button class="icon-btn k8s-refresh ${pending ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
       ${k.context ? tabsHtml() : ''}`;
     // an open picker stays as it is: only the table below it changes
     const keep = ss && view.querySelector?.('.k8s-body');
-    const show = body => { if (keep) keep.html = body; else view.html = `${bar}<div class="k8s-body" aria-live="polite">${body}</div>`; };
+    const show = body => { if (keep) { keep.html = body; const h = view.querySelector('.k8s-hidden'); if (h && k.context) h.html = hidden.control('k8s', k8sScope(kind, page)); } else view.html = `${bar}<div class="k8s-body" aria-live="polite">${body}</div>`; };
     if (cfgFail && !c) { setViewResult(0, 0); return show(errCard(cfgFail)); }
     if (k.fail && !k.contexts?.length && !c) { setViewResult(0, 0); return show(errCard(k.fail)); }
     if (!c) return show(skeleton());
@@ -520,9 +513,7 @@
     const q = searchInput.value.trim().toLowerCase();
     c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
     const scope = k8sScope(kind, page);
-    // a fresh, complete list: hides for rows that are gone go too
-    if (!c.fail && !c.truncated) hidden.prune('k8s', c.rows.map(r => k8sHideKey(kind, r, page)), scope);
-    const hid = hidden.map('k8s'), shown = c.prepped.filter(p => !(k8sHideKey(kind, p.r, page) in hid));
+    const hid = hidden.map('k8s'), shown = c.prepped.filter(p => !(p.hk in hid));
     const rows = shown.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, shown.length);
     if (!shown.length && c.rows.length) return show(hidden.empty('k8s', c.rows.length, scope));
@@ -547,8 +538,6 @@
         hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] }));
       return;
     }
-    const raw = DevDock.sourceData.containers;
-    for (const t of Object.keys(HIDE)) if (raw[t]) hidden.prune(`containers:${t}`, raw[t].map(HIDE[t]));
     const r = d.reclaimable;
     stats.html = `
       <div class="stat"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
@@ -719,7 +708,15 @@
 
   // ── selection (js/selection.js): what a row is, and what can be done to many ──
   // Keys carry the kind, so a selection can span sub-tabs: c:<id>, i:<id>, v:<name>
+  // hidden rows are never picked: selection drops them, bulk actions never see them
+  const SCOPES = { c: 'containers', i: 'images', v: 'volumes', s: 'stacks' };
   function pick(key) {
+    const p = pickAny(key), t = SCOPES[key[0]];
+    if (!p) return null;
+    const hid = key.startsWith('k8s:') ? hidden.has('k8s', k8sHideKey(kind, p.raw, page)) : t && p.raw && hidden.has(`containers:${t}`, HIDE[t](p.raw));
+    return hid ? null : p;
+  }
+  function pickAny(key) {
     const k = kv();
     if (key.startsWith('k8s:')) {
       const pre = `k8s:${cacheKey(kind)}`, c = cur();

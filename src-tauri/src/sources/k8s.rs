@@ -89,6 +89,8 @@ pub fn pod(p: &Value) -> Value {
         "name": p["metadata"]["name"], "phase": phase, "ready": format!("{ready}/{total}"),
         "restarts": st.iter().chain(list("initContainerStatuses").iter()).filter_map(|c| c["restartCount"].as_u64()).sum::<u64>(),
         "node": p["spec"]["nodeName"], "age": when(p), "owner": owner,
+        // what a ReplicaSet appends to its Deployment's name: Hide strips exactly this (js/rowmenu.js k8sWho)
+        "hash": p["metadata"]["labels"]["pod-template-hash"],
     })
 }
 
@@ -591,7 +593,7 @@ mod tests {
           {"kind":"Deployment","metadata":{"name":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":3},"status":{"readyReplicas":2,"updatedReplicas":3,"availableReplicas":2}}]}"#).unwrap();
         let items = v["items"].as_array().unwrap();
         let t = json!({ "pods": items.iter().filter(|i| i["kind"] == "Pod").map(pod).collect::<Vec<_>>(), "deployments": [deployment(&items[2])] });
-        assert_eq!(t["pods"][0], json!({ "name": "web-1", "phase": "CrashLoopBackOff", "ready": "1/2", "restarts": 3, "node": "n1", "age": "2026-01-01T00:00:00Z", "owner": "ReplicaSet/web-5d" }));
+        assert_eq!(t["pods"][0], json!({ "name": "web-1", "phase": "CrashLoopBackOff", "ready": "1/2", "restarts": 3, "node": "n1", "age": "2026-01-01T00:00:00Z", "owner": "ReplicaSet/web-5d", "hash": null }));
         assert_eq!((t["pods"][1]["phase"].clone(), t["pods"][1]["ready"].clone(), t["pods"][1]["owner"].clone()), (json!("Terminating"), json!("0/1"), Value::Null));
         assert_eq!(t["deployments"][0], json!({ "name": "web", "ready": 2, "desired": 3, "updated": 3, "available": 2, "age": "2026-01-01T00:00:00Z" }));
         let p = |s: &str| pod(&serde_json::from_str(s).unwrap())["phase"].clone();

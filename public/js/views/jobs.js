@@ -979,8 +979,7 @@
   function render() {
     if (DevDock.tab !== 'jobs') return;
     const raw = DevDock.sourceData.jobs?.jobs;
-    if (raw) hidden.prune('jobs', raw.map(hideKey)); // jobs that are gone don't stay hidden
-    const all = raw && hidden.drop('jobs', scoped(raw, showSystem), hideKey);
+    const inScope = raw && scoped(raw, showSystem), all = raw && hidden.drop('jobs', inScope, hideKey);
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
@@ -1001,7 +1000,7 @@
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
       : !all ? skeleton() : q ? emptyMatch('jobs')
-      : !all.length && hidden.count('jobs') ? hidden.empty('jobs', hidden.count('jobs'))
+      : !all.length && inScope.length ? hidden.empty('jobs', inScope.length)
       : emptyHero({ title: 'No scheduled jobs here', text: 'launchd agents and daemons and your crontab show up here, with when they run and their logs.' }));
   }
 
@@ -1031,7 +1030,7 @@
   // ── selection (js/selection.js) ──
   function pick(key) {
     const j = data().find(x => x.id === key);
-    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
+    return j && !hidden.has('jobs', hideKey(j)) && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
   }
   // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
   // (crontab ids are line positions: the server rewrites all of them in one go)

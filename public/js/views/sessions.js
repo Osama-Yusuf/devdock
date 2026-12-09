@@ -87,7 +87,6 @@
 
     document.getElementById('viewStats').html = `
       <div class="stat"><span class="stat-value">${d.sessions.length}</span><span class="stat-label">sessions</span></div>
-      <div class="stat"><span class="stat-value">${d.sessions.filter(s => s.attached).length}</span><span class="stat-label">attached</span></div>
       <div class="stat"><span class="stat-value">${idle.length}</span><span class="stat-label">idle</span></div>
       ${['working', 'needs-you'].map(k => { const n = d.sessions.filter(s => s.agentState?.status === k).length; return n ? `<div class="stat stat-${k}"><span class="stat-value">${n}</span><span class="stat-label">${k === 'working' ? 'working' : 'need you'}</span></div>` : ''; }).join('')}`;
     // Searching: act on what matched, like Servers' "Kill N matching"; otherwise offer the idle ones

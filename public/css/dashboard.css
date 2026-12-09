@@ -172,6 +172,14 @@
     .stat { display: flex; align-items: baseline; gap: 6px; }
     .stat-value { font-size: 1.3rem; font-weight: 600; }
     .stat-label { font-size: 0.8rem; color: var(--text-muted); }
+    /* Header metrics: one quiet row, number + muted label, hairline dividers; a dot only where state matters */
+    #viewStats { gap: 0; row-gap: 6px; }
+    .card-header .stat { align-items: center; gap: 5px; padding-inline: 12px; font-size: 0.8rem; line-height: 1; }
+    .card-header .stat:first-child { padding-left: 0; }
+    .card-header .stat + .stat { border-left: 1px solid var(--border); }
+    .card-header .stat-value { font-size: inherit; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+    .card-header .stat-label { font-size: inherit; color: var(--text-dim); }
+    .card-header .stat[class*="stat-"] .stat-value::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: currentColor; }
 
     .runtime-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
@@ -1632,8 +1640,11 @@
     .ast-idle { color: var(--text-dim); }
     html[data-theme="light"] .ast-working { color: #2563eb; }
     html[data-theme="light"] .ast-needs-you { color: #b45309; }
-    .stat-needs-you .stat-value { color: #fbbf24; }
-    .stat-working .stat-value { color: #60a5fa; }
+    .stat-needs-you .stat-value::before { color: var(--yellow); }
+    .stat-working .stat-value::before { color: var(--accent); }
+    .stat-ok .stat-value::before { color: var(--green); }
+    .stat-bad .stat-value::before { color: var(--red); }
+    .stat-bad .stat-value { color: var(--red); }
     @keyframes astPulse { 50% { opacity: .45; } }
 
     /* ── Agents tab ───────────────────────────────────────────────── */

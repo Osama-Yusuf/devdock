@@ -980,8 +980,8 @@
       && (!q || [j.name, j.origin, j.label, j.program, j.path, schedule(j.schedule, j.scope)].join(' ').toLowerCase().includes(q)));
     document.getElementById('viewStats').html = all ? `
       <div class="stat"><span class="stat-value">${all.length}</span><span class="stat-label">jobs</span></div>
-      <div class="stat"><span class="stat-value">${all.filter(j => j.pid).length}</span><span class="stat-label">running</span></div>
-      <div class="stat"><span class="stat-value">${all.filter(failed).length}</span><span class="stat-label">failed</span></div>` : '';
+      ${all.some(j => j.pid) ? `<div class="stat stat-ok"><span class="stat-value">${all.filter(j => j.pid).length}</span><span class="stat-label">running</span></div>` : ''}
+      ${all.some(failed) ? `<div class="stat stat-bad"><span class="stat-value">${all.filter(failed).length}</span><span class="stat-label">failed</span></div>` : ''}` : '';
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>

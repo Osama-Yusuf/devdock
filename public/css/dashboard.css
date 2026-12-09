@@ -2933,13 +2933,11 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
 
     /* Jobs: new/edit form */
     /* ── Job composer (js/views/jobs.js) ── */
-    .jc-ov { animation: jcFade .18s ease both; }
+    .jc-ov { animation: jcFade .18s ease both; background: rgba(0,0,0,.55); backdrop-filter: blur(6px); }
     .jc-ov.leave { animation: jcFade .16s ease reverse both; }
-    .jc-ov { background: rgba(0,0,0,.55); backdrop-filter: blur(6px); }
-    .jc { background: color-mix(in srgb, var(--bg-modal) 94%, var(--text)); border-color: color-mix(in srgb, var(--border) 70%, var(--text) 8%); box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent) inset, 0 30px 80px rgba(0,0,0,.45), 0 8px 24px rgba(0,0,0,.25); }
     html[data-theme="light"] .jc-ov { background: rgba(15,23,42,.32); }
     html[data-theme="light"] .jc { background: var(--bg-modal); box-shadow: 0 24px 64px rgba(15,23,42,.18), 0 4px 14px rgba(15,23,42,.08); }
-    .jc { position: relative; max-width: 620px; display: flex; flex-direction: column; gap: 0; padding: 22px 24px 18px; animation: jcIn .28s cubic-bezier(.2,1.1,.4,1) both; }
+    .jc { position: relative; max-width: 620px; display: flex; flex-direction: column; gap: 0; padding: 22px 24px 18px; background: color-mix(in srgb, var(--bg-modal) 94%, var(--text)); border-color: color-mix(in srgb, var(--border) 70%, var(--text) 8%); box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent) inset, 0 30px 80px rgba(0,0,0,.45), 0 8px 24px rgba(0,0,0,.25); animation: jcIn .28s cubic-bezier(.2,1.1,.4,1) both; }
     .jc.shake { animation: shake .35s ease; }
     @keyframes jcFade { from { opacity: 0; } }
     @keyframes jcIn { from { opacity: 0; transform: translateY(12px) scale(.98); } }
@@ -2966,8 +2964,8 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc-steps [aria-current] .jc-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
     .jc-why { font-size: .72rem; color: var(--text-dim); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .jc-why:empty { display: none; }
+    .jc .btn-primary { font-weight: 600; }
     .jc .btn-primary:disabled { opacity: .45; cursor: not-allowed; }
-    .jc-rv { display: flex; gap: 6px; }
     .jc-tpl-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .jc-cls { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
     .jc-cl { cursor: pointer; }
@@ -2987,8 +2985,8 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc-cs-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .jc-cs-name b { font-weight: 600; font-size: .86rem; color: var(--text); }
     .jc-cs-name small { font: .68rem var(--mono); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .jc-cs-row > span { color: var(--text-dim); font-size: .72rem; }
-    .jc-cs-row b { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .jc-cs-k { color: var(--text-dim); font-size: .72rem; }
+    .jc-cs-row > b { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .jc-cs-row b.code { font: .76rem var(--mono); }
     .jc-lead { font-size: .8rem; color: var(--text-muted); margin-bottom: 12px; }
     .jc-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 2px 2px 6px; }
@@ -3059,10 +3057,12 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc-schedbox { display: flex; flex-direction: column; gap: 6px; }
     .jc-sched { display: inline-flex; align-self: flex-start; padding: 3px; gap: 2px; border-radius: 10px; background: var(--bg-input); border: 1px solid var(--border-row); }
     .jc-sched label { position: relative; cursor: pointer; }
-    .jc-sched input { position: absolute; opacity: 0; pointer-events: none; }
+    .jc .jc-sched input { position: absolute; opacity: 0; pointer-events: none; }
     .jc-sched span { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px; border-radius: 7px; font: 500 .78rem var(--mono); color: var(--text-muted); transition: background .18s, color .18s, box-shadow .18s; }
     .jc-sched label:hover span { color: var(--text); }
     .jc-sched input:checked + span { background: var(--accent); color: #fff; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 35%, transparent); }
+    .jc-sched input:disabled + span { opacity: .4; cursor: not-allowed; }
+    .jc-sched-why:empty { display: none; }
     .jc-sched input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
     .jc-sched em { font-family: system-ui, sans-serif; font-style: normal; font-weight: 600; font-size: .6rem; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 999px; background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
     .jc-sched input:checked + span em { background: rgba(255,255,255,.2); color: #fff; }
@@ -3102,11 +3102,10 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc .modal-footer { align-items: center; margin-top: 12px; }
     .jc .modal-footer button { height: 32px; padding: 0 14px; border-radius: 8px; font-size: .8rem; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; transition: background .15s, color .15s, border-color .15s, filter .15s, transform .1s; }
     .jc .modal-footer button:active:not(:disabled) { transform: scale(.97); }
-    .jc .modal-footer .btn-primary { font-weight: 600; }
     .jc-ghost { border: 1px solid transparent; background: none; color: var(--text-muted); cursor: pointer; }
     .jc-ghost:hover { background: var(--bg-hover); color: var(--text); }
     .jc-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .jc-rv { padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--border-row); }
+    .jc-rv { display: flex; gap: 6px; padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--border-row); }
     .jc-sp { flex: 1; }
     .jc-pv[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
     .jc .job-form-err { color: var(--red); font-size: .76rem; min-height: 0; margin-top: 8px; }

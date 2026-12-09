@@ -360,9 +360,10 @@
   // the first step that isn't ready, or null when everything is
   const firstBad = (steps, s) => steps.find(k => stepError(k, s)) || null;
 
-  const SCHED_HINT = { launchd: 'Catches up on runs missed while the Mac slept.', cron: 'Skips runs missed while the Mac slept.' };
-  // dev.devdock.pnpm-prune → Pnpm prune
-  const niceName = l => { const t = String(l).replace(/^dev\.devdock\./, '').replace(/[-_.]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : '—'; };
+  const SCHED_HINT = { launchd: 'Catches up on runs missed while the Mac slept; cron skips them.', cron: 'Skips runs missed while the Mac slept; launchd catches them up.' };
+  // why a scheduler can't take this schedule ('' when it can): "cron can't run At login"
+  const schedWhy = (v, sch) => v.kind === 'keep' || toSchedule(v, sch) ? ''
+    : presetsFor(sch).includes(v.kind) ? `${sch} can't repeat every ${+v.n} ${v.kind}` : `${sch} can't run ${PRESETS.find(x => x[0] === v.kind)[1]}`;
 
   // ── The composer's markup; esc comes from dashboard.js, a plain one for tests ──
   const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -429,9 +430,9 @@
           <div class="jc-sum"><b class="jc-sum-t"></b><div class="jc-next"></div></div>
       </section>
       <section class="jc-step" data-s="review">
-        <div class="jc-card-sum"><div class="jc-cs-row"><span>Name</span><span class="jc-cs-name"><b class="jc-cs-nice"></b><small class="code jc-cs-label"></small></span></div><div class="jc-cs-row"><span>Runs</span><b class="code jc-cs-what"></b></div><div class="jc-cs-row"><span>When</span><b class="jc-cs-when"></b></div></div>
+        <div class="jc-card-sum"><div class="jc-cs-row"><span class="jc-cs-k">Name</span><span class="jc-cs-name"><b class="jc-cs-nice"></b><small class="code jc-cs-label"></small></span></div><div class="jc-cs-row"><span class="jc-cs-k">Runs</span><b class="code jc-cs-what"></b></div><div class="jc-cs-row"><span class="jc-cs-k">When</span><b class="jc-cs-when"></b></div></div>
         ${!edit && schedulers.includes('cron') ? `<div class="jc-schedbox"><span class="jc-h2">Scheduler</span><div class="jc-sched" role="radiogroup" aria-label="Scheduler">${['launchd', 'cron'].filter(x => schedulers.includes(x)).map(x => `<label><input type="radio" name="scheduler" value="${x}"${x === sched ? ' checked' : ''}><span>${x}${x === 'launchd' ? '<em>Recommended</em>' : ''}</span></label>`).join('')}</div>
-          <span class="job-hint jc-sched-hint"></span></div>` : ''}
+          <span class="job-hint jc-sched-hint"></span><span class="job-hint jc-sched-why"></span></div>` : ''}
         <details class="jc-more" data-for="launchd"><summary>More</summary><div class="jc-dbody">
           <label>Label<input name="label" class="code" required pattern="[A-Za-z0-9._\\-]+" placeholder="dev.devdock.backup" value="${esc(j?.kind === 'launchd' ? j.label : o.label || '')}"${edit ? ' disabled' : ''} spellcheck="false" autocomplete="off"><span class="jc-field-err"></span></label>
           <label class="jc-check-row"><input type="checkbox" name="runAtLoad"${p.runAtLoad ? ' checked' : ''}> Also run at login</label>
@@ -601,6 +602,7 @@
       const sec = f.querySelector(`[data-s="${k}"]`);
       const el = k === 'pick' ? sec.querySelector(`[data-tpl="${st.tpl}"]`) || sec.querySelector('.jc-card')
         : k === 'when' ? sec.querySelector('.jc-seg [aria-checked="true"]')
+        : k === 'review' ? f.querySelector('[data-create]')
         : [...sec.querySelectorAll('input:not([type=hidden]):not([disabled]), button')].find(x => x.offsetParent);
       (el || f).focus({ preventScroll: true });
     };
@@ -693,6 +695,13 @@
     }
     pvBtn.onclick = () => morph(() => { prev.hidden = !prev.hidden; pvBtn.setAttribute('aria-pressed', !prev.hidden); paintPreview(); });
 
+    // the friendly name the list will show, from the server's own rules
+    let nameN = 0;
+    const nameOf = debounce(async l => {
+      const n = ++nameN, r = l ? await sourceAction('jobs', 'name', { label: l }, () => {}) : null;
+      if (n === nameN && el.isConnected) f.querySelector('.jc-cs-nice').textContent = r?.name || '';
+    }, 150);
+
     function sync() {
       const sch = scheduler(), kind = f.kind.value;
       f.querySelectorAll('[data-for]').forEach(x => { x.hidden = sch !== x.dataset.for; });
@@ -700,7 +709,6 @@
       f.querySelectorAll('.jc-seg button').forEach(b => { if (b.dataset.k !== 'keep') b.hidden = !shown.includes(b.dataset.k); });
       if (kind !== 'keep' && !shown.includes(kind)) return setKind('daily');
       f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(kind); });
-      const hint = f.querySelector('.jc-sched-hint'); if (hint) hint.textContent = SCHED_HINT[sch];
       f.label.required = !j && sch === 'launchd';
       const v = vals(), tv = tplVals(v);
       f.querySelector('.jc-sum-t').textContent = kind === 'keep' ? `Keeps: ${schedule(j.schedule, j.scope)}` : summary(v);
@@ -718,9 +726,16 @@
       const s = state(v), k = f.dataset.step, why0 = k === 'review' ? '' : stepError(k, s);
       why.textContent = why0;
       nextBtn.disabled = !!why0;
-      const raw = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
-      f.querySelector('.jc-cs-nice').textContent = j?.name || (sch === 'cron' ? TEMPLATES[st.tpl || 'custom'].title : niceName(raw));
-      f.querySelector('.jc-cs-label').textContent = raw;
+      f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
+      if (sch === 'cron') f.querySelector('.jc-cs-nice').textContent = '';
+      else if (j) f.querySelector('.jc-cs-nice').textContent = j.name || '';
+      else nameOf(f.label.value.trim());
+      const hint = f.querySelector('.jc-sched-hint');
+      if (hint) {
+        hint.textContent = SCHED_HINT[sch];
+        const whys = [...f.querySelectorAll('[name=scheduler]')].map(r => { const w = schedWhy(v, r.value); r.disabled = !!w; r.parentElement.title = w; return w; });
+        f.querySelector('.jc-sched-why').textContent = whys.filter(Boolean).join('. ');
+      }
       const cw = f.querySelector('.jc-cs-what');
       if (isClean()) { cw.textContent = [...cleanersFor(pr).filter(c => tv.cleaners.includes(c.id)).map(c => c.name), ...(tv.cleaners.includes('folder') ? [`${tv.dir} (older than ${+tv.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
       else { cw.textContent = f.command.value || '—'; cw.title = ''; }
@@ -1018,7 +1033,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, tplPlan, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, tplPlan, STEPS, commandOf, presetsFor, schedWhy, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

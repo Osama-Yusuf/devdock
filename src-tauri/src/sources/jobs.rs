@@ -210,6 +210,9 @@ pub fn label_words(label: &str) -> (String, Option<String>) {
     (name, vendor)
 }
 
+/// What the list will call a new job with this label (a shell job: derive_name's label-only paths)
+pub fn label_name(label: &str) -> String { label.strip_prefix("dev.devdock.").map_or_else(|| label_words(label).0, |r| label_words(r).0) }
+
 fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }
 
 /// (friendly name, who made it) from what's on disk, no processes. `Err` carries the fallback when only
@@ -370,6 +373,7 @@ impl Jobs {
             "probe" => return Ok(self.probe(c)),
             "which" => return Ok(self.which(p)),
             "complete" => return Ok(if c.demo { json!({ "items": [] }) } else { self.complete(p) }),
+            "name" => return Ok(json!({ "name": label_name(p["label"].as_str().unwrap_or("")) })),
             "dryrun" => return tokio::task::block_in_place(|| self.dryrun(p, c.demo)),
             "pick" | "try" | "tryStop" | "log" if c.demo => return Err(ApiErr::new(403, "Disabled in demo mode")),
             "pick" => return self.pick(p).await,
@@ -1072,6 +1076,8 @@ mod tests {
         assert_eq!(derive_name("com.acme.report", "/usr/bin/python3", h, false, false, false), ok("Acme report", "Acme"));
         assert_eq!(label_words("atuin.daemon"), ("Atuin daemon".into(), Some("Atuin".into())));
         assert_eq!(label_words("local.backup"), ("Local backup".into(), None));
+        assert_eq!(label_name("dev.devdock.pnpm-prune"), "Pnpm prune");
+        assert_eq!(label_name("local.nightly_backup"), "Local nightly backup");
         let ids: HashSet<String> = ["com.x.app".to_string()].into();
         assert!(is_app(&json!({"Label": "com.x.app.helper", "ProgramArguments": ["/bin/sh", "/opt/x/run.sh"]}), h, &ids));
         assert!(is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "/Applications/X.app/Contents/run.sh"]}), h, &HashSet::new()));

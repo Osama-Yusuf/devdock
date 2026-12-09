@@ -299,3 +299,11 @@ test('picking each template plans its command without throwing', () => {
   assert.equal(J.tplPlan('git', { repo: '~/x' }, { cmdTouched: true }).command, undefined, 'a typed command stays');
   assert.deepEqual(J.tplPlan('clean', { cleaners: ['npm', 'folder'] }), { clean: true, folder: true });
 });
+
+test('a scheduler that cannot run the schedule says why instead of changing it', () => {
+  const { schedWhy } = require('../public/js/views/jobs.js');
+  assert.equal(schedWhy({ kind: 'login' }, 'cron'), "cron can't run At login");
+  assert.equal(schedWhy({ kind: 'minutes', n: 45 }, 'cron'), "cron can't repeat every 45 minutes");
+  assert.equal(schedWhy({ kind: 'daily', time: '09:00' }, 'cron'), '');
+  assert.equal(schedWhy({ kind: 'boot' }, 'launchd'), "launchd can't run At boot");
+});

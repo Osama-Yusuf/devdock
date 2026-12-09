@@ -84,7 +84,8 @@
   const roots = () => {
     if (memo.vols !== vols || memo.folder !== folder) {
       const host = folder && (vols.find(v => v.path === folder.host.path) || folder.host);
-      memo = { vols, folder, list: folder ? [...vols, { ...folder, host }] : vols };
+      // a folder on a listed disk's own mount stands in for that disk: one option, the one scanned
+      memo = { vols, folder, list: folder ? [...vols.filter(v => v.path !== folder.path), { ...folder, host }] : vols };
     }
     return memo.list;
   };
@@ -609,7 +610,7 @@
     if (!now && Date.now() - volsAt < 30_000) return;
     volsAt = Date.now();
     const seq = ++volsSeq; // a newer list (this one's or chooseFolder's) wins over a late reply
-    sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => { if (seq === volsSeq) setVols(v); });
+    return sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => { if (seq === volsSeq) setVols(v); });
   }
   function setVols(v) {
     if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
@@ -639,8 +640,7 @@
     view.querySelector('#stVol').value = vol || '/'; // until the Finder answers
     sourceAction('storage', 'chooseFolder').then(async r => {
       if (!r?.path || vol !== at) return;
-      if (Array.isArray(r.volumes)) { volsSeq++; volsAt = Date.now(); setVols(r.volumes); } // the dropdown shows the fresh list now
-      if (r.disk) return pickVolume(r.path); // a disk's own mount (and /): that disk
+      if (r.disk) { await askVolumes(true); if (vol === at) pickVolume(r.path); return; } // a disk's own mount (and /): that disk
       // switch only once the scan is accepted; a refusal shows its error and leaves the current disk
       if (!await sourceAction('storage', 'scan', { volume: r.path, folder: true }) || vol !== at) return;
       folder = { name: r.path.split('/').pop(), path: r.path, kind: 'folder', host: r.host };

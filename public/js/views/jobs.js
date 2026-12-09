@@ -362,8 +362,16 @@
 
   const SCHED_HINT = { launchd: 'Catches up on runs missed while the Mac slept; cron skips them.', cron: 'Skips runs missed while the Mac slept; launchd catches them up.' };
   // why a scheduler can't take this schedule ('' when it can): "cron can't run At login"
-  // null when it can, or when the schedule is still incomplete
-  const schedWhy = (v, sch) => { const p = PRESETS.find(x => x[0] === v.kind); return p && !presetsFor(sch).includes(v.kind) ? `${sch} can't run ${p[1]}` : null; };
+  // why a scheduler can't take this schedule: an unsupported preset, or a complete value it can't store
+  // (cron and a 45-minute step). null when it can, or while the schedule is still incomplete
+  const schedWhy = (v, sch) => {
+    const p = PRESETS.find(x => x[0] === v.kind);
+    if (!p) return null;
+    if (!presetsFor(sch).includes(v.kind)) return `${sch} can't run ${p[1]}`;
+    const incomplete = (['minutes', 'hours'].includes(v.kind) && !(+v.n > 0)) || (v.kind === 'weekly' && !daysOf(v).length) || (v.kind === 'cron' && !String(v.expr || '').trim());
+    if (incomplete || toSchedule(v, sch)) return null;
+    return ['minutes', 'hours'].includes(v.kind) ? `${sch} can't repeat every ${+v.n} ${v.kind}` : `That schedule doesn't fit ${sch}`;
+  };
 
   // ── The composer's markup; esc comes from dashboard.js, a plain one for tests ──
   const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -697,10 +705,15 @@
 
     // the friendly name the list will show, from the server's own rules
     let nameN = 0, lastLabel = null;
-    const nameOf = debounce(async l => {
-      const n = ++nameN, r = l ? await sourceAction('jobs', 'name', { label: l }, () => {}) : null;
-      if (n === nameN && el.isConnected) f.querySelector('.jc-cs-nice').textContent = r?.name || '';
-    }, 150);
+    let nameT;
+    const nameOf = l => {
+      const n = ++nameN;
+      clearTimeout(nameT);
+      nameT = setTimeout(async () => {
+        const r = l ? await sourceAction('jobs', 'name', { label: l }, () => {}) : null;
+        if (n === nameN && el.isConnected && scheduler() === 'launchd' && f.label.value.trim() === l) f.querySelector('.jc-cs-nice').textContent = r?.name || '';
+      }, 150);
+    };
 
     function sync() {
       const sch = scheduler(), kind = f.kind.value;
@@ -727,7 +740,7 @@
       why.textContent = why0;
       nextBtn.disabled = !!why0;
       f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
-      if (sch === 'cron' || j) { nameN++; lastLabel = null; f.querySelector('.jc-cs-nice').textContent = j && sch !== 'cron' ? j.name || '' : ''; }
+      if (sch === 'cron' || j) { nameN++; clearTimeout(nameT); lastLabel = null; f.querySelector('.jc-cs-nice').textContent = j && sch !== 'cron' ? j.name || '' : ''; }
       else if (f.label.value.trim() !== lastLabel) nameOf(lastLabel = f.label.value.trim());
       const hint = f.querySelector('.jc-sched-hint');
       if (hint) {
@@ -817,7 +830,12 @@
         if (bad === 'review' && scheduler() === 'launchd') { st.labelTouched = true; f.querySelector('.jc-more').open = true; }
         if (f.dataset.step !== bad) go(bad);
         err.textContent = stepError(bad, state());
-        if (bad === 'review' && f.label.matches('[aria-invalid]')) f.label.focus();
+        if (bad === 'review') {
+          // the field stepError blamed: timeout is checked first, then the label
+          const s = state(), toBad = s.scheduler === 'launchd' && !inRange(s.v.timeout || 0, 0, 86400);
+          if (toBad) f.querySelector('.jc-adv').open = true;
+          (toBad ? f.timeout : f.label).focus();
+        }
         return;
       }
       const { v, sch, schedule: sched, adv, clean, command } = payload();

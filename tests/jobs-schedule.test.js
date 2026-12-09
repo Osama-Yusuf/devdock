@@ -300,10 +300,11 @@ test('picking each template plans its command without throwing', () => {
   assert.deepEqual(J.tplPlan('clean', { cleaners: ['npm', 'folder'] }), { clean: true, folder: true });
 });
 
-test('a scheduler that cannot run the schedule says why instead of changing it', () => {
+test('schedWhy: a reason for an unsupported preset or an unstorable complete value, null while incomplete', () => {
   const { schedWhy } = require('../public/js/views/jobs.js');
   assert.equal(schedWhy({ kind: 'login' }, 'cron'), "cron can't run At login");
-  assert.equal(schedWhy({ kind: 'minutes', n: 45 }, 'cron'), null, 'a supported preset with an odd step is the step check\'s job');
+  assert.equal(schedWhy({ kind: 'minutes', n: 45 }, 'cron'), "cron can't repeat every 45 minutes", 'a complete value cron can\'t store');
+  assert.equal(schedWhy({ kind: 'minutes', n: 15 }, 'cron'), null);
   assert.equal(schedWhy({ kind: 'minutes', n: '' }, 'cron'), null, 'incomplete: blank n');
   assert.equal(schedWhy({ kind: 'weekly', days: [] }, 'launchd'), null, 'incomplete: no days');
   assert.equal(schedWhy({ kind: 'cron', expr: '' }, 'cron'), null, 'incomplete: empty expr');

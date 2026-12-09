@@ -72,12 +72,19 @@
   const stopped = c => !['running', 'paused', 'restarting'].includes(c.state);
 
   const { rowMenu: menu, shq, hidden } = DevDockRow; // js/rowmenu.js
-  // what Hide remembers a row by: names, not ids, so it stays hidden when recreated
+  // a pod's workload: web-5d8f9c7b6-x2k4q and its restarts are all "web" (Deployment, DaemonSet, Job pods)
+  const workload = pod => pod.replace(/-[a-z0-9]{6,10}-[a-z0-9]{5}$/, '').replace(/-[a-z0-9]{5}$/, '');
+  // what Hide remembers a row by: names, not ids, so it stays hidden when recreated. Images by their
+  // first repo:tag (a re-pull of the same tag stays hidden), a dangling one by its id
   const HIDE = {
-    containers: c => c.k8s ? `k8s:${c.k8s.namespace}/${c.k8s.pod}/${c.k8s.container}` : c.name,
+    containers: c => c.k8s ? `k8s:${c.k8s.namespace}/${workload(c.k8s.pod)}/${c.k8s.container}` : c.name,
     stacks: s => s.name, images: i => i.tags[0] || i.id, volumes: v => v.name,
   };
-  const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${c.k8s.pod}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
+  const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${workload(c.k8s.pod)}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
+  // what a docker prune of each kind takes that you hid: the button and its confirm say so
+  const PRUNES = { containers: ['containers', c => stopped(c)], dangling: ['images', i => !i.containers && !i.tags.length], images: ['images', i => !i.containers], volumes: ['volumes', v => !v.containers] };
+  const hiddenIn = kinds => { const d = DevDock.sourceData.containers; return d ? kinds.reduce((n, k) => { const p = PRUNES[k]; if (!p) return n; const m = hidden.map(`containers:${p[0]}`); return n + d[p[0]].filter(x => p[1](x) && HIDE[p[0]](x) in m).length; }, 0) : 0; };
+  const inclHidden = kinds => { const n = hiddenIn(kinds); return n ? ` (incl. ${n} hidden)` : ''; };
   const hideItem = (tab, x) => hidden.item(`containers:${tab}`, HIDE[tab](x), hideLabel[tab](x));
   // the data minus what you hid: lists, counts and "remove matching" all read this
   const visible = d => d && { ...d, ...Object.fromEntries(Object.keys(HIDE).map(t => [t, d[t] && hidden.drop(`containers:${t}`, d[t], HIDE[t])])) };
@@ -204,7 +211,7 @@
         ${CLEANUPS.map((c, i) => {
           const t = total(c.kinds, r);
           return `${c.strong || c.danger ? '<div class="actions-divider"></div>' : ''}<button role="menuitem" class="${c.danger ? 'danger' : ''} ${c.strong ? 'strong' : ''}" ${t.count ? '' : 'disabled'} onclick="DevDockViews.containers.prune(${i})">
-            <span class="cleanup-text"><span>${c.label}</span><span class="cleanup-cli">${c.cli}</span></span>
+            <span class="cleanup-text"><span>${c.label}${inclHidden(c.kinds)}</span><span class="cleanup-cli">${c.cli}</span></span>
             <span class="cleanup-size">${t.count ? bytes(t.size) : 'none'}</span>
           </button>`;
         }).join('')}
@@ -435,9 +442,17 @@
     `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'describe')" data-v="${esc(r.name)}">${ICON.file}Describe</button>`,
     t === 'pods' && `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'logs')" data-v="${esc(r.name)}">${ICON.list}Logs</button>`,
     t === 'pods' && at?.context && !DevDock.sourceData.k8s?.demo && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
-    at && hidden.item('k8s', k8sHideKey(t, r, at), `${KIND1[t] || t}/${r.name}${t === 'nodes' ? '' : ` · ${at.namespace}`}`),
+    at && hidden.item('k8s', k8sHideKey(t, r, at), `${k8sWho(t, r)}${t === 'nodes' ? '' : ` · ${at.namespace}`}`),
   ])}</td>`;
-  const k8sHideKey = (t, r, at) => `${at.context}/${t === 'nodes' ? '' : at.namespace}/${t}/${r.name}`;
+  // a pod is hidden by its workload, so its restarts stay hidden: a ReplicaSet's Deployment, else its owner;
+  // a pod nothing owns (or a StatefulSet's, already stable) by its name
+  const k8sWho = (t, r) => {
+    if (t !== 'pods' || !r.owner) return `${KIND1[t] || t}/${r.name}`;
+    const [k, n] = r.owner.split('/');
+    return k === 'ReplicaSet' ? `deployment/${n.replace(/-[a-z0-9]{6,10}$/, '')}` : k === 'StatefulSet' ? `pod/${r.name}` : `${k.toLowerCase()}/${n}`;
+  };
+  const k8sScope = (t, at) => `${at.context}/${t === 'nodes' ? '' : at.namespace}/${t}/`;
+  const k8sHideKey = (t, r, at) => k8sScope(t, at) + k8sWho(t, r);
   const kTable = (t, rows, key, none) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map(({ r, sub, tds, menu }) =>
     `<tr class="k8s-row" data-key="${esc(key + r.name)}" data-kname="${esc(r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${menu}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
@@ -491,7 +506,7 @@
       ${k.contexts?.length ? searchSelect('context', 'Context', k.context, '', 'c') : ''}
       ${k.context ? searchSelect('namespace', 'Namespace', k.namespace, k.nsError, 'n') : ''}
       ${c?.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
-      ${k.context ? hidden.control('k8s') : ''}
+      ${k.context ? hidden.control('k8s', k8sScope(kind, page)) : ''}
       <span class="k8s-right">${c ? `<span class="subbar-count k8s-at" title="${new Date(c.at).toLocaleString()}">Updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}
       <button class="icon-btn k8s-refresh ${pending ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
       ${k.context ? tabsHtml() : ''}`;
@@ -504,9 +519,13 @@
     if (c.fail && !c.rows.length) { setViewResult(0, 0); return show(errCard(c.fail)); }
     const q = searchInput.value.trim().toLowerCase();
     c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
+    const scope = k8sScope(kind, page);
+    // a fresh, complete list: hides for rows that are gone go too
+    if (!c.fail && !c.truncated) hidden.prune('k8s', c.rows.map(r => k8sHideKey(kind, r, page)), scope);
     const hid = hidden.map('k8s'), shown = c.prepped.filter(p => !(k8sHideKey(kind, p.r, page) in hid));
     const rows = shown.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, shown.length);
+    if (!shown.length && c.rows.length) return show(hidden.empty('k8s', c.rows.length, scope));
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
     const sf = c.fail || k.fail; // a list or scan-level failure over rows already here
     const stale = sf ? `<div class="k8s-stale">${svg(FICON[sf.kind] || FICON.other, 13)}<span class="trunc">Showing data from ${esc(timeAgo(c.at))} · couldn't refresh: ${esc(sf.title)}</span>${retryBtn('link-btn')}</div>` : '';
@@ -528,6 +547,8 @@
         hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] }));
       return;
     }
+    const raw = DevDock.sourceData.containers;
+    for (const t of Object.keys(HIDE)) if (raw[t]) hidden.prune(`containers:${t}`, raw[t].map(HIDE[t]));
     const r = d.reclaimable;
     stats.html = `
       <div class="stat"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
@@ -570,7 +591,7 @@
           ${ICON.trash}${matching.length ? `Remove ${matching.length} matching` : 'Nothing matching to remove'}</button>` : `<button class="${ctx.danger ? 'orphan-btn' : 'kill-all-btn'} subbar-action" ${ctxTotal.count ? '' : 'disabled'} onclick="DevDockViews.containers.prune(${CONTEXT[tab]})" title="Same as: ${ctx.cli}">
           ${ICON.trash}${!ctxTotal.count ? `No ${ctx.label.toLowerCase()}`
             : tab === 'build' ? `Clear build cache · ${bytes(ctxTotal.size)}`
-            : `Remove ${plural(ctxTotal.count, ctx.label.toLowerCase().replace(/s$/, ''), ctx.label.toLowerCase())} · ${bytes(ctxTotal.size)}`}
+            : `Remove ${plural(ctxTotal.count, ctx.label.toLowerCase().replace(/s$/, ''), ctx.label.toLowerCase())}${inclHidden(ctx.kinds)} · ${bytes(ctxTotal.size)}`}
         </button>`}
       </div>
       ${empty(tab, d, list, f, q, pattern) || (tab === 'build' ? BODIES.build(d) : BODIES[tab](regions, list, d.k8sContext))}`);
@@ -591,6 +612,7 @@
     if (!list || list.length) return '';
     if (q) return emptyMatch(NOUN[tab]);
     if (f !== 'all' || pattern) return emptyMatch(NOUN[tab], 'Show all', `DevDockViews.containers.setFilter('all')`);
+    if (hidden.count(`containers:${tab}`)) return hidden.empty(`containers:${tab}`, hidden.count(`containers:${tab}`));
     return emptyHero({ icon, ...HEROES[tab] });
   }
 
@@ -654,7 +676,7 @@
       volumes: r.volumes.count && `${plural(r.volumes.count, 'unused volume')} and their data`,
     };
     const ok = await confirmDialog(`Remove ${c.label.toLowerCase()}?`,
-      `${c.kinds.map(k => parts[k]).filter(Boolean).join(', ')}. About ${bytes(t.size)}. Anything in use stays.${c.danger ? ' Volume data cannot be recovered.' : ''}\nSame as: ${c.cli}`, 'Remove');
+      `${c.kinds.map(k => parts[k]).filter(Boolean).join(', ')}${hiddenIn(c.kinds) ? `, including ${hiddenIn(c.kinds)} you hid from the list` : ''}. About ${bytes(t.size)}. Anything in use stays.${c.danger ? ' Volume data cannot be recovered.' : ''}\nSame as: ${c.cli}`, 'Remove');
     if (!ok) return;
     showToast('Cleaning up…', 'info', 'prune');
     const res = await sourceAction('containers', 'prune', { kinds: c.kinds });

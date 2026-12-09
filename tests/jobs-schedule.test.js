@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// dashboard.js's esc, which the row menus use
+globalThis.esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const { schedule, menuHTML, scoped, filtersFor } = require('../public/js/views/jobs.js');
 
 test('launchd schedules read as plain English', () => {
@@ -132,11 +134,11 @@ test('bulk leaves app jobs out unless only app jobs are picked', () => {
 test('an app job reads App in its chip and in the selection facts', () => {
   const { rowHTML, pick } = require('../public/js/views/jobs.js');
   const app = { id: 'g', kind: 'launchd', scope: 'user', app: true, label: 'com.google.x', program: '/x', schedule: {} };
-  global.DevDock = { sourceData: { jobs: { jobs: [app] } } }; global.esc = String;
+  global.DevDock = { sourceData: { jobs: { jobs: [app] } } };
   try {
     assert.match(rowHTML(app, 0), /<span class="chip chip-mux">App<\/span>/);
     assert.equal(pick('g').facts.kind, 'App');
-  } finally { delete global.DevDock; delete global.esc; }
+  } finally { delete global.DevDock; }
 });
 
 const J = require('../public/js/views/jobs.js');
@@ -325,7 +327,7 @@ test('Hide is view-only: it drops rows from the list, survives a reload, and Sho
     hidden.set('jobs', 'b', 'Job B');
     hidden.set('jobs', 'c', 'Job <c>');
     assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a']);
-    assert.deepEqual(hidden.drop('containers:images', rows, r => r.label).length, 3, 'per tab');
+    assert.equal(hidden.drop('containers:images', rows, r => r.label).length, 3, 'per tab');
     assert.equal(redraws, 2, 'the open tab redraws');
     assert.ok(JSON.parse(store.get('devdock:hidden')).jobs.b, 'persisted');
     const ctl = hidden.control('jobs');
@@ -334,8 +336,24 @@ test('Hide is view-only: it drops rows from the list, survives a reload, and Sho
     assert.match(hidden.item('jobs', "x'y", 'l'), /data-k="x&#39;y"/);
     hidden.set('jobs', 'b', null);
     assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a', 'b']);
+    // a fresh list forgets hides whose rows are gone, without a render
+    hidden.set('jobs', 'gone', 'Gone'); redraws = 0;
+    hidden.prune('jobs', ['a', 'b', 'c']);
+    assert.deepEqual(Object.keys(hidden.map('jobs')), ['c']);
+    assert.equal(redraws, 0);
+    // scopes inside one tab: count, list, prune and Show all only touch their own
+    hidden.set('k8s', 'ctx/ns1/pods/deployment/web', 'web'); hidden.set('k8s', 'ctx/ns2/pods/deployment/api', 'api');
+    assert.equal(hidden.count('k8s', 'ctx/ns1/pods/'), 1);
+    assert.match(hidden.control('k8s', 'ctx/ns1/pods/'), />1 hidden</);
+    hidden.prune('k8s', [], 'ctx/ns1/pods/');
+    assert.deepEqual(Object.keys(hidden.map('k8s')), ['ctx/ns2/pods/deployment/api']);
+    redraws = 0;
+    hidden.set('jobs', 'a', 'A');
+    const writes = store.set; let n = 0; store.set = (k, v) => { n++; return writes.call(store, k, v); };
+    redraws = 0;
     hidden.showAll('jobs');
+    assert.deepEqual([n, redraws], [1, 1], 'Show all: one write, one render');
     assert.equal(hidden.control('jobs'), '', 'nothing hidden, no control');
-    assert.equal(store.get('devdock:hidden'), '{}');
+    assert.match(hidden.empty('jobs', 3), /All 3 are hidden/);
   } finally { delete globalThis.localStorage; delete globalThis.DevDock; delete globalThis.DevDockViews; }
 });

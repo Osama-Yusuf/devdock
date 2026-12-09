@@ -959,11 +959,13 @@
     return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', hideKey(j), j.name || j.label))}</td>`;
   }
 
-  // stable across reloads: a cron line's id is its position, its command isn't
-  const hideKey = j => j.kind === 'cron' ? `cron:${j.program}` : j.label;
+  // what create answers with and the row flashes for: the command for cron, else the label
+  const made = j => j.kind === 'cron' ? j.program : j.label;
+  // Hide's key, stable across reloads: a cron line's id is its position, so the line itself (schedule and command)
+  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.label;
 
   function rowHTML(j, n) {
-    const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash, main = j.name || j.label;
+    const hi = flash && made(j) === flash, main = j.name || j.label;
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}${hi ? ' job-flash' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="job-main"><span class="trunc" title="${esc(main)}">${esc(main)}</span>${j.origin ? `<span class="chip job-origin">${esc(j.origin)}</span>` : ''}</span>${main !== j.label ? `<span class="trunc job-sub" title="${esc(j.label)}">${esc(j.label)}</span>` : ''}</td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
@@ -976,7 +978,9 @@
 
   function render() {
     if (DevDock.tab !== 'jobs') return;
-    const all = DevDock.sourceData.jobs?.jobs && hidden.drop('jobs', scoped(DevDock.sourceData.jobs.jobs, showSystem), hideKey);
+    const raw = DevDock.sourceData.jobs?.jobs;
+    if (raw) hidden.prune('jobs', raw.map(hideKey)); // jobs that are gone don't stay hidden
+    const all = raw && hidden.drop('jobs', scoped(raw, showSystem), hideKey);
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
@@ -990,13 +994,14 @@
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
       ${hidden.control('jobs')}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
     // a job just made or saved lights up once, then the highlight goes
-    if (flash && list.some(j => (j.kind === 'cron' ? j.program : j.label) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
+    if (flash && list.some(j => made(j) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
       : !all ? skeleton() : q ? emptyMatch('jobs')
+      : !all.length && hidden.count('jobs') ? hidden.empty('jobs', hidden.count('jobs'))
       : emptyHero({ title: 'No scheduled jobs here', text: 'launchd agents and daemons and your crontab show up here, with when they run and their logs.' }));
   }
 

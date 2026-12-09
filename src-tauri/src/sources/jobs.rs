@@ -68,13 +68,14 @@ pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, names: Mutex<Ca
  pub runner: Runner, pub home: PathBuf,
     /// Run once now: (script for /bin/sh -c, timeout seconds). Injected like `runner`
     pub tryer: Tryer,
-    /// Where the cleaners' tools are looked up; None is the search path. Tests point it at stubs
+    /// Tests only: where the cleaners' tools are looked up instead of the search path (stubs)
+    #[cfg(test)]
     pub bins: Option<PathBuf>,
     /// held across every crontab read-modify-write so two edits can't drop each other's line
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), bins: None, home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), #[cfg(test)] bins: None, home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -847,6 +848,18 @@ impl Jobs {
 
     fn expand(&self, p: &str) -> PathBuf { expand(&self.home, p) }
 
+    /// A cleaner's tool: its full path, or the bare name for the job's PATH to find
+    fn bin(&self, tool: &str) -> String {
+        // a test with stubs never reaches a real tool: a missing stub fails it
+        #[cfg(test)]
+        if let Some(d) = &self.bins {
+            let p = d.join(tool);
+            assert!(p.is_file(), "no stub for {tool} in {d:?}");
+            return p.to_string_lossy().into_owned();
+        }
+        find_bin(tool).unwrap_or_else(|| tool.to_string())
+    }
+
     /// Does the command's program exist: the first word that isn't VAR=value, a path or a name on PATH
     fn which(&self, p: &Value) -> Value {
         let c = p["command"].as_str().unwrap_or("");
@@ -886,8 +899,7 @@ impl Jobs {
             let id = id.as_str().unwrap_or("");
             cmds.push(if id == "xcode" { XCODE_CLEAN.to_string() } else {
                 let (_, tool, args) = CLEANERS.iter().find(|x| x.0 == id).ok_or_else(|| ApiErr::bad("Unknown cleaner"))?;
-                let bin = match &self.bins { Some(d) => Some(d.join(tool)).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()), None => find_bin(tool) };
-                format!("{} {args}", shq(&bin.unwrap_or_else(|| tool.to_string())))
+                format!("{} {args}", shq(&self.bin(tool)))
             });
         }
         if c["dir"].is_string() {
@@ -1576,6 +1588,15 @@ mod tests {
         alive(&caches); alive(&decoys); // the repo inside the folder is pruned, never entered
         assert!(root.join("outside-home.txt").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn with_stubs_a_missing_stub_fails_and_never_falls_back_to_a_real_tool() {
+        let (j, data, _, _) = fake("nostub", "", "");
+        let j = Jobs { bins: Some(data.parent().unwrap().join("empty-bin")), ..j };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| j.clean_cmd(&json!({ "clean": { "cleaners": ["npm"] } }))));
+        assert!(r.is_err(), "a missing stub must fail the test");
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 
     #[test]

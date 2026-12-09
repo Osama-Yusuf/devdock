@@ -198,11 +198,12 @@ impl Storage {
 
     pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running }
 
-    /// The mounted disks, listed at most every 30s and only when the page asks
-    async fn volumes(&self, fresh: bool) -> Vec<Value> {
+    /// The mounted disks, listed at most every 30s and only when the page asks; true when this is a
+    /// finished listing, false when it's the last list because the new one took over 5s
+    async fn volumes(&self, fresh: bool) -> (Vec<Value>, bool) {
         let (old, mut rx) = {
             let mut g = self.vols.lock().await;
-            if let Some((t, v)) = g.0.as_ref() { if !fresh && now_ms() - t < 30_000 { return v.clone(); } }
+            if let Some((t, v)) = g.0.as_ref() { if !fresh && now_ms() - t < 30_000 { return (v.clone(), true); } }
             let rx = g.1.get_or_insert_with(|| {
                 let (tx, rx) = tokio::sync::watch::channel(None);
                 tokio::spawn(async move {
@@ -217,14 +218,14 @@ impl Storage {
         };
         // everyone shares the one listing, waiting at most 5s before taking the last list
         let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(Option::is_some)).await;
-        let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return old };
+        let Ok(Ok(v)) = got.map(|r| r.map(|v| v.clone().unwrap_or_default())) else { return (old, false) };
         let path = self.vol.lock().unwrap().path.clone();
         let mount = self.vol.lock().unwrap().mount.clone();
         if !path.is_empty() && host_of(&mount).is_none_or(|h| h.path != mount) { // its disk unmounted: the page lets a folder go too
             self.vol_let_go(i64::MAX);
             self.vol.lock().unwrap().gone = path;
         }
-        v
+        (v, true)
     }
 
     /// Another disk's map that nobody looked at since `before` goes
@@ -254,12 +255,20 @@ impl Storage {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
-                let vols = self.volumes(true).await; // fresh: what the picker will list
-                if let Some(disk) = disk_pick(path, &h.path, &vols) { return Ok(json!({ "path": disk, "disk": true, "volumes": vols })); }
-                Ok(json!({ "path": path, "volumes": vols, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
-                    "total": h.total, "free": h.free } }))
+                let host = json!({ "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+                    "total": h.total, "free": h.free });
+                if h.path != path { return Ok(json!({ "path": path, "host": host })); } // a plain folder
+                // a mount's own root: a disk when the picker lists it, judged from a fresh listing
+                let (vols, fresh) = self.volumes(true).await;
+                let owned = path.to_string();
+                let excluded = tokio::task::spawn_blocking(move || excluded(&owned)).await.unwrap_or(false);
+                let fresh = (fresh && !vols.is_empty()).then_some(vols.as_slice());
+                match disk_pick(path, excluded, fresh).map_err(ApiErr::bad)? {
+                    Some(disk) => Ok(json!({ "path": disk, "disk": true, "volumes": fresh })),
+                    None => Ok(json!({ "path": path, "volumes": fresh, "host": host })),
+                }
             }
-            "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
+            "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await.0)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
                 let t = crate::demo::get("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
@@ -1428,12 +1437,21 @@ fn fdesetup() -> Option<bool> {
     Some(out.starts_with("true")) // exits 1 when off, still says "false"
 }
 
-/// A Finder pick that is a listed disk's own mount: that disk's path ("/" for the startup disk's data volume).
-/// Anything else, an unlisted mount too, maps as a folder
-fn disk_pick(path: &str, host: &str, vols: &[Value]) -> Option<String> {
-    if path != host { return None; }
-    if path == "/" || path == "/System/Volumes/Data" { return Some("/".into()); }
-    vols.iter().any(|v| v["path"] == path).then(|| path.to_string())
+/// A mount root picked in Finder: Some(disk) to map that disk ("/" for the startup disk's data volume), None to map
+/// it as a folder (a nobrowse or otherwise unlisted mount), Err for a .dmg or Time Machine mount.
+/// `vols` None: no fresh listing to judge by, so it's a disk as before
+fn disk_pick(path: &str, excluded: bool, vols: Option<&[Value]>) -> Result<Option<String>, &'static str> {
+    if path == "/" || path == DATA { return Ok(Some("/".into())); }
+    if excluded { return Err("DevDock doesn't map disk images or Time Machine disks"); }
+    Ok(vols.is_none_or(|v| v.iter().any(|v| v["path"] == path)).then(|| path.to_string()))
+}
+
+/// A mount listed() leaves out on purpose: a mounted .dmg or a Time Machine mount (mount table and Disk Arbitration only)
+fn excluded(path: &str) -> bool {
+    let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    let Some(m) = mounts().into_iter().find(|m| cstr(&m.f_mntonname) == path) else { return false };
+    let (mount, from) = (Mount { path: path.into(), fs: cstr(&m.f_fstypename), flags: m.f_flags }, cstr(&m.f_mntfromname));
+    time_machine(path, &from) || candidate(&mount, &from) && Da::default().device(&from).image
 }
 
 /// The mount a path lives on, from the mount table alone (MNT_NOWAIT): nothing waits on a stale server
@@ -1532,19 +1550,21 @@ fn purgeable(free: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn disk_pick_only_listed_mounts() {
-        use super::disk_pick;
-        let vols = [serde_json::json!({ "path": "/" }), serde_json::json!({ "path": "/Volumes/USB" })];
-        assert_eq!(disk_pick("/Volumes/USB", "/Volumes/USB", &vols).as_deref(), Some("/Volumes/USB"));
-        assert_eq!(disk_pick("/System/Volumes/Data", "/System/Volumes/Data", &vols).as_deref(), Some("/"));
-        assert_eq!(disk_pick("/", "/", &[]).as_deref(), Some("/"));
-        assert_eq!(disk_pick("/Users/me/OrbStack", "/Users/me/OrbStack", &vols), None, "unlisted mount maps as a folder");
-        assert_eq!(disk_pick("/Volumes/USB/x", "/Volumes/USB", &vols), None);
-    }
-
     use super::*;
     use std::fs;
+
+    #[test]
+    fn disk_pick_only_listed_mounts() {
+        let vols = [json!({ "path": "/" }), json!({ "path": "/Volumes/USB" })];
+        let some = |p: &str| Ok(Some(p.to_string()));
+        assert_eq!(disk_pick("/Volumes/USB", false, Some(&vols)), some("/Volumes/USB"));
+        assert_eq!(disk_pick(DATA, false, Some(&vols)), some("/"));
+        assert_eq!(disk_pick("/", false, None), some("/"));
+        assert_eq!(disk_pick("/Users/me/OrbStack", false, Some(&vols)), Ok(None), "unlisted mount maps as a folder");
+        assert_eq!(disk_pick("/Users/me/OrbStack", false, None), some("/Users/me/OrbStack"), "no fresh list: a disk, as before");
+        assert!(disk_pick("/Volumes/Installer", true, Some(&vols)).is_err(), "a .dmg is refused");
+        assert!(disk_pick("/Volumes/Installer", true, None).is_err());
+    }
 
     #[test]
     fn a_map_nobody_looked_at_goes_at_the_next_check() {

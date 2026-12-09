@@ -1027,10 +1027,12 @@ fn first_word(c: &str) -> Option<String> {
 
 /// The command a folder clean job runs, exactly as written to the plist
 /// Two passes, never -delete (it implies -depth, which turns -prune off): files and links not changed here
-/// for `days` go, then empty folders. Both walks prune any folder holding .git, so a repo inside is never touched
+/// for `days` go, then folders left empty (no age: removing files resets a folder's ctime), deepest first
+/// so nested empty ones go too; rmdir leaves any that aren't empty. Never the folder itself (-mindepth 1).
+/// Both walks prune any folder holding .git, so a repo inside is never touched. Exits as the file pass did
 fn find_cmd(dir: &Path, days: u64) -> String {
     let (d, keep) = (shq(&dir.to_string_lossy()), r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o");
-    format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; /usr/bin/find {d} {keep} -type d -empty -ctime +{days} -exec /bin/rmdir {{}} + 2>/dev/null")
+    format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; s=$?; /usr/bin/find {d} {keep} -type d -print0 | /usr/bin/sort -rz | /usr/bin/xargs -0 /bin/rmdir 2>/dev/null; [ $s -eq 0 ]")
 }
 
 /// The cache cleaners a clean job can run: (id, tool, arguments). js/views/jobs.js shows the same list
@@ -1470,7 +1472,7 @@ mod tests {
         assert!(dir.join("a.bin").exists());
         let cmd = j.clean_cmd(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 14 } })).unwrap().unwrap();
         let keep = r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o";
-        assert_eq!(cmd, format!(r"/usr/bin/find '{ds}' {keep} \( -type f -o -type l \) -ctime +14 -exec /bin/rm -f {{}} + ; /usr/bin/find '{ds}' {keep} -type d -empty -ctime +14 -exec /bin/rmdir {{}} + 2>/dev/null"));
+        assert_eq!(cmd, format!(r"/usr/bin/find '{ds}' {keep} \( -type f -o -type l \) -ctime +14 -exec /bin/rm -f {{}} + ; s=$?; /usr/bin/find '{ds}' {keep} -type d -print0 | /usr/bin/sort -rz | /usr/bin/xargs -0 /bin/rmdir 2>/dev/null; [ $s -eq 0 ]"));
         assert!(!cmd.contains("-delete") && !cmd.contains("-depth"), "-prune must stay in effect");
 
         // the real find, read-only (-print), over a folder with a repo inside: the repo's files never show up
@@ -1559,6 +1561,8 @@ mod tests {
         files(&caches); files(&decoys);
         files(&["Library/Developer/Xcode/DerivedData/App-abc/Build/x.o", "Library/Developer/Xcode/DerivedData/Other/y", "Downloads/old/a.dmg", "Downloads/old/sub/b.zip"]);
         std::fs::write(root.join("outside-home.txt"), "x").unwrap();
+        // empty folders: nested ones in the target go, one inside a repo there and the target itself stay
+        for d in ["Downloads/old/empty/nested/deeper", "Downloads/old/repo/empty-in-repo", "Downloads/empty-outside"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
         let all = ["pnpm", "npm", "yarn", "brew", "go", "pip", "docker", "xcode"];
         let job = json!({ "clean": { "cleaners": all, "dir": "~/Downloads/old", "days": 30 }, "advanced": { "env": { "PATH": bins.to_string_lossy() } } });
         let (script, _) = j.try_script(&job).unwrap();
@@ -1576,11 +1580,15 @@ mod tests {
         let alive = |fs: &[&str]| for f in fs { assert!(h.join(f).exists(), "{f} must survive"); };
         alive(&caches); alive(&decoys);
         alive(&["Downloads/old/a.dmg", "Downloads/old/sub/b.zip"]); // newer than 30 days: the cutoff keeps them
+        // the production +30 command: emptied folders go whatever their age, deepest first; never a repo's or the root
+        assert!(!h.join("Downloads/old/empty").exists(), "nested empty folders go");
+        alive(&["Downloads/old/repo/empty-in-repo", "Downloads/empty-outside", "Downloads/old/sub"]);
+        assert!(h.join("Downloads/old").is_dir());
         assert!(root.join("outside-home.txt").exists());
 
         // the same command with the age flipped so today's files count as old: the rest of it runs as generated
         let (aged, n) = (script.replace("-ctime +30", "-ctime -1"), script.matches("-ctime +30").count());
-        assert_eq!(n, 2, "both find passes carry the cutoff");
+        assert_eq!(n, 1, "only the file pass has a cutoff");
         let o = real_try(&aged, 60);
         assert_eq!(o.code, 0, "{}", o.stderr);
         assert!(!h.join("Downloads/old/a.dmg").exists() && !h.join("Downloads/old/sub").exists(), "old files and the emptied folder go");

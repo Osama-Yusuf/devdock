@@ -26,16 +26,18 @@
   doc?.addEventListener?.('toggle', ev => { const d = ev.target; if (d.classList?.contains('hidden-rows')) openTab = d.open ? d.dataset.t : openTab === d.dataset.t ? null : openTab; }, true);
   const closeAll = () => { openTab = null; doc.querySelectorAll('details.hidden-rows[open]').forEach(d => { d.open = false; }); };
   doc?.addEventListener?.('click', ev => { if (openTab && !ev.target.closest?.('.hidden-rows')) closeAll(); });
-  doc?.addEventListener?.('keydown', ev => { if (openTab && ev.key === 'Escape') closeAll(); });
+  // first, and it stops there: Escape here doesn't also clear a selection or close a panel
+  doc?.addEventListener?.('keydown', ev => { if (openTab && ev.key === 'Escape') { ev.stopPropagation(); ev.preventDefault(); closeAll(); } }, true);
   // keys under `prefix` only: one tab can hold several scopes (k8s: context/namespace/kind/)
   const scoped = (tab, prefix = '') => Object.entries(read()[tab] || {}).filter(([k]) => k.startsWith(prefix));
   const hidden = {
-    map: tab => read()[tab] || {},
-    has: (tab, key) => key in hidden.map(tab),
+    // own keys only: a row named "constructor" is not hidden by Object.prototype
+    map: tab => Object.assign(Object.create(null), read()[tab]),
+    has: (tab, key) => Object.hasOwn(read()[tab] || {}, key),
     count: (tab, prefix) => scoped(tab, prefix).length,
     // label null shows it again; the open tab redraws
     set(tab, key, label) {
-      const m = { ...hidden.map(tab) };
+      const m = hidden.map(tab);
       if (label == null) delete m[key]; else m[key] = label;
       write(tab, m);
       redraw();
@@ -45,15 +47,18 @@
       write(tab, Object.fromEntries(Object.entries(hidden.map(tab)).filter(([k]) => !k.startsWith(prefix))));
       redraw();
     },
-    drop: (tab, list, keyOf) => { const m = hidden.map(tab); return list.filter(x => !(keyOf(x) in m)); },
+    drop: (tab, list, keyOf) => list.filter(x => !hidden.has(tab, keyOf(x))),
     // the ⋯ item
     item: (tab, key, label) => `<div class="actions-divider"></div><button onclick="closeAllMenus();DevDockHidden.set(this.dataset.t,this.dataset.k,this.dataset.l)" data-t="${e(tab)}" data-k="${e(key)}" data-l="${e(label)}">Hide</button>`,
     // "N hidden" in the tab's bar: a native <details>, so Tab, Enter and Space work as they are
-    control(tab, prefix = '') {
-      const m = scoped(tab, prefix), id = tab + '|' + prefix;
+    // present: the keys of the rows in the list now. The count is the hidden ones among them; the rest
+    // (gone, or in another filter) are listed apart, so they can still be shown
+    control(tab, prefix = '', present = null) {
+      const m = scoped(tab, prefix), id = tab + '|' + prefix, here = present && new Set(present);
+      const on = here ? m.filter(([k]) => here.has(k)) : m, off = here ? m.filter(([k]) => !here.has(k)) : [];
       if (!m.length && openTab === id) openTab = null; // gone: it doesn't reopen later
-      return m.length ? `<details class="hidden-rows" data-t="${e(id)}"${openTab === id ? ' open' : ''}><summary title="Rows you hid from this list">${m.length} hidden</summary><div class="hidden-pop">${m.map(([k, l]) =>
-        `<div class="hidden-item"><span class="trunc" title="${e(l)}">${e(l)}</span><button class="link-btn" onclick="DevDockHidden.set(this.dataset.t,this.dataset.k,null)" data-t="${e(tab)}" data-k="${e(k)}">Show</button></div>`).join('')}
+      const row = ([k, l]) => `<div class="hidden-item"><span class="trunc" title="${e(l)}">${e(l)}</span><button class="link-btn" onclick="DevDockHidden.set(this.dataset.t,this.dataset.k,null)" data-t="${e(tab)}" data-k="${e(k)}">Show</button></div>`;
+      return m.length ? `<details class="hidden-rows" data-t="${e(id)}"${openTab === id ? ' open' : ''}><summary title="Rows you hid from this list">${on.length} hidden</summary><div class="hidden-pop">${on.map(row).join('')}${off.length ? `<div class="hidden-off">Not present</div>${off.map(row).join('')}` : ''}
         <button class="link-btn hidden-all" onclick="DevDockHidden.showAll(this.dataset.t,this.dataset.p)" data-t="${e(tab)}" data-p="${e(prefix)}">Show all</button></div></details>` : '';
     },
     // the list is empty only because of hides

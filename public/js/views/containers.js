@@ -75,14 +75,17 @@
   // what Hide remembers a row by: names, not ids, so it stays hidden when recreated. Images by their
   // first repo:tag (a re-pull of the same tag stays hidden), a dangling one by its id
   const HIDE = {
-    // a k8s container: its pod's identity as Kubernetes mode keys it (Docker's labels carry no owner, so the pod)
-    containers: c => c.k8s?.pod && c.k8s.namespace ? `k8s:${c.k8s.namespace}/${k8sWho({ name: c.k8s.pod })}/${c.k8s.container}` : c.name,
+    // a k8s container by namespace/pod/container: Docker's labels carry no owner, so a restarted pod
+    // (a new name) shows again
+    containers: c => c.k8s?.pod && c.k8s.namespace ? `k8s:${c.k8s.namespace}/${c.k8s.pod}/${c.k8s.container}` : c.name,
     stacks: s => s.name, images: i => i.tags[0] || i.id, volumes: v => v.name,
   };
   const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${c.k8s.pod}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
   // what a docker prune of each kind takes that you hid: the button and its confirm say so
   const PRUNES = { containers: ['containers', c => stopped(c)], dangling: ['images', i => !i.containers && !i.tags.length], images: ['images', i => !i.containers], volumes: ['volumes', v => !v.containers] };
-  const hiddenIn = kinds => { const d = DevDock.sourceData.containers; return d ? kinds.reduce((n, k) => { const p = PRUNES[k]; if (!p) return n; const m = hidden.map(`containers:${p[0]}`); return n + d[p[0]].filter(x => p[1](x) && HIDE[p[0]](x) in m).length; }, 0) : 0; };
+  const hiddenIn = kinds => { const d = DevDock.sourceData.containers; return d ? kinds.reduce((n, k) => { const p = PRUNES[k]; if (!p) return n; return n + d[p[0]].filter(x => p[1](x) && hidden.has(`containers:${p[0]}`, HIDE[p[0]](x))).length; }, 0) : 0; };
+  // "everything unused" takes stopped containers first, then the images only they used
+  const hiddenByStopped = () => (DevDock.sourceData.containers?.images || []).filter(i => i.containers && !i.running && hidden.has('containers:images', HIDE.images(i))).length;
   const inclHidden = kinds => { const n = hiddenIn(kinds); return n ? ` (incl. ${n} hidden)` : ''; };
   const hideItem = (tab, x) => hidden.item(`containers:${tab}`, HIDE[tab](x), hideLabel[tab](x));
   // the data minus what you hid: lists, counts and "remove matching" all read this
@@ -494,26 +497,26 @@
     stats.html = tools.html = '';
     if (det) return renderDetail();
     const c = cur();
+    if (c) c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
     lastIn[groupOf(kind)] = kind;
     const bar = `<div class="subbar k8s-bar">${modeSwitch()}
       ${k.contexts?.length ? searchSelect('context', 'Context', k.context, '', 'c') : ''}
       ${k.context ? searchSelect('namespace', 'Namespace', k.namespace, k.nsError, 'n') : ''}
       ${c?.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
-      <span class="k8s-hidden">${k.context ? hidden.control('k8s', k8sScope(kind, page)) : ''}</span>
+      <span class="k8s-hidden">${k.context ? hidden.control('k8s', k8sScope(kind, page), c?.prepped?.map(p => p.hk)) : ''}</span>
       <span class="k8s-right">${c ? `<span class="subbar-count k8s-at" title="${new Date(c.at).toLocaleString()}">Updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}
       <button class="icon-btn k8s-refresh ${pending ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
       ${k.context ? tabsHtml() : ''}`;
     // an open picker stays as it is: only the table below it changes
     const keep = ss && view.querySelector?.('.k8s-body');
-    const show = body => { if (keep) { keep.html = body; const h = view.querySelector('.k8s-hidden'); if (h && k.context) h.html = hidden.control('k8s', k8sScope(kind, page)); } else view.html = `${bar}<div class="k8s-body" aria-live="polite">${body}</div>`; };
+    const show = body => { if (keep) { keep.html = body; const h = view.querySelector('.k8s-hidden'); if (h && k.context) h.html = hidden.control('k8s', k8sScope(kind, page), c?.prepped?.map(p => p.hk)); } else view.html = `${bar}<div class="k8s-body" aria-live="polite">${body}</div>`; };
     if (cfgFail && !c) { setViewResult(0, 0); return show(errCard(cfgFail)); }
     if (k.fail && !k.contexts?.length && !c) { setViewResult(0, 0); return show(errCard(k.fail)); }
     if (!c) return show(skeleton());
     if (c.fail && !c.rows.length) { setViewResult(0, 0); return show(errCard(c.fail)); }
     const q = searchInput.value.trim().toLowerCase();
-    c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
     const scope = k8sScope(kind, page);
-    const hid = hidden.map('k8s'), shown = c.prepped.filter(p => !(p.hk in hid));
+    const shown = c.prepped.filter(p => !hidden.has('k8s', p.hk));
     const rows = shown.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
     setViewResult(rows.length, shown.length);
     if (!shown.length && c.rows.length) return show(hidden.empty('k8s', c.rows.length, scope));
@@ -528,7 +531,7 @@
     if (DevDock.tab !== 'containers') return;
     if (!probed) { probed = true; sourceAction('k8s', 'probe', {}, () => {}); }
     if (state.mode === 'k8s' && kubectl() && !opened) { opened = true; fetchIfStale(); } // opening Kubernetes mode: one scan
-    const d = visible(DevDock.sourceData.containers);
+    const raw = DevDock.sourceData.containers, d = visible(raw);
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
     if (state.mode === 'k8s' && kubectl()) return renderK8s(stats, tools);
     if (!d?.available) {
@@ -573,7 +576,7 @@
         <button role="tab" aria-selected="${k === tab}" onclick="DevDockViews.containers.setTab('${k}')" aria-label="${t.label}" title="${t.label} \u00B7 ${meta[k]}  \u2325${i + 1}">${svg(t.icon, 16)}<span class="tab-label">${t.label}</span></button>`).join('')}
         </div>
         ${filters.length ? `<div class="seg">${filters.map(([k, label]) => `<button class="${k === f ? 'active' : ''}" onclick="DevDockViews.containers.setFilter('${k}')">${label}</button>`).join('')}</div>` : ''}
-        ${tab === 'build' ? '' : hidden.control(`containers:${tab}`)}
+        ${tab === 'build' ? '' : hidden.control(`containers:${tab}`, '', (raw[tab] || []).map(HIDE[tab]))}
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html(scope, patterns)}</div>` : ''}
         ${list && !q && (f !== 'all' || pattern) ? `<span class="subbar-count">${list.length} of ${all.length}</span>` : ''}
         ${matching ? `<button class="kill-all-btn subbar-action" ${matching.length ? '' : 'disabled'} onclick="DevDockViews.containers.removeMatching()" title="Only items nothing uses">
@@ -601,7 +604,8 @@
     if (!list || list.length) return '';
     if (q) return emptyMatch(NOUN[tab]);
     if (f !== 'all' || pattern) return emptyMatch(NOUN[tab], 'Show all', `DevDockViews.containers.setFilter('all')`);
-    if (hidden.count(`containers:${tab}`)) return hidden.empty(`containers:${tab}`, hidden.count(`containers:${tab}`));
+    const n = (DevDock.sourceData.containers[tab] || []).filter(x => hidden.has(`containers:${tab}`, HIDE[tab](x))).length;
+    if (n) return hidden.empty(`containers:${tab}`, n);
     return emptyHero({ icon, ...HEROES[tab] });
   }
 
@@ -665,7 +669,7 @@
       volumes: r.volumes.count && `${plural(r.volumes.count, 'unused volume')} and their data`,
     };
     const ok = await confirmDialog(`Remove ${c.label.toLowerCase()}?`,
-      `${c.kinds.map(k => parts[k]).filter(Boolean).join(', ')}${hiddenIn(c.kinds) ? `, including ${hiddenIn(c.kinds)} you hid from the list` : ''}. About ${bytes(t.size)}. Anything in use stays.${c.danger ? ' Volume data cannot be recovered.' : ''}\nSame as: ${c.cli}`, 'Remove');
+      `${c.kinds.map(k => parts[k]).filter(Boolean).join(', ')}${hiddenIn(c.kinds) ? `, including ${hiddenIn(c.kinds)} you hid from the list` : ''}${c.strong && hiddenByStopped() ? `. Also ${plural(hiddenByStopped(), 'hidden image')} only stopped containers use` : ''}. About ${bytes(t.size)}. Anything in use stays.${c.danger ? ' Volume data cannot be recovered.' : ''}\nSame as: ${c.cli}`, 'Remove');
     if (!ok) return;
     showToast('Cleaning up…', 'info', 'prune');
     const res = await sourceAction('containers', 'prune', { kinds: c.kinds });
@@ -723,7 +727,7 @@
       if (!key.startsWith(pre) || !c) return null; // picked in another context, namespace or type
       const name = key.slice(pre.length), r = c.rows.find(x => x.name === name);
       if (!r) return null;
-      const { name: _, ...facts } = r;
+      const { name: _, hash: __, ...facts } = r;
       return { kind: kind.replace(/s$/, '').replace(/sse$/, 'ss'), name, raw: r, facts: { context: k.context, ...(kind === 'nodes' ? {} : { namespace: k.namespace }), ...facts } };
     }
     const d = DevDock.sourceData.containers;

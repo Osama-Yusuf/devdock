@@ -350,6 +350,14 @@ test('Hide is view-only: it drops rows from the list, survives a reload, and Sho
     assert.deepEqual([n, redraws], [1, 1], 'Show all: one write, one render');
     assert.equal(hidden.control('jobs'), '', 'nothing hidden, no control');
     assert.match(hidden.empty('jobs', 3), /All 3 are hidden/);
+    // own keys only: "constructor" and friends aren't hidden by Object.prototype
+    assert.equal(hidden.drop('containers:containers', [{ n: 'constructor' }, { n: 'toString' }], x => x.n).length, 2);
+    assert.equal(hidden.has('jobs', '__proto__'), false);
+    // the count is hidden rows present now; the rest are listed apart, still showable
+    hidden.set('jobs', 'here', 'Here'); hidden.set('jobs', 'gone', 'Gone');
+    const c = hidden.control('jobs', '', ['here', 'other']);
+    assert.match(c, />1 hidden</);
+    assert.match(c, /Not present<\/div>.*Gone/s);
   } finally { delete globalThis.localStorage; delete globalThis.DevDock; delete globalThis.DevDockViews; }
 });
 

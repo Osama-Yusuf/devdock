@@ -860,6 +860,9 @@
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
       btn.disabled = false;
       if (!ok) { busy = false; return; }
+      // a job you just made or saved shows, even if one like it was hidden
+      if (sch === 'cron') Object.keys(hidden.map('jobs')).filter(k => k.startsWith('cron:') && k.endsWith(` ${command}`)).forEach(k => hidden.set('jobs', k, null));
+      else hidden.set('jobs', j ? j.label : body.label, null);
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');
       setTimeout(() => { busy = false; close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
@@ -991,7 +994,7 @@
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
-      ${hidden.control('jobs')}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
+      ${hidden.control('jobs', '', (inScope || []).map(hideKey))}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
     // a job just made or saved lights up once, then the highlight goes
     if (flash && list.some(j => made(j) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
     document.getElementById('jobsView').html = seg + (list.length ? `

@@ -1787,3 +1787,23 @@ test('Storage Scan a folder: a refused scan stays on the current disk, a disk mo
   assert.ok(!asked.some(([a, v]) => a === 'scan' && v === ext.path), 'a disk is picked, not scanned as a folder');
   assert.equal(picker.value, ext.path, 'the disk itself is picked');
 });
+
+test('Scan a folder on an unlisted mount root maps it as a folder and never bounces to the startup disk', async () => {
+  const { context, document, replies } = dashboard();
+  storageWithTreeCount(context, replies);
+  const boot = { name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, total: 100, free: 80 };
+  replies.set('/api/sources/storage/volumes', [boot]);
+  replies.set('/api/sources/storage/chooseFolder', { path: '/Users/me/OrbStack', host: { path: '/Users/me/OrbStack', name: 'OrbStack', total: 50, free: 40 } });
+  replies.set('/api/sources/storage/scan', {});
+  const fetch = context.fetch, sent = [];
+  context.fetch = (url, opts) => { sent.push([url, opts?.body]); return fetch(url, opts); };
+  context.setTab('storage');
+  await settle(); await settle();
+  const pick = document.getElementById('stVol');
+  pick.value = '#folder';
+  document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
+  for (let i = 0; i < 5; i++) await settle();
+  const scan = sent.find(([u]) => u.endsWith('/storage/scan'));
+  assert.deepEqual(JSON.parse(scan[1]), { volume: '/Users/me/OrbStack', folder: true });
+  assert.equal(pick.value, '/Users/me/OrbStack', 'stays on the picked mount');
+});

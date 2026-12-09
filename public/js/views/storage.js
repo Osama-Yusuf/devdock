@@ -63,7 +63,7 @@
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
-  let vol = null, folder = null, vols = [], volsAt = 0, fdaChoice = null;
+  let vol = null, folder = null, vols = [], volsAt = 0, volsSeq = 0, fdaChoice = null;
   try { fdaChoice = localStorage.getItem('devdock:storage-fda-pill'); } catch {}
   const S = () => {
     const s = DevDock.sourceData.storage || {}, v = vol && roots().find(x => x.path === vol);
@@ -84,7 +84,8 @@
   const roots = () => {
     if (memo.vols !== vols || memo.folder !== folder) {
       const host = folder && (vols.find(v => v.path === folder.host.path) || folder.host);
-      memo = { vols, folder, list: folder ? [...vols, { ...folder, host }] : vols };
+      // a folder on a listed disk's own mount stands in for that disk: one option, the one scanned
+      memo = { vols, folder, list: folder ? [...vols.filter(v => v.path !== folder.path), { ...folder, host }] : vols };
     }
     return memo.list;
   };
@@ -608,12 +609,14 @@
     if (S().demo) { vols = DevDock.sourceData.storage.volumes || []; return; } // the demo's disks come with its data
     if (!now && Date.now() - volsAt < 30_000) return;
     volsAt = Date.now();
-    sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
-      if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
-      vols = v;
-      if (raw) setTree(raw); // the root ring is named after its disk
-      DevDockViews.storage.render();
-    });
+    const seq = ++volsSeq; // a newer list (this one's or chooseFolder's) wins over a late reply
+    return sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => { if (seq === volsSeq) setVols(v); });
+  }
+  function setVols(v) {
+    if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
+    vols = v;
+    if (raw) setTree(raw); // the root ring is named after its disk
+    DevDockViews.storage.render();
   }
   function clearMap() {
     raw = tree = null; shapes = []; hot = null;
@@ -637,7 +640,7 @@
     view.querySelector('#stVol').value = vol || '/'; // until the Finder answers
     sourceAction('storage', 'chooseFolder').then(async r => {
       if (!r?.path || vol !== at) return;
-      if (r.disk) return pickVolume(r.path); // a disk's own mount (and /): that disk
+      if (r.disk) { await askVolumes(true); if (vol === at) pickVolume(r.path); return; } // a disk's own mount (and /): that disk
       // switch only once the scan is accepted; a refusal shows its error and leaves the current disk
       if (!await sourceAction('storage', 'scan', { volume: r.path, folder: true }) || vol !== at) return;
       folder = { name: r.path.split('/').pop(), path: r.path, kind: 'folder', host: r.host };

@@ -254,9 +254,16 @@ impl Storage {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
-                if h.path == path { return Ok(json!({ "path": path, "disk": true })); } // a disk's own mount picks that disk
-                Ok(json!({ "path": path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
-                    "total": h.total, "free": h.free } }))
+                let host = json!({ "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+                    "total": h.total, "free": h.free });
+                if h.path != path { return Ok(json!({ "path": path, "host": host })); } // a plain folder
+                // a mount's own root: a disk when the picker lists it, judged like the listing judges it
+                let owned = path.to_string();
+                let (listed, excluded) = tokio::task::spawn_blocking(move || mount_pick(&owned)).await.unwrap_or_default();
+                match disk_pick(path, listed, excluded).map_err(ApiErr::bad)? {
+                    Some(disk) => Ok(json!({ "path": disk, "disk": true })),
+                    None => Ok(json!({ "path": path, "host": host })),
+                }
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
@@ -1376,8 +1383,7 @@ fn volumes() -> Vec<Value> {
     let da = Da::default();
     mounts().into_iter().filter(|m| {
         if m.f_blocks == 0 { return false; }
-        let (mount, from) = (Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags }, cstr(&m.f_mntfromname));
-        let dev = if candidate(&mount, &from) { da.device(&from) } else { Device::default() };
+        let (mount, from, dev) = mount_facts(m, &da);
         listed(&mount, &from, dev)
     }).map(|m| {
         let path = cstr(&m.f_mntonname);
@@ -1425,6 +1431,30 @@ fn fdesetup() -> Option<bool> {
     let mut out = String::new();
     std::io::Read::read_to_string(&mut c.stdout.take()?, &mut out).ok()?;
     Some(out.starts_with("true")) // exits 1 when off, still says "false"
+}
+
+/// A mount root picked in Finder: Some(disk) to map that disk ("/" for the startup disk's data volume), None to map
+/// it as a folder (a nobrowse or otherwise unlisted mount), Err for a .dmg or Time Machine mount
+fn disk_pick(path: &str, listed: bool, excluded: bool) -> Result<Option<String>, &'static str> {
+    if path == "/" || path == DATA { return Ok(Some("/".into())); }
+    if excluded { return Err("DevDock doesn't map disk images or Time Machine disks"); }
+    Ok(listed.then(|| path.to_string()))
+}
+
+/// What the disk picker's listing makes of one mount: its Mount, mntfrom and Device (asked only for candidates)
+fn mount_facts(m: &libc::statfs, da: &Da) -> (Mount, String, Device) {
+    let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    let (mount, from) = (Mount { path: cstr(&m.f_mntonname), fs: cstr(&m.f_fstypename), flags: m.f_flags }, cstr(&m.f_mntfromname));
+    let dev = if candidate(&mount, &from) { da.device(&from) } else { Device::default() };
+    (mount, from, dev)
+}
+
+/// A mount root: (the picker lists it, it's a .dmg or Time Machine mount)
+fn mount_pick(path: &str) -> (bool, bool) {
+    let da = Da::default();
+    let Some(m) = mounts().into_iter().find(|m| unsafe { std::ffi::CStr::from_ptr(m.f_mntonname.as_ptr()) }.to_bytes() == path.as_bytes()) else { return (false, false) };
+    let (mount, from, dev) = mount_facts(&m, &da);
+    (m.f_blocks > 0 && listed(&mount, &from, dev), dev.image || time_machine(&mount.path, &from))
 }
 
 /// The mount a path lives on, from the mount table alone (MNT_NOWAIT): nothing waits on a stale server
@@ -1525,6 +1555,16 @@ fn purgeable(free: u64) -> u64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn disk_pick_only_listed_mounts() {
+        let some = |p: &str| Ok(Some(p.to_string()));
+        assert_eq!(disk_pick("/Volumes/USB", true, false), some("/Volumes/USB"));
+        assert_eq!(disk_pick(DATA, false, false), some("/"));
+        assert_eq!(disk_pick("/", false, false), some("/"));
+        assert_eq!(disk_pick("/Users/me/OrbStack", false, false), Ok(None), "unlisted mount maps as a folder");
+        assert!(disk_pick("/Volumes/Installer", false, true).is_err(), "a .dmg is refused");
+    }
 
     #[test]
     fn a_map_nobody_looked_at_goes_at_the_next_check() {

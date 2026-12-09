@@ -1001,6 +1001,7 @@
     .k8s-refresh:hover { background: var(--bg-hover); color: var(--text); }
     .k8s-refresh.spinning svg { animation: k8sSpin .8s linear infinite; }
     @keyframes k8sSpin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .k8s-retry.spinning svg, .k8s-refresh.spinning svg, .composer.sending .cmp-send svg, .aw-spin, .ad-ring { animation: none; } }
     .k8s-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
     .k8s-tabs { display: flex; gap: 8px; margin: -2px 0 12px; overflow-x: auto; scrollbar-width: none; }
     .k8s-tabs::-webkit-scrollbar { display: none; }
@@ -2693,7 +2694,7 @@
 .st-pill circle { fill: none; stroke-width: 3; stroke: color-mix(in srgb, var(--text) 12%, transparent); }
 .st-pill circle + circle { stroke: var(--green); stroke-linecap: round; transition: stroke-dasharray .4s; }
 .st-pill-ico { flex: none; width: 34px; height: 34px; display: grid; place-items: center; color: var(--green); }
-.st-pill:not(.done) .st-pill-ico > svg:last-child { animation: spin 2.4s linear infinite; }
+.st-pill:not(.done) .st-pill-ico > svg:last-child { display: block; transform-origin: center; transform-box: fill-box; animation: spin 2.4s linear infinite; }
 .st-pill-t { display: flex; flex-direction: column; line-height: 1.15; text-align: left; }
 .st-pill-t em { font-style: normal; font-size: .7rem; color: var(--text-dim); }
 .st-pill-t b { font-size: .95rem; color: var(--green); }

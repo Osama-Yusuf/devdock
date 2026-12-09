@@ -360,6 +360,19 @@
   // the first step that isn't ready, or null when everything is
   const firstBad = (steps, s) => steps.find(k => stepError(k, s)) || null;
 
+  const SCHED_HINT = { launchd: 'Catches up on runs missed while the Mac slept; cron skips them.', cron: 'Skips runs missed while the Mac slept; launchd catches them up.' };
+  // why a scheduler can't take this schedule ('' when it can): "cron can't run At login"
+  // why a scheduler can't take this schedule: an unsupported preset, or a complete value it can't store
+  // (cron and a 45-minute step). null when it can, or while the schedule is still incomplete
+  const schedWhy = (v, sch) => {
+    const p = PRESETS.find(x => x[0] === v.kind);
+    if (!p) return null;
+    if (!presetsFor(sch).includes(v.kind)) return `${sch} can't run ${p[1]}`;
+    const incomplete = (['minutes', 'hours'].includes(v.kind) && !(+v.n > 0)) || (v.kind === 'weekly' && !daysOf(v).length) || (v.kind === 'cron' && !String(v.expr || '').trim());
+    if (incomplete || toSchedule(v, sch)) return null;
+    return ['minutes', 'hours'].includes(v.kind) ? `${sch} can't repeat every ${+v.n} ${v.kind}` : `That schedule doesn't fit ${sch}`;
+  };
+
   // ── The composer's markup; esc comes from dashboard.js, a plain one for tests ──
   const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const defaults = { n: 15, minute: 0, time: '09:00', days: [1], day: 1, expr: '0 * * * *' };
@@ -424,10 +437,10 @@
           </div>
           <div class="jc-sum"><b class="jc-sum-t"></b><div class="jc-next"></div></div>
       </section>
-      <section class="jc-step" data-s="review">
-        <div class="jc-card-sum"><div class="jc-cs-row"><span>Name</span><b class="code jc-cs-label"></b></div><div class="jc-cs-row"><span>Runs</span><b class="code jc-cs-what"></b></div><div class="jc-cs-row"><span>When</span><b class="jc-cs-when"></b></div></div>
-        ${!edit && schedulers.includes('cron') ? `<div class="jc-sched"><label class="toggle"><input type="checkbox" name="useCron"${sched === 'cron' ? ' checked' : ''}><span class="toggle-slider"></span></label>
-          <span><b class="jc-sched-name">${sched}</b> <span class="job-hint">launchd catches up on runs missed while the Mac slept, cron skips them.</span></span></div>` : ''}
+      <section class="jc-step" data-s="review" tabindex="-1" aria-label="Review">
+        <div class="jc-card-sum"><div class="jc-cs-row"><span class="jc-cs-k">Name</span><span class="jc-cs-name"><b class="jc-cs-nice"></b><small class="code jc-cs-label"></small></span></div><div class="jc-cs-row"><span class="jc-cs-k">Runs</span><b class="code jc-cs-what"></b></div><div class="jc-cs-row"><span class="jc-cs-k">When</span><b class="jc-cs-when"></b></div></div>
+        ${!edit && schedulers.includes('cron') ? `<div class="jc-schedbox"><span class="jc-h2">Scheduler</span><div class="jc-sched" role="radiogroup" aria-label="Scheduler">${['launchd', 'cron'].filter(x => schedulers.includes(x)).map(x => `<label><input type="radio" name="scheduler" value="${x}"${x === sched ? ' checked' : ''}><span>${x}${x === 'launchd' ? '<em>Recommended</em>' : ''}</span></label>`).join('')}</div>
+          <span class="job-hint jc-sched-hint"></span><span class="jc-sched-why"></span></div>` : ''}
         <details class="jc-more" data-for="launchd"><summary>More</summary><div class="jc-dbody">
           <label>Label<input name="label" class="code" required pattern="[A-Za-z0-9._\\-]+" placeholder="dev.devdock.backup" value="${esc(j?.kind === 'launchd' ? j.label : o.label || '')}"${edit ? ' disabled' : ''} spellcheck="false" autocomplete="off"><span class="jc-field-err"></span></label>
           <label class="jc-check-row"><input type="checkbox" name="runAtLoad"${p.runAtLoad ? ' checked' : ''}> Also run at login</label>
@@ -444,7 +457,7 @@
       </section>
       </div>
       <div class="job-form-err" role="alert"></div>
-      <div class="modal-footer"><button type="button" class="btn-cancel jc-backbtn" data-back>Back</button><span class="jc-rv"><button type="button" class="bulk-btn jc-pv" data-preview aria-pressed="false">Preview</button><button type="button" class="bulk-btn" data-try>▶ Run once now</button></span><span class="jc-sp"></span>
+      <div class="modal-footer"><button type="button" class="btn-cancel jc-backbtn" data-back>Back</button><span class="jc-rv"><button type="button" class="jc-ghost jc-pv" data-preview aria-pressed="false">Preview</button><button type="button" class="jc-ghost" data-try>▶ Run once now</button></span><span class="jc-sp"></span>
         <span class="jc-why" aria-live="polite"></span><button type="button" class="btn-cancel" data-close>Cancel</button><button type="button" class="btn-primary jc-nextbtn" data-next>Next</button><button type="button" class="btn-primary jc-go" data-create>${edit ? 'Save' : 'Create'}</button></div>
       <div class="jc-done" aria-hidden="true"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-15"/></svg></div>
     </form>`;
@@ -476,7 +489,7 @@
     const st = { tpl: j ? null : 'custom', vals: {}, cmdTouched: !!j, labelTouched: !!j };
     const steps = j ? STEPS.slice(1) : STEPS;
     const sizes = cleanerSizes(window.DevDockViews?.storage?.cleanItems?.());
-    const scheduler = () => j ? j.kind : f.useCron?.checked ? 'cron' : 'launchd';
+    const scheduler = () => j ? j.kind : f.scheduler?.value || 'launchd';
 
     // a step or template change grows or shrinks the sheet instead of jumping
     const morph = fn => {
@@ -597,6 +610,7 @@
       const sec = f.querySelector(`[data-s="${k}"]`);
       const el = k === 'pick' ? sec.querySelector(`[data-tpl="${st.tpl}"]`) || sec.querySelector('.jc-card')
         : k === 'when' ? sec.querySelector('.jc-seg [aria-checked="true"]')
+        : k === 'review' ? sec
         : [...sec.querySelectorAll('input:not([type=hidden]):not([disabled]), button')].find(x => x.offsetParent);
       (el || f).focus({ preventScroll: true });
     };
@@ -689,6 +703,18 @@
     }
     pvBtn.onclick = () => morph(() => { prev.hidden = !prev.hidden; pvBtn.setAttribute('aria-pressed', !prev.hidden); paintPreview(); });
 
+    // the friendly name the list will show, from the server's own rules
+    let nameN = 0, lastLabel = null;
+    let nameT;
+    const nameOf = l => {
+      const n = ++nameN;
+      clearTimeout(nameT);
+      nameT = setTimeout(async () => {
+        const r = l ? await sourceAction('jobs', 'name', { label: l }, () => {}) : null;
+        if (n === nameN && el.isConnected && scheduler() === 'launchd' && f.label.value.trim() === l) f.querySelector('.jc-cs-nice').textContent = r?.name || '';
+      }, 150);
+    };
+
     function sync() {
       const sch = scheduler(), kind = f.kind.value;
       f.querySelectorAll('[data-for]').forEach(x => { x.hidden = sch !== x.dataset.for; });
@@ -696,7 +722,6 @@
       f.querySelectorAll('.jc-seg button').forEach(b => { if (b.dataset.k !== 'keep') b.hidden = !shown.includes(b.dataset.k); });
       if (kind !== 'keep' && !shown.includes(kind)) return setKind('daily');
       f.querySelectorAll('[data-kind]').forEach(x => { x.hidden = !x.dataset.kind.split(' ').includes(kind); });
-      const nm = f.querySelector('.jc-sched-name'); if (nm) nm.textContent = sch;
       f.label.required = !j && sch === 'launchd';
       const v = vals(), tv = tplVals(v);
       f.querySelector('.jc-sum-t').textContent = kind === 'keep' ? `Keeps: ${schedule(j.schedule, j.scope)}` : summary(v);
@@ -715,6 +740,14 @@
       why.textContent = why0;
       nextBtn.disabled = !!why0;
       f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
+      if (sch === 'cron' || j) { nameN++; clearTimeout(nameT); lastLabel = null; f.querySelector('.jc-cs-nice').textContent = j && sch !== 'cron' ? j.name || '' : ''; }
+      else if (f.label.value.trim() !== lastLabel) nameOf(lastLabel = f.label.value.trim());
+      const hint = f.querySelector('.jc-sched-hint');
+      if (hint) {
+        hint.textContent = SCHED_HINT[sch];
+        const whys = [...f.querySelectorAll('[name=scheduler]')].map(r => { const w = schedWhy(v, r.value); r.disabled = !!w && !r.checked; r.parentElement.title = w || ''; return w; });
+        f.querySelector('.jc-sched-why').textContent = whys.filter(Boolean).join('. ');
+      }
       const cw = f.querySelector('.jc-cs-what');
       if (isClean()) { cw.textContent = [...cleanersFor(pr).filter(c => tv.cleaners.includes(c.id)).map(c => c.name), ...(tv.cleaners.includes('folder') ? [`${tv.dir} (older than ${+tv.older} days)`] : [])].join(', ') || '—'; cw.title = f.command.value; }
       else { cw.textContent = f.command.value || '—'; cw.title = ''; }
@@ -735,7 +768,7 @@
       dirty = true;
       if (e.target.closest('.jc-sec') || e.target.name === 'runAtLoad') schedTouched = true;
       if (e.target.name === 'cleaners' || e.target.name === 'tool') { st.cmdTouched = false; morph(() => { rebuild(); autoLabel(); which(); sync(); }); }
-      else if (e.target.name === 'useCron') morph(sync);
+      else if (e.target.name === 'scheduler') morph(sync);
       else sync();
     });
 
@@ -797,6 +830,12 @@
         if (bad === 'review' && scheduler() === 'launchd') { st.labelTouched = true; f.querySelector('.jc-more').open = true; }
         if (f.dataset.step !== bad) go(bad);
         err.textContent = stepError(bad, state());
+        if (bad === 'review') {
+          // the field stepError blamed: timeout is checked first, then the label
+          const s = state(), toBad = s.scheduler === 'launchd' && !inRange(s.v.timeout || 0, 0, 86400);
+          if (toBad) f.querySelector('.jc-adv').open = true;
+          (toBad ? f.timeout : f.label).focus();
+        }
         return;
       }
       const { v, sch, schedule: sched, adv, clean, command } = payload();
@@ -1012,7 +1051,7 @@
     return acts;
   }
 
-  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, tplPlan, STEPS, commandOf, presetsFor, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
+  const api = { render, pick, rowHTML, menuHTML, actionsOf, scoped, filtersFor, reveal, setSystem(on) { showSystem = !!on; try { localStorage.setItem('devdock:jobs-system', on ? '1' : '0'); } catch {} render(); }, bulk, toggle, schedule, toSchedule, fromSchedule, nextRuns, summary, slug, labelError, uniqueLabel, plistXML, plistOf, cronLine, cleanersFor, cleanerForStorage, autoCleaner, scheduleToSend, TEMPLATES, stepError, firstBad, cleanerSizes, tplPlan, STEPS, commandOf, presetsFor, schedWhy, formHTML, act, viewLog: id => sourceAction('jobs', 'log', { id }), create: o => form(null, o || {}), edit: id => { const j = data().find(x => x.id === id); if (j) form(j); }, leave() { details.clear(); open = null; }, setFilter(f) { filter = f; try { localStorage.setItem('devdock:jobs-filter', f); } catch {} render(); } };
   if (typeof DevDockViews !== 'undefined') DevDockViews.jobs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

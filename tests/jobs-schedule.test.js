@@ -89,9 +89,9 @@ test('the label pattern renders as a valid regex', () => {
   assert.equal(pat, '[A-Za-z0-9._\\-]+');
   const re = new RegExp(`^(?:${pat})$`, 'v');
   assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
-  assert.match(html, /name="useCron"/);
+  assert.match(html, /name="scheduler" value="launchd" checked/);
   assert.match(html, / novalidate /);
-  assert.doesNotMatch(formHTML(null, ['launchd']), /useCron/, 'no cron switch without crontab');
+  assert.doesNotMatch(formHTML(null, ['launchd']), /name="scheduler"/, 'no scheduler choice without crontab');
 });
 
 test('job row menus: your jobs can change, system ones only copy and reveal', () => {
@@ -298,4 +298,17 @@ test('picking each template plans its command without throwing', () => {
   }
   assert.equal(J.tplPlan('git', { repo: '~/x' }, { cmdTouched: true }).command, undefined, 'a typed command stays');
   assert.deepEqual(J.tplPlan('clean', { cleaners: ['npm', 'folder'] }), { clean: true, folder: true });
+});
+
+test('schedWhy: a reason for an unsupported preset or an unstorable complete value, null while incomplete', () => {
+  const { schedWhy } = require('../public/js/views/jobs.js');
+  assert.equal(schedWhy({ kind: 'login' }, 'cron'), "cron can't run At login");
+  assert.equal(schedWhy({ kind: 'minutes', n: 45 }, 'cron'), "cron can't repeat every 45 minutes", 'a complete value cron can\'t store');
+  assert.equal(schedWhy({ kind: 'minutes', n: 15 }, 'cron'), null);
+  assert.equal(schedWhy({ kind: 'minutes', n: '' }, 'cron'), null, 'incomplete: blank n');
+  assert.equal(schedWhy({ kind: 'weekly', days: [] }, 'launchd'), null, 'incomplete: no days');
+  assert.equal(schedWhy({ kind: 'cron', expr: '' }, 'cron'), null, 'incomplete: empty expr');
+  assert.equal(schedWhy({ kind: 'keep' }, 'cron'), null);
+  assert.equal(schedWhy({ kind: 'daily', time: '09:00' }, 'cron'), null);
+  assert.equal(schedWhy({ kind: 'boot' }, 'launchd'), "launchd can't run At boot");
 });

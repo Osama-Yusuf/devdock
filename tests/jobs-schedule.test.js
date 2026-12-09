@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// dashboard.js's esc, which the row menus use
+globalThis.esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const { schedule, menuHTML, scoped, filtersFor } = require('../public/js/views/jobs.js');
 
 test('launchd schedules read as plain English', () => {
@@ -97,9 +99,9 @@ test('the label pattern renders as a valid regex', () => {
 test('job row menus: your jobs can change, system ones only copy and reveal', () => {
   const labels = h => [...h.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(m => m[1]).filter(l => l !== '⋯');
   const user = { id: 'u', kind: 'launchd', scope: 'user', label: 'com.me.x', loaded: true, path: '/Users/me/Library/LaunchAgents/com.me.x.plist', program: '/bin/sh', args: ['/bin/sh', '-c', 'echo hi'] };
-  assert.deepEqual(labels(menuHTML(user, 0)), ['Edit', 'Disable', 'Run now', 'Show plist in Finder', 'Copy label', 'Copy command', 'Delete']);
+  assert.deepEqual(labels(menuHTML(user, 0)), ['Edit', 'Disable', 'Run now', 'Show plist in Finder', 'Copy label', 'Copy command', 'Delete', 'Hide']);
   const sys = { id: 's', kind: 'launchd', scope: 'daemon', label: 'com.apple.y', path: '/System/Library/LaunchDaemons/com.apple.y.plist', program: '/usr/libexec/y', args: [] };
-  assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command']);
+  assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command', 'Hide']);
   assert.match(menuHTML({ ...user, loaded: false }, 2), />Enable</);
 });
 
@@ -132,11 +134,11 @@ test('bulk leaves app jobs out unless only app jobs are picked', () => {
 test('an app job reads App in its chip and in the selection facts', () => {
   const { rowHTML, pick } = require('../public/js/views/jobs.js');
   const app = { id: 'g', kind: 'launchd', scope: 'user', app: true, label: 'com.google.x', program: '/x', schedule: {} };
-  global.DevDock = { sourceData: { jobs: { jobs: [app] } } }; global.esc = String;
+  global.DevDock = { sourceData: { jobs: { jobs: [app] } } };
   try {
     assert.match(rowHTML(app, 0), /<span class="chip chip-mux">App<\/span>/);
     assert.equal(pick('g').facts.kind, 'App');
-  } finally { delete global.DevDock; delete global.esc; }
+  } finally { delete global.DevDock; }
 });
 
 const J = require('../public/js/views/jobs.js');
@@ -311,4 +313,84 @@ test('schedWhy: a reason for an unsupported preset or an unstorable complete val
   assert.equal(schedWhy({ kind: 'keep' }, 'cron'), null);
   assert.equal(schedWhy({ kind: 'daily', time: '09:00' }, 'cron'), null);
   assert.equal(schedWhy({ kind: 'boot' }, 'launchd'), "launchd can't run At boot");
+});
+
+test('Hide is view-only: it drops rows from the list, survives a reload, and Show brings them back', () => {
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+  let redraws = 0;
+  globalThis.DevDock = { tab: 'jobs' };
+  globalThis.DevDockViews = { jobs: { render: () => redraws++ } };
+  try {
+    const { hidden } = require('../public/js/rowmenu.js');
+    const rows = [{ label: 'a' }, { label: 'b' }, { label: 'c' }];
+    hidden.set('jobs', 'b', 'Job B');
+    hidden.set('jobs', 'c', 'Job <c>');
+    assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a']);
+    assert.equal(hidden.drop('containers:images', rows, r => r.label).length, 3, 'per tab');
+    assert.equal(redraws, 2, 'the open tab redraws');
+    assert.ok(JSON.parse(store.get('devdock:hidden')).jobs.b, 'persisted');
+    const ctl = hidden.control('jobs');
+    assert.match(ctl, /<summary[^>]*>2 hidden<\/summary>/);
+    assert.match(ctl, /Job &#60;c&#62;/, 'labels are escaped');
+    assert.match(hidden.item('jobs', "x'y", 'l'), /data-k="x&#39;y"/);
+    hidden.set('jobs', 'b', null);
+    assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a', 'b']);
+    // scopes inside one tab: count, list and Show all only touch their own
+    hidden.set('k8s', 'ctx/ns1/pods/deployment/web', 'web'); hidden.set('k8s', 'ctx/ns2/pods/deployment/api', 'api');
+    assert.equal(hidden.count('k8s', 'ctx/ns1/pods/'), 1);
+    assert.match(hidden.control('k8s', 'ctx/ns1/pods/'), />1 hidden</);
+    hidden.showAll('k8s', 'ctx/ns1/pods/');
+    assert.deepEqual(Object.keys(hidden.map('k8s')), ['ctx/ns2/pods/deployment/api']);
+    redraws = 0;
+    hidden.set('jobs', 'a', 'A');
+    const writes = store.set; let n = 0; store.set = (k, v) => { n++; return writes.call(store, k, v); };
+    redraws = 0;
+    hidden.showAll('jobs');
+    assert.deepEqual([n, redraws], [1, 1], 'Show all: one write, one render');
+    assert.equal(hidden.control('jobs'), '', 'nothing hidden, no control');
+    assert.match(hidden.empty('jobs', 3), /All 3 are hidden/);
+    // own keys only: "constructor" and friends aren't hidden by Object.prototype
+    assert.equal(hidden.drop('containers:containers', [{ n: 'constructor' }, { n: 'toString' }], x => x.n).length, 2);
+    assert.equal(hidden.has('jobs', '__proto__'), false);
+    // the count is hidden rows present now; the rest are listed apart, still showable
+    hidden.set('jobs', 'here', 'Here'); hidden.set('jobs', 'gone', 'Gone');
+    const c = hidden.control('jobs', '', ['here', 'other']);
+    assert.match(c, />1 hidden</);
+    assert.match(c, /Not present<\/div>.*Gone/s);
+  } finally { delete globalThis.localStorage; delete globalThis.DevDock; delete globalThis.DevDockViews; }
+});
+
+test('a pod is hidden by its owner, never by guessing at its name', () => {
+  const { k8sWho } = require('../public/js/rowmenu.js');
+  assert.equal(k8sWho({ name: 'web-proxy-5d8f9c7b6-x2k4q', owner: 'ReplicaSet/web-proxy-5d8f9c7b6', hash: '5d8f9c7b6' }), 'deployment/web-proxy');
+  assert.equal(k8sWho({ name: 'web-proxy-5d8f9c7b6-x2k4q', owner: 'ReplicaSet/web-proxy-5d8f9c7b6' }), 'replicaset/web-proxy-5d8f9c7b6', 'no hash label: the RS as is');
+  assert.equal(k8sWho({ name: 'api-gateway-x2k4q', owner: 'DaemonSet/api-gateway' }), 'daemonset/api-gateway');
+  assert.equal(k8sWho({ name: 'api-gateway-x2k4q' }), 'pod/api-gateway-x2k4q', 'unowned: the name, nothing stripped');
+  assert.equal(k8sWho({ name: 'hello-world' }), 'pod/hello-world');
+  assert.equal(k8sWho({ name: 'kube-apiserver-minikube', owner: 'Node/minikube' }), 'pod/kube-apiserver-minikube', 'static/mirror pod');
+  assert.equal(k8sWho({ name: 'db-0', owner: 'StatefulSet/db' }), 'statefulset/db');
+});
+
+test('hiding a selected job drops it: select 3, hide 1, bulk acts on 2', async () => {
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+  const jobs = ['a', 'b', 'c'].map(x => ({ id: x, kind: 'launchd', scope: 'user', label: `com.me.${x}`, loaded: true, path: `/Users/me/Library/LaunchAgents/com.me.${x}.plist`, program: '/bin/sh', args: ['/bin/sh', '-c', 'x'] }));
+  globalThis.DevDock = { tab: 'other', sourceData: { jobs: { jobs } } };
+  let asked;
+  globalThis.confirmDialog = async () => true;
+  globalThis.sourceAction = async (s, a, body) => { asked = body; return { done: body.ids.length }; };
+  globalThis.showToast = () => {};
+  try {
+    const { pick, bulk } = require('../public/js/views/jobs.js');
+    const { hidden } = require('../public/js/rowmenu.js');
+    hidden.showAll('jobs');
+    const sel = ['a', 'b', 'c'];
+    assert.equal(sel.map(pick).filter(Boolean).length, 3);
+    hidden.set('jobs', 'com.me.b', 'b');
+    const items = sel.map(pick).filter(Boolean); // js/selection.js: a key pick() refuses leaves the selection
+    assert.deepEqual(items.map(i => i.raw.id), ['a', 'c']);
+    await bulk(items).find(a => a.label === 'Disable').run();
+    assert.deepEqual(asked.ids, ['a', 'c']);
+  } finally { for (const k of ['localStorage', 'DevDock', 'confirmDialog', 'sourceAction', 'showToast']) delete globalThis[k]; }
 });

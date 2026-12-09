@@ -68,11 +68,14 @@ pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, names: Mutex<Ca
  pub runner: Runner, pub home: PathBuf,
     /// Run once now: (script for /bin/sh -c, timeout seconds). Injected like `runner`
     pub tryer: Tryer,
+    /// Tests only: where the cleaners' tools are looked up instead of the search path (stubs)
+    #[cfg(test)]
+    pub bins: Option<PathBuf>,
     /// held across every crontab read-modify-write so two edits can't drop each other's line
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), #[cfg(test)] bins: None, home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -845,6 +848,18 @@ impl Jobs {
 
     fn expand(&self, p: &str) -> PathBuf { expand(&self.home, p) }
 
+    /// A cleaner's tool: its full path, or the bare name for the job's PATH to find
+    fn bin(&self, tool: &str) -> String {
+        // a test with stubs never reaches a real tool: a missing stub fails it
+        #[cfg(test)]
+        if let Some(d) = &self.bins {
+            let p = d.join(tool);
+            assert!(p.is_file(), "no stub for {tool} in {d:?}");
+            return p.to_string_lossy().into_owned();
+        }
+        find_bin(tool).unwrap_or_else(|| tool.to_string())
+    }
+
     /// Does the command's program exist: the first word that isn't VAR=value, a path or a name on PATH
     fn which(&self, p: &Value) -> Value {
         let c = p["command"].as_str().unwrap_or("");
@@ -884,7 +899,7 @@ impl Jobs {
             let id = id.as_str().unwrap_or("");
             cmds.push(if id == "xcode" { XCODE_CLEAN.to_string() } else {
                 let (_, tool, args) = CLEANERS.iter().find(|x| x.0 == id).ok_or_else(|| ApiErr::bad("Unknown cleaner"))?;
-                format!("{} {args}", shq(&find_bin(tool).unwrap_or_else(|| tool.to_string())))
+                format!("{} {args}", shq(&self.bin(tool)))
             });
         }
         if c["dir"].is_string() {
@@ -1012,16 +1027,18 @@ fn first_word(c: &str) -> Option<String> {
 
 /// The command a folder clean job runs, exactly as written to the plist
 /// Two passes, never -delete (it implies -depth, which turns -prune off): files and links not changed here
-/// for `days` go, then empty folders. Both walks prune any folder holding .git, so a repo inside is never touched
+/// for `days` go, then folders left empty (no age: removing files resets a folder's ctime), deepest first
+/// so nested empty ones go too; rmdir leaves any that aren't empty. Never the folder itself (-mindepth 1).
+/// Both walks prune any folder holding .git, so a repo inside is never touched. Exits as the file pass did
 fn find_cmd(dir: &Path, days: u64) -> String {
     let (d, keep) = (shq(&dir.to_string_lossy()), r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o");
-    format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; /usr/bin/find {d} {keep} -type d -empty -ctime +{days} -exec /bin/rmdir {{}} + 2>/dev/null")
+    format!(r"/usr/bin/find {d} {keep} \( -type f -o -type l \) -ctime +{days} -exec /bin/rm -f {{}} + ; s=$?; /usr/bin/find {d} {keep} -type d -print0 | /usr/bin/sort -rz | /usr/bin/xargs -0 /bin/rmdir 2>/dev/null; [ $s -eq 0 ]")
 }
 
 /// The cache cleaners a clean job can run: (id, tool, arguments). js/views/jobs.js shows the same list
 const CLEANERS: [(&str, &str, &str); 7] = [("pnpm", "pnpm", "store prune"), ("npm", "npm", "cache clean --force"), ("yarn", "yarn", "cache clean"), ("brew", "brew", "cleanup -s"), ("go", "go", "clean -cache"), ("pip", "pip3", "cache purge"), ("docker", "docker", "builder prune -f")];
 /// Only that one folder's contents, and only when it is there (a missing folder isn't a failure)
-const XCODE_CLEAN: &str = r#"d="$HOME/Library/Developer/Xcode/DerivedData"; [ ! -d "$d" ] || /usr/bin/find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +"#;
+const XCODE_CLEAN: &str = r#"d="$HOME/Library/Developer/Xcode/DerivedData"; [ ! -d "$d" ] || /usr/bin/find "$d" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +"#;
 
 /// Several cleaners in a row: each runs even when one before it failed, then a summary line,
 /// and the exit is non-zero when any failed. One cleaner runs as itself
@@ -1232,7 +1249,7 @@ mod tests {
         let home = root.join("home").canonicalize().unwrap();
         let c = calls.clone();
         let tryer: Tryer = std::sync::Arc::new(move |s, t| { c.lock().unwrap().push(format!("/bin/sh -c {s} ({t}s)")); Out::default() });
-        (Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner, tryer, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+        (Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner, tryer, bins: None, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }
@@ -1455,7 +1472,7 @@ mod tests {
         assert!(dir.join("a.bin").exists());
         let cmd = j.clean_cmd(&json!({ "clean": { "dir": "~/Library/Caches/x", "days": 14 } })).unwrap().unwrap();
         let keep = r"-mindepth 1 -type d -exec /bin/test -e {}/.git \; -prune -o";
-        assert_eq!(cmd, format!(r"/usr/bin/find '{ds}' {keep} \( -type f -o -type l \) -ctime +14 -exec /bin/rm -f {{}} + ; /usr/bin/find '{ds}' {keep} -type d -empty -ctime +14 -exec /bin/rmdir {{}} + 2>/dev/null"));
+        assert_eq!(cmd, format!(r"/usr/bin/find '{ds}' {keep} \( -type f -o -type l \) -ctime +14 -exec /bin/rm -f {{}} + ; s=$?; /usr/bin/find '{ds}' {keep} -type d -print0 | /usr/bin/sort -rz | /usr/bin/xargs -0 /bin/rmdir 2>/dev/null; [ $s -eq 0 ]"));
         assert!(!cmd.contains("-delete") && !cmd.contains("-depth"), "-prune must stay in effect");
 
         // the real find, read-only (-print), over a folder with a repo inside: the repo's files never show up
@@ -1513,6 +1530,80 @@ mod tests {
         std::fs::write(j.home.join("My Scripts/x.sh"), "").unwrap();
         for c in [r#""$HOME/My Scripts/x.sh" --go"#, "'~/My Scripts/x.sh'"] { assert_eq!(j.which(&json!({ "command": c }))["found"], true, "{c}"); }
         assert_eq!(j.which(&json!({ "command": "$HOME/nope.sh" }))["found"], false);
+        std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    /// End to end, for real: every cleaner's generated command through Run once now (real /bin/sh, real find
+    /// and rm) in a fake home. The tools are stubs that only log their arguments; the Xcode and folder passes
+    /// really delete, and only their targets may go
+    #[test]
+    fn every_cleaner_runs_for_real_in_a_fake_home_and_only_its_targets_go() {
+        let (j, data, _, _) = fake("e2e", "", "");
+        let root = data.parent().unwrap().canonicalize().unwrap();
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        let real = crate::util::home().canonicalize().unwrap();
+        // abort before anything runs unless the home is ours, inside the temp dir and nowhere near the real one
+        assert!(j.home.starts_with(&root) && root.starts_with(&tmp) && !real.starts_with(&j.home) && !j.home.starts_with(&real), "abort: {:?} isn't a temp home", j.home);
+        let (bins, log) = (root.join("bin"), root.join("stub.log"));
+        std::fs::create_dir_all(&bins).unwrap();
+        for t in ["pnpm", "npm", "yarn", "go", "pip3", "brew", "docker"] {
+            let f = bins.join(t);
+            std::fs::write(&f, format!("#!/bin/sh\necho \"${{0##*/}} $*\" >> '{}'\n", log.display())).unwrap();
+            std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let j = Jobs { bins: Some(bins.clone()), tryer: Arc::new(real_try), ..j };
+        let h = j.home.clone();
+        let files = |fs: &[&str]| for f in fs { std::fs::create_dir_all(h.join(f).parent().unwrap()).unwrap(); std::fs::write(h.join(f), "x").unwrap(); };
+        // the tools' own caches (their stubs must leave them), what Xcode and the folder pass clean, and decoys
+        let caches = ["Library/pnpm/store/v3/a", ".npm/_cacache/b", "Library/Caches/Yarn/c", "Library/Caches/go-build/d", "Library/Caches/pip/e"];
+        let decoys = ["Documents/keep.txt", "code/app/.git/HEAD", "code/app/main.rs", ".ssh/id_ed25519", "Downloads/outside.txt", "Library/Developer/Xcode/Archives/x.xcarchive",
+            "Downloads/old/repo/.git/HEAD", "Downloads/old/repo/src.rs"];
+        files(&caches); files(&decoys);
+        files(&["Library/Developer/Xcode/DerivedData/App-abc/Build/x.o", "Library/Developer/Xcode/DerivedData/Other/y", "Downloads/old/a.dmg", "Downloads/old/sub/b.zip"]);
+        std::fs::write(root.join("outside-home.txt"), "x").unwrap();
+        // empty folders: nested ones in the target go, one inside a repo there and the target itself stay
+        for d in ["Downloads/old/empty/nested/deeper", "Downloads/old/repo/empty-in-repo", "Downloads/empty-outside"] { std::fs::create_dir_all(h.join(d)).unwrap(); }
+        let all = ["pnpm", "npm", "yarn", "brew", "go", "pip", "docker", "xcode"];
+        let job = json!({ "clean": { "cleaners": all, "dir": "~/Downloads/old", "days": 30 }, "advanced": { "env": { "PATH": bins.to_string_lossy() } } });
+        let (script, _) = j.try_script(&job).unwrap();
+        assert!(script.contains(&format!("'HOME={}'", h.display())) && script.contains(&j.clean_cmd(&job).unwrap().unwrap().replace('\'', r"'\''")), "{script}");
+        assert!(!script.contains("/opt/homebrew") && !script.contains("/usr/local/bin"), "only stubs: {script}");
+
+        let r = j.try_run(&job).unwrap();
+        assert_eq!(r["code"], 0, "{r}");
+        assert!(r["stdout"].as_str().unwrap().contains("devdock: 9 of 9 cleaners ok"), "{r}");
+        let mut logged: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
+        logged.sort();
+        assert_eq!(logged, ["brew cleanup -s", "docker builder prune -f", "go clean -cache", "npm cache clean --force", "pip3 cache purge", "pnpm store prune", "yarn cache clean"]);
+        let dd = h.join("Library/Developer/Xcode/DerivedData");
+        assert!(dd.is_dir() && std::fs::read_dir(&dd).unwrap().next().is_none(), "DerivedData emptied, kept itself");
+        let alive = |fs: &[&str]| for f in fs { assert!(h.join(f).exists(), "{f} must survive"); };
+        alive(&caches); alive(&decoys);
+        alive(&["Downloads/old/a.dmg", "Downloads/old/sub/b.zip"]); // newer than 30 days: the cutoff keeps them
+        // the production +30 command: emptied folders go whatever their age, deepest first; never a repo's or the root
+        assert!(!h.join("Downloads/old/empty").exists(), "nested empty folders go");
+        alive(&["Downloads/old/repo/empty-in-repo", "Downloads/empty-outside", "Downloads/old/sub"]);
+        assert!(h.join("Downloads/old").is_dir());
+        assert!(root.join("outside-home.txt").exists());
+
+        // the same command with the age flipped so today's files count as old: the rest of it runs as generated
+        let (aged, n) = (script.replace("-ctime +30", "-ctime -1"), script.matches("-ctime +30").count());
+        assert_eq!(n, 1, "only the file pass has a cutoff");
+        let o = real_try(&aged, 60);
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        assert!(!h.join("Downloads/old/a.dmg").exists() && !h.join("Downloads/old/sub").exists(), "old files and the emptied folder go");
+        assert!(h.join("Downloads/old").is_dir(), "the folder itself stays");
+        alive(&caches); alive(&decoys); // the repo inside the folder is pruned, never entered
+        assert!(root.join("outside-home.txt").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn with_stubs_a_missing_stub_fails_and_never_falls_back_to_a_real_tool() {
+        let (j, data, _, _) = fake("nostub", "", "");
+        let j = Jobs { bins: Some(data.parent().unwrap().join("empty-bin")), ..j };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| j.clean_cmd(&json!({ "clean": { "cleaners": ["npm"] } }))));
+        assert!(r.is_err(), "a missing stub must fail the test");
         std::fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

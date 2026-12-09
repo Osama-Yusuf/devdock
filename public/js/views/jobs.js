@@ -299,7 +299,7 @@
 
   // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job (or one
   // with DevDock's timeout in front) edits X; any other argv is shown shell-quoted and left alone
-  const { shq: quote, rowMenu } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
+  const { shq: quote, rowMenu, hidden } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
   function commandOf(j) {
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
@@ -860,6 +860,9 @@
       const ok = await sourceAction('jobs', j ? 'save' : 'create', body, m => { err.textContent = m; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); });
       btn.disabled = false;
       if (!ok) { busy = false; return; }
+      // a job you just made or saved shows, even if one like it was hidden
+      if (sch === 'cron') Object.keys(hidden.map('jobs')).filter(k => k.startsWith('cron:') && k.endsWith(` ${command}`)).forEach(k => hidden.set('jobs', k, null));
+      else hidden.set('jobs', j ? j.label : body.label, null);
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');
       setTimeout(() => { busy = false; close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
@@ -956,11 +959,16 @@
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {
     const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
-    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items)}</td>`;
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', hideKey(j), j.name || j.label))}</td>`;
   }
 
+  // what create answers with and the row flashes for: the command for cron, else the label
+  const made = j => j.kind === 'cron' ? j.program : j.label;
+  // Hide's key, stable across reloads: a cron line's id is its position, so the line itself (schedule and command)
+  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.label;
+
   function rowHTML(j, n) {
-    const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash, main = j.name || j.label;
+    const hi = flash && made(j) === flash, main = j.name || j.label;
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}${hi ? ' job-flash' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
       <td class="col-name"><span class="job-main"><span class="trunc" title="${esc(main)}">${esc(main)}</span>${j.origin ? `<span class="chip job-origin">${esc(j.origin)}</span>` : ''}</span>${main !== j.label ? `<span class="trunc job-sub" title="${esc(j.label)}">${esc(j.label)}</span>` : ''}</td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
@@ -973,7 +981,8 @@
 
   function render() {
     if (DevDock.tab !== 'jobs') return;
-    const all = DevDock.sourceData.jobs?.jobs && scoped(DevDock.sourceData.jobs.jobs, showSystem);
+    const raw = DevDock.sourceData.jobs?.jobs;
+    const inScope = raw && scoped(raw, showSystem), all = raw && hidden.drop('jobs', inScope, hideKey);
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
@@ -985,15 +994,16 @@
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
-      <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
+      ${hidden.control('jobs', '', (inScope || []).map(hideKey))}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
     // a job just made or saved lights up once, then the highlight goes
-    if (flash && list.some(j => (j.kind === 'cron' ? j.program : j.label) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
+    if (flash && list.some(j => made(j) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
     document.getElementById('jobsView').html = seg + (list.length ? `
       <div class="scroll"><table class="jobs-table">
         <thead><tr><th>Job</th><th>Kind</th><th>Schedule</th><th>Status</th><th>Runs</th><th></th></tr></thead>
         <tbody>${list.map(rowHTML).join('')}</tbody>
       </table></div>`
       : !all ? skeleton() : q ? emptyMatch('jobs')
+      : !all.length && inScope.length ? hidden.empty('jobs', inScope.length)
       : emptyHero({ title: 'No scheduled jobs here', text: 'launchd agents and daemons and your crontab show up here, with when they run and their logs.' }));
   }
 
@@ -1023,7 +1033,7 @@
   // ── selection (js/selection.js) ──
   function pick(key) {
     const j = data().find(x => x.id === key);
-    return j && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
+    return j && !hidden.has('jobs', hideKey(j)) && { kind: 'job', name: j.label, raw: j, facts: { kind: j.kind === 'cron' ? 'cron' : SCOPE[group(j)], schedule: schedule(j.schedule, j.scope), program: j.program, plist: j.path } };
   }
   // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
   // (crontab ids are line positions: the server rewrites all of them in one go)

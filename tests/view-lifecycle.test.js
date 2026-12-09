@@ -1807,3 +1807,59 @@ test('Scan a folder on an unlisted mount root maps it as a folder and never boun
   assert.deepEqual(JSON.parse(scan[1]), { volume: '/Users/me/OrbStack', folder: true });
   assert.equal(pick.value, '/Users/me/OrbStack', 'stays on the picked mount');
 });
+
+test('Jobs composer: pick cleaners, review, create sends only the picks for the server to build', async () => {
+  const { context, document, replies, timers } = dashboard();
+  const N = context.Element.prototype;
+  // what the composer needs beyond the shared fake DOM: form fields by name, attribute-backed values, FormData
+  const setAttr = N.setAttribute;
+  N.setAttribute = function (k, v) { setAttr.call(this, k, v); if (k === 'value' || k === 'name' || k === 'type') this[k] = String(v); if (k === 'checked') this.checked = true; };
+  N.toggleAttribute = function (k, on) { if (on ?? !this.hasAttribute(k)) this.setAttribute(k, ''); else this.removeAttribute(k); };
+  for (const k of ['offsetHeight', 'offsetWidth', 'offsetLeft', 'scrollHeight']) Object.defineProperty(N, k, { configurable: true, get: () => 0 });
+  const forms = new WeakMap(), qs = N.querySelectorAll;
+  const named = f => forms.get(f) || forms.set(f, new Proxy(f, { get: (t, k) => k in t || typeof k !== 'string' ? Reflect.get(t, k) : t.querySelector(`[name=${k}]`) || undefined })).get(f);
+  N.querySelectorAll = function (s) { return qs.call(this, s).map(n => n.nodeName === 'FORM' ? named(n) : n); };
+  context.FormData = class {
+    constructor(f) { this.e = qs.call(f, 'input, select, textarea').filter(n => n.getAttribute('name') && (!['checkbox', 'radio'].includes(n.getAttribute('type')) || n.checked)).map(n => [n.getAttribute('name'), n.value]); }
+    getAll(k) { return this.e.filter(e => e[0] === k).map(e => e[1]); }
+    [Symbol.iterator]() { return this.e[Symbol.iterator](); }
+  };
+  const sent = [], fetch0 = context.fetch;
+  context.fetch = (url, o) => { sent.push([url, o?.body && JSON.parse(o.body)]); return fetch0(url, o); };
+  // demo-mode probe: what sources/jobs.rs answers with DEVDOCK_DEMO=1
+  replies.set('/api/sources/jobs/probe', { tools: { pnpm: '/opt/homebrew/bin/pnpm', npm: '/opt/homebrew/bin/npm', brew: '/opt/homebrew/bin/brew', docker: '/opt/homebrew/bin/docker' }, xcode: true, cleaners: {}, home: '/Users/demo', path: '/usr/bin:/bin' });
+  replies.set('/api/sources/jobs/dryrun', { command: "'/opt/homebrew/bin/pnpm' store prune" });
+  replies.set('/api/sources/jobs/create', { message: 'Job created' });
+  context.DevDock.sourceData.jobs = { jobs: [], schedulers: ['launchd'] };
+  const flush = async () => { for (let i = 0; i < 4; i++) { await settle(); for (const [id, t] of [...timers]) if (t.type === 'timeout') { timers.delete(id); t.fn(); } } };
+
+  await context.DevDockViews.jobs.create();
+  const ov = document.querySelector('.jc-ov'), f = ov.querySelector('form');
+  assert.ok(f, 'the composer opens');
+  f.querySelector('[data-s="pick"]').dispatchEvent({ type: 'click', target: f.querySelector('[data-tpl="clean"]') });
+  await flush();
+  assert.equal(f.dataset.step, 'what');
+  assert.ok(f.querySelector('.jc-tpl legend'), 'What to clean heading');
+  const box = v => f.querySelectorAll('[name=cleaners]').find(b => b.value === v);
+  assert.deepEqual(f.querySelectorAll('[name=cleaners]').map(b => b.value), ['pnpm', 'npm', 'brew', 'docker', 'xcode', 'folder'], 'only installed tools, Xcode, a folder');
+  assert.ok(box('pnpm').checked, 'the first cleaner starts picked');
+  box('npm').checked = true;
+  for (const type of ['input', 'change']) f.dispatchEvent({ type, target: box('npm') }); // a click fires both
+  await flush();
+  f.querySelector('[data-next]').onclick();
+  await flush();
+  assert.equal(f.dataset.step, 'when');
+  f.querySelector('[data-next]').onclick();
+  await flush();
+  assert.equal(f.dataset.step, 'review');
+  f.querySelector('[data-create]').onclick();
+  await flush();
+  const made = sent.filter(([u]) => u.endsWith('/jobs/create'));
+  assert.equal(made.length, 1, f.querySelector('.job-form-err')?.textContent);
+  const body = made[0][1];
+  assert.deepEqual(body.clean, { cleaners: ['pnpm', 'npm'] }, 'picks only: the server builds and guards the command');
+  assert.equal(body.command, undefined, 'no client-built command');
+  assert.equal(body.scheduler, 'launchd');
+  assert.match(body.label, /^dev\.devdock\.clean-caches/);
+  assert.ok(sent.some(([u, b]) => u.endsWith('/jobs/dryrun') && b.clean.cleaners.includes('npm')), 'the review was built server-side');
+});

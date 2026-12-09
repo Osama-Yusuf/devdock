@@ -299,7 +299,7 @@
 
   // What the command box shows and whether it can change: a DevDock-made [/bin/sh, -c, X] job (or one
   // with DevDock's timeout in front) edits X; any other argv is shown shell-quoted and left alone
-  const { shq: quote, rowMenu } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
+  const { shq: quote, rowMenu, hidden } = typeof DevDockRow !== 'undefined' ? DevDockRow : require('../rowmenu.js');
   function commandOf(j) {
     if (!j || j.kind === 'cron') return { text: j?.program || '', editable: true };
     const a = j.args || [];
@@ -956,8 +956,11 @@
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {
     const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
-    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items)}</td>`;
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', hideKey(j), j.name || j.label))}</td>`;
   }
+
+  // stable across reloads: a cron line's id is its position, its command isn't
+  const hideKey = j => j.kind === 'cron' ? `cron:${j.program}` : j.label;
 
   function rowHTML(j, n) {
     const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash, main = j.name || j.label;
@@ -973,7 +976,7 @@
 
   function render() {
     if (DevDock.tab !== 'jobs') return;
-    const all = DevDock.sourceData.jobs?.jobs && scoped(DevDock.sourceData.jobs.jobs, showSystem);
+    const all = DevDock.sourceData.jobs?.jobs && hidden.drop('jobs', scoped(DevDock.sourceData.jobs.jobs, showSystem), hideKey);
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
     const list = (all || []).filter(j => (filter === 'all' || group(j) === filter)
@@ -985,7 +988,7 @@
     document.getElementById('viewTools').html = all ? '<button class="btn-primary" onclick="DevDockViews.jobs.create()">New job</button>' : '';
     setViewResult(list.length, (all || []).length);
     const seg = `<div class="subbar"><div class="subtabs" role="tablist">${filtersFor(showSystem).map(([k, l]) => `<button role="tab" class="txt" aria-selected="${filter === k}" onclick="DevDockViews.jobs.setFilter('${k}')">${l}${k === 'all' ? '' : `<span class="seg-n">${(all || []).filter(j => group(j) === k).length}</span>`}</button>`).join('')}</div>
-      <label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
+      ${hidden.control('jobs')}<label class="jobs-sys"><input type="checkbox" onchange="DevDockViews.jobs.setSystem(this.checked)"${showSystem ? ' checked' : ''}> Show app &amp; system jobs</label></div>`;
     // a job just made or saved lights up once, then the highlight goes
     if (flash && list.some(j => (j.kind === 'cron' ? j.program : j.label) === flash)) { const f = flash; setTimeout(() => { if (flash === f) { flash = null; } }, 2400); }
     document.getElementById('jobsView').html = seg + (list.length ? `

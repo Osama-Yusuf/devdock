@@ -71,7 +71,16 @@
  const k8sStopped = () => DevDock.sourceData.containers.containers.filter(c => c.k8s && stopped(c)).length;
   const stopped = c => !['running', 'paused', 'restarting'].includes(c.state);
 
-  const { rowMenu: menu, shq } = DevDockRow; // js/rowmenu.js
+  const { rowMenu: menu, shq, hidden } = DevDockRow; // js/rowmenu.js
+  // what Hide remembers a row by: names, not ids, so it stays hidden when recreated
+  const HIDE = {
+    containers: c => c.k8s ? `k8s:${c.k8s.namespace}/${c.k8s.pod}/${c.k8s.container}` : c.name,
+    stacks: s => s.name, images: i => i.tags[0] || i.id, volumes: v => v.name,
+  };
+  const hideLabel = { containers: c => c.k8s ? `${c.k8s.namespace}/${c.k8s.pod}` : c.name, stacks: s => s.name, images: i => i.tags[0] || short(i.id), volumes: v => v.name };
+  const hideItem = (tab, x) => hidden.item(`containers:${tab}`, HIDE[tab](x), hideLabel[tab](x));
+  // the data minus what you hid: lists, counts and "remove matching" all read this
+  const visible = d => d && { ...d, ...Object.fromEntries(Object.keys(HIDE).map(t => [t, d[t] && hidden.drop(`containers:${t}`, d[t], HIDE[t])])) };
   const stackItem = (op, name, icon, text, cls = '') =>
     `<button class="${cls}" onclick="DevDockViews.containers.stack('${op}', this.dataset.v)" data-v="${esc(name)}">${icon}${text}</button>`;
   const item = (action, value, icon, text, cls = '') =>
@@ -141,6 +150,7 @@
           c.k8s && DevDock.sourceData.containers?.k8sStop && `<button class="danger" onclick="DevDockViews.containers.stopK8s()">${ICON.stop}Stop Kubernetes</button>`,
           !stopped(c) && (!c.k8s || k8sCtx) && `<button onclick="DevDockViews.containers.shell(this.dataset.v)" data-v="${esc(c.id)}">${ICON.term}Open a shell</button>`,
           !c.k8s && stopped(c) && `<div class="actions-divider"></div>${item('removeContainer', c.id, ICON.trash, 'Remove', 'danger')}`,
+          hideItem('containers', c),
         ])}</td></tr>`, stopped(c)]), 'No containers here.'),
     // A compose project: its services at a glance, and the stack-wide actions
     stacks: (regions, list) => table(regions, 'ctr-table stk-table', '<th>Stack</th><th>Services</th><th>Ports</th><th>CPU</th><th>Memory</th><th class="col-user">Last ran</th><th class="col-user">Created</th><th></th>',
@@ -162,6 +172,7 @@
           s.filesFound.length && `<button onclick="DevDockViews.containers.openCompose(this.dataset.v)" data-v="${esc(s.name)}">${ICON.file}Open compose file in ${esc(editorName())}</button>`,
           stackItem('show', s.name, ICON.list, 'Show its containers'),
           `<div class="actions-divider"></div>${stackItem('down', s.name, ICON.down, 'Take down', 'danger')}`,
+          hideItem('stacks', s),
         ])}</td></tr>`]), 'No Docker Compose stacks here. Containers started with <span class="code">docker compose up</span> show up as one stack.'),
     images: (regions, list) => table(regions, 'img-table', '<th>Tag</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
       list.map((im, i) => [KEY.images(im), `<tr data-key="i:${esc(im.id)}">
@@ -170,7 +181,7 @@
         <td class="col-user">${when(im.running, im.lastUsed)}</td>
         <td class="col-user">${created(im.createdAt)}</td>
         <td class="col-user code" title="${bytes(im.unique)} not shared with other images">${bytes(im.size)}</td>
-        <td class="actions-cell" style="text-align:right;">${menu(`img-${i}`, [!im.containers && item('removeImage', im.id, ICON.trash, 'Remove', 'danger')])}</td></tr>`]), 'No images here.'),
+        <td class="actions-cell" style="text-align:right;">${menu(`img-${i}`, [!im.containers && item('removeImage', im.id, ICON.trash, 'Remove', 'danger'), hideItem('images', im)])}</td></tr>`]), 'No images here.'),
     volumes: (regions, list) => table(regions, 'img-table', '<th>Name</th><th>Used by</th><th class="col-user">Last used</th><th class="col-user">Created</th><th class="col-user">Size</th><th></th>',
       list.map((v, i) => [KEY.volumes(v), `<tr data-key="v:${esc(v.name)}">
         <td class="col-name"><span class="path-cell"><span class="trunc code" title="${esc(v.name)}">${esc(v.anonymous ? short(v.name) : v.name)}</span>${v.anonymous ? '<span class="chip" title="Created by a container, no name given">anonymous</span>' : ''}${v.project ? `<span class="chip" title="Compose project">${esc(v.project)}</span>` : ''}</span></td>
@@ -178,7 +189,7 @@
         <td class="col-user">${when(v.running, v.lastUsed)}</td>
         <td class="col-user">${created(v.createdAt)}</td>
         <td class="col-user code">${bytes(v.size)}</td>
-        <td class="actions-cell" style="text-align:right;">${menu(`vol-${i}`, [!v.containers && item('removeVolume', v.name, ICON.trash, 'Remove', 'danger')])}</td></tr>`]), 'No volumes here.'),
+        <td class="actions-cell" style="text-align:right;">${menu(`vol-${i}`, [!v.containers && item('removeVolume', v.name, ICON.trash, 'Remove', 'danger'), hideItem('volumes', v)])}</td></tr>`]), 'No volumes here.'),
     build: d => `<div class="cache-card">
         <div><span class="stat-value">${bytes(d.buildCache.size)}</span> <span class="stat-label">in ${plural(d.buildCache.count, 'entry', 'entries')}</span></div>
         <div class="stat-label">${bytes(d.buildCache.reclaimable)} not in use${d.buildCache.lastUsed ? ` · last used ${timeAgo(d.buildCache.lastUsed)}` : ''}</div>
@@ -424,7 +435,9 @@
     `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'describe')" data-v="${esc(r.name)}">${ICON.file}Describe</button>`,
     t === 'pods' && `<button onclick="DevDockViews.containers.openDetail('${t}', this.dataset.v, 'logs')" data-v="${esc(r.name)}">${ICON.list}Logs</button>`,
     t === 'pods' && at?.context && !DevDock.sourceData.k8s?.demo && `<button onclick="DevDockViews.containers.k8sLogs(this.dataset.v)" data-v="${esc(r.name)}">${ICON.term}Logs in terminal</button>`,
+    at && hidden.item('k8s', k8sHideKey(t, r, at), `${KIND1[t] || t}/${r.name}${t === 'nodes' ? '' : ` · ${at.namespace}`}`),
   ])}</td>`;
+  const k8sHideKey = (t, r, at) => `${at.context}/${t === 'nodes' ? '' : at.namespace}/${t}/${r.name}`;
   const kTable = (t, rows, key, none) => rows.length ? `<div class="scroll"><table class="img-table k8s-table"><thead><tr><th>Name</th>${KCOLS[t].map(([h, , c]) => `<th${c ? ` class="${c}"` : ''}>${h}</th>`).join('')}<th></th></tr></thead><tbody>${rows.map(({ r, sub, tds, menu }) =>
     `<tr class="k8s-row" data-key="${esc(key + r.name)}" data-kname="${esc(r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${menu}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
@@ -478,6 +491,7 @@
       ${k.contexts?.length ? searchSelect('context', 'Context', k.context, '', 'c') : ''}
       ${k.context ? searchSelect('namespace', 'Namespace', k.namespace, k.nsError, 'n') : ''}
       ${c?.truncated ? '<span class="subbar-count">Showing the first 500</span>' : ''}
+      ${k.context ? hidden.control('k8s') : ''}
       <span class="k8s-right">${c ? `<span class="subbar-count k8s-at" title="${new Date(c.at).toLocaleString()}">Updated ${new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>` : ''}
       <button class="icon-btn k8s-refresh ${pending ? 'spinning' : ''}" title="Refresh" aria-label="Refresh" onclick="DevDockViews.containers.refreshK8s()">${refreshIcon}</button></span></div>
       ${k.context ? tabsHtml() : ''}`;
@@ -490,8 +504,9 @@
     if (c.fail && !c.rows.length) { setViewResult(0, 0); return show(errCard(c.fail)); }
     const q = searchInput.value.trim().toLowerCase();
     c.prepped ||= c.rows.map((r, n) => prep(kind, r, n)); // once per fetch, not per render
-    const rows = c.prepped.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
-    setViewResult(rows.length, c.rows.length);
+    const hid = hidden.map('k8s'), shown = c.prepped.filter(p => !(k8sHideKey(kind, p.r, page) in hid));
+    const rows = shown.filter(p => hit(q, p.r.name, p.sub || '', ...p.tds.map(strip)));
+    setViewResult(rows.length, shown.length);
     const where = kind === 'nodes' ? 'in this cluster' : 'in this namespace';
     const sf = c.fail || k.fail; // a list or scan-level failure over rows already here
     const stale = sf ? `<div class="k8s-stale">${svg(FICON[sf.kind] || FICON.other, 13)}<span class="trunc">Showing data from ${esc(timeAgo(c.at))} · couldn't refresh: ${esc(sf.title)}</span>${retryBtn('link-btn')}</div>` : '';
@@ -503,7 +518,7 @@
     if (DevDock.tab !== 'containers') return;
     if (!probed) { probed = true; sourceAction('k8s', 'probe', {}, () => {}); }
     if (state.mode === 'k8s' && kubectl() && !opened) { opened = true; fetchIfStale(); } // opening Kubernetes mode: one scan
-    const d = DevDock.sourceData.containers;
+    const d = visible(DevDock.sourceData.containers);
     const stats = document.getElementById('viewStats'), tools = document.getElementById('viewTools');
     if (state.mode === 'k8s' && kubectl()) return renderK8s(stats, tools);
     if (!d?.available) {
@@ -548,6 +563,7 @@
         <button role="tab" aria-selected="${k === tab}" onclick="DevDockViews.containers.setTab('${k}')" aria-label="${t.label}" title="${t.label} \u00B7 ${meta[k]}  \u2325${i + 1}">${svg(t.icon, 16)}<span class="tab-label">${t.label}</span></button>`).join('')}
         </div>
         ${filters.length ? `<div class="seg">${filters.map(([k, label]) => `<button class="${k === f ? 'active' : ''}" onclick="DevDockViews.containers.setFilter('${k}')">${label}</button>`).join('')}</div>` : ''}
+        ${tab === 'build' ? '' : hidden.control(`containers:${tab}`)}
         ${patterns.length ? `<div class="patterns">${DevDockPatterns.html(scope, patterns)}</div>` : ''}
         ${list && !q && (f !== 'all' || pattern) ? `<span class="subbar-count">${list.length} of ${all.length}</span>` : ''}
         ${matching ? `<button class="kill-all-btn subbar-action" ${matching.length ? '' : 'disabled'} onclick="DevDockViews.containers.removeMatching()" title="Only items nothing uses">
@@ -592,7 +608,7 @@
   };
 
   async function removeMatching() {
-    const d = DevDock.sourceData.containers;
+    const d = visible(DevDock.sourceData.containers);
     const tab = state.tab, f = state.filter[tab] || 'all';
     const items = LISTS[tab](d, f, searchInput.value.trim().toLowerCase()).filter(REMOVABLE[tab]).map(REMOVE[tab]);
     if (!items.length) return;

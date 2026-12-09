@@ -455,6 +455,7 @@
     .actions-menu button.danger { color: #fca5a5; }
     .actions-menu button.danger:hover { background: rgba(239,68,68,0.15); }
 
+    .actions-menu > .actions-divider:first-child { display: none; }
     .actions-divider {
       height: 1px; background: var(--border-row); margin: 4px 0;
     }
@@ -1059,6 +1060,17 @@
     .subtabs button[aria-selected="true"] { color: var(--text); background: var(--bg-hover); box-shadow: 0 0 0 1px var(--border); }
     .subbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
     .subbar-count { font-size: 0.75rem; color: var(--text-dim); }
+    .hidden-rows { position: relative; font-size: 0.75rem; color: var(--text-dim); }
+    .hidden-rows > summary { list-style: none; cursor: pointer; padding: 3px 8px; border-radius: 999px; border: 1px dashed var(--border); }
+    .hidden-rows > summary::-webkit-details-marker { display: none; }
+    .hidden-rows > summary:hover, .hidden-rows[open] > summary { color: var(--text); }
+    .hidden-rows > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .hidden-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: 280px; max-height: 300px; overflow: auto; padding: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-input); box-shadow: 0 10px 24px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 2px; }
+    .hidden-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px; color: var(--text); }
+    .hidden-item .trunc { flex: 1; min-width: 0; }
+    .hidden-pop .link-btn { color: var(--accent); width: auto; }
+    .hidden-pop .link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .hidden-all { align-self: flex-end; padding: 4px 6px !important; }
     .subbar-action { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
     .subbar-action[disabled] { opacity: 0.45; cursor: default; pointer-events: none; }
     .orphan-btn.subbar-action { padding: 7px 12px; border-radius: 8px; font-size: 0.8rem; }

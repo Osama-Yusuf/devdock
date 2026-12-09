@@ -97,9 +97,9 @@ test('the label pattern renders as a valid regex', () => {
 test('job row menus: your jobs can change, system ones only copy and reveal', () => {
   const labels = h => [...h.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(m => m[1]).filter(l => l !== '⋯');
   const user = { id: 'u', kind: 'launchd', scope: 'user', label: 'com.me.x', loaded: true, path: '/Users/me/Library/LaunchAgents/com.me.x.plist', program: '/bin/sh', args: ['/bin/sh', '-c', 'echo hi'] };
-  assert.deepEqual(labels(menuHTML(user, 0)), ['Edit', 'Disable', 'Run now', 'Show plist in Finder', 'Copy label', 'Copy command', 'Delete']);
+  assert.deepEqual(labels(menuHTML(user, 0)), ['Edit', 'Disable', 'Run now', 'Show plist in Finder', 'Copy label', 'Copy command', 'Delete', 'Hide']);
   const sys = { id: 's', kind: 'launchd', scope: 'daemon', label: 'com.apple.y', path: '/System/Library/LaunchDaemons/com.apple.y.plist', program: '/usr/libexec/y', args: [] };
-  assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command']);
+  assert.deepEqual(labels(menuHTML(sys, 1)), ['Show plist in Finder', 'Copy label', 'Copy command', 'Hide']);
   assert.match(menuHTML({ ...user, loaded: false }, 2), />Enable</);
 });
 
@@ -311,4 +311,31 @@ test('schedWhy: a reason for an unsupported preset or an unstorable complete val
   assert.equal(schedWhy({ kind: 'keep' }, 'cron'), null);
   assert.equal(schedWhy({ kind: 'daily', time: '09:00' }, 'cron'), null);
   assert.equal(schedWhy({ kind: 'boot' }, 'launchd'), "launchd can't run At boot");
+});
+
+test('Hide is view-only: it drops rows from the list, survives a reload, and Show brings them back', () => {
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+  let redraws = 0;
+  globalThis.DevDock = { tab: 'jobs' };
+  globalThis.DevDockViews = { jobs: { render: () => redraws++ } };
+  try {
+    const { hidden } = require('../public/js/rowmenu.js');
+    const rows = [{ label: 'a' }, { label: 'b' }, { label: 'c' }];
+    hidden.set('jobs', 'b', 'Job B');
+    hidden.set('jobs', 'c', 'Job <c>');
+    assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a']);
+    assert.deepEqual(hidden.drop('containers:images', rows, r => r.label).length, 3, 'per tab');
+    assert.equal(redraws, 2, 'the open tab redraws');
+    assert.ok(JSON.parse(store.get('devdock:hidden')).jobs.b, 'persisted');
+    const ctl = hidden.control('jobs');
+    assert.match(ctl, /<summary[^>]*>2 hidden<\/summary>/);
+    assert.match(ctl, /Job &#60;c&#62;/, 'labels are escaped');
+    assert.match(hidden.item('jobs', "x'y", 'l'), /data-k="x&#39;y"/);
+    hidden.set('jobs', 'b', null);
+    assert.deepEqual(hidden.drop('jobs', rows, r => r.label).map(r => r.label), ['a', 'b']);
+    hidden.showAll('jobs');
+    assert.equal(hidden.control('jobs'), '', 'nothing hidden, no control');
+    assert.equal(store.get('devdock:hidden'), '{}');
+  } finally { delete globalThis.localStorage; delete globalThis.DevDock; delete globalThis.DevDockViews; }
 });

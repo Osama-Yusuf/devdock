@@ -80,18 +80,19 @@
   const atRoot = p => p === '/' || p === vol;
   // the listed disks, then a picked folder with its disk's space
   // the listed disks, then a picked folder; its disk's free space from the live list when listed
+  const BOOT = { name: 'Macintosh HD', path: '/', boot: true };
   let memo = {};
   const roots = () => {
     if (memo.vols !== vols || memo.folder !== folder) {
       const host = folder && (vols.find(v => v.path === folder.host.path) || folder.host);
       // a folder on a listed disk's own mount stands in for that disk: one option, the one scanned
       // no list yet (slow or failed ask): the startup disk still shows, so a picked folder never stands alone
-      const base = vols.length ? vols : [folder?.host?.path === '/' ? { ...folder.host, boot: true } : { name: 'Macintosh HD', path: '/', boot: true }];
+      const h = folder?.host, base = vols.length ? vols : h?.path === '/' ? [{ ...h, boot: true }] : [BOOT, ...(h ? [h] : [])];
       memo = { vols, folder, list: folder ? [...base.filter(v => v.path !== folder.path), { ...folder, host }] : base };
     }
     return memo.list;
   };
-  const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
+  const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || BOOT.name;
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
@@ -983,12 +984,12 @@
       if (!pill) return;
       const C2 = 2 * Math.PI * 16, k = prog.fraction;
       // built once: repainting would restart the spinning spark from 0deg each step
-      if (!pill.firstChild) pill.innerHTML = `<span class="st-pill-ico" aria-hidden="true"><svg class="st-pill-ring" viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16"/></svg><span class="st-pill-spin"></span></span>
+      if (!pill.firstChild) pill.innerHTML = `<span class="st-pill-ico" aria-hidden="true"><svg class="st-pill-ring" viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle class="st-pill-arc" cx="20" cy="20" r="16"/></svg><span class="st-pill-spin"></span></span>
         <span class="st-pill-t"><em></em><b></b></span>`;
       const ico = prog.label === 'Cleaned' ? 'check' : prog.done ? 'stop' : 'spark', box = pill.querySelector('.st-pill-spin');
       if (box.dataset.ico !== ico) { box.dataset.ico = ico; box.innerHTML = I[ico]; }
       pill.classList.toggle('done', prog.done);
-      pill.querySelector('circle + circle').setAttribute('stroke-dasharray', `${(C2 * k).toFixed(1)} ${C2.toFixed(1)}`);
+      pill.querySelector('.st-pill-arc').setAttribute('stroke-dasharray', `${(C2 * k).toFixed(1)} ${C2.toFixed(1)}`);
       pill.querySelector('.st-pill-t em').textContent = prog.label;
       pill.querySelector('.st-pill-t b').textContent = `${fmt(prog.freed)} freed`;
     };

@@ -3163,4 +3163,4 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
       .jc-ov, .jc, .jc *, .job-flash > td { animation: none !important; transition: none !important; }
     }
 
-@media (prefers-reduced-motion: reduce) { .k8s-retry.spinning svg, .k8s-refresh.spinning svg, .composer.sending .cmp-send svg, .aw-spin, .ad-pill.st-running .ad-ring, .ad-pill.st-starting .ad-ring { animation: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; } }

@@ -1533,6 +1533,35 @@ test('a clean that finishes off-tab reloads Storage on return', async () => {
   assert.equal(counter.trees, before + 1);
 });
 
+test('the minimized clean pill updates in place and ends on a check', async () => {
+  const { context, document, replies } = dashboard();
+  storageWithTreeCount(context, replies);
+  replies.set('/api/sources/storage/clean', { items: [{ id: 'x', name: 'X', path: '/x', size: 5, pick: true, how: 'trash' }, { id: 'y', name: 'Y', path: '/y', size: 4, pick: true, how: 'trash' }] });
+  context.setTab('storage');
+  await settle(); await settle();
+  const root = document.getElementById('storageView');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-act="review"]') });
+  const runs = [];
+  const real = context.fetch;
+  context.fetch = (url, ...rest) => url.endsWith('/storage/run') ? new Promise(r => runs.push(() => r({ ok: true, json: async () => ({ freed: 5 }) }))) : real(url, ...rest);
+  const going = document.querySelector('#stRvGo').onclick();
+  document.querySelector('#stRvMin').onclick();
+  const pill = document.querySelector('.st-pill'), ring = pill.querySelector('.st-pill-ring'), spin = pill.querySelector('.st-pill-spin');
+  assert.equal(spin.dataset.ico, 'spark');
+  const dash = () => pill.querySelector('.st-pill-arc').getAttribute('stroke-dasharray');
+  const before = dash();
+  runs.shift()(); await settle(); await settle();
+  assert.equal(pill.querySelector('.st-pill-ring'), ring, 'the ring is the same node across steps');
+  assert.equal(pill.querySelector('.st-pill-spin'), spin, 'the spinner is never rebuilt');
+  assert.notEqual(dash(), before, 'the ring advances');
+  assert.match(pill.querySelector('.st-pill-t b').textContent, /freed/);
+  runs.shift()(); await going;
+  assert.equal(pill.querySelector('.st-pill-ring'), ring);
+  assert.equal(pill.querySelector('.st-pill-t em').textContent, 'Cleaned');
+  assert.equal(spin.dataset.ico, 'check', 'done shows the check');
+  assert.ok(pill.classList.contains('done'));
+});
+
 test('a bin trash that finishes off-tab reloads Storage on return', async () => {
   const { context, document, replies } = dashboard();
   const counter = storageWithTreeCount(context, replies);

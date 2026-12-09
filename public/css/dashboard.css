@@ -173,13 +173,17 @@
     .stat-value { font-size: 1.3rem; font-weight: 600; }
     .stat-label { font-size: 0.8rem; color: var(--text-muted); }
     /* Header metrics: one quiet row, number + muted label, hairline dividers; a dot only where state matters */
-    #viewStats { gap: 0; row-gap: 6px; }
-    .card-header .stat { align-items: center; gap: 5px; padding-inline: 12px; font-size: 0.8rem; line-height: 1; }
-    .card-header .stat:first-child { padding-left: 0; }
-    .card-header .stat + .stat { border-left: 1px solid var(--border); }
+    /* Dividers sit in the 14px gap; clip-path hides the one left of each line's first item, so wrapped rows stay clean */
+    .card-header .stats-left { column-gap: 14px; row-gap: 6px; clip-path: inset(-4px -4px -4px 0); }
+    .card-header .stat { position: relative; align-items: center; gap: 5px; font-size: 0.8rem; line-height: 1; }
+    .card-header .stat::before { content: ''; position: absolute; left: -7.5px; top: 50%; height: 12px; margin-top: -6px; border-left: 1px solid var(--border); }
     .card-header .stat-value { font-size: inherit; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
-    .card-header .stat-label { font-size: inherit; color: var(--text-dim); }
-    .card-header .stat[class*="stat-"] .stat-value::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: currentColor; }
+    .card-header .stat-label { font-size: inherit; color: var(--text-muted); }
+    :is(.stat-ok, .stat-bad, .stat-working, .stat-needs-you) .stat-value::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: currentColor; }
+    /* Ports: one line; runtime pills that don't fit drop out whole instead of wrapping the header */
+    .card-header .stats-left[data-view="servers"] { flex-wrap: nowrap; }
+    .card-header .stats-left[data-view="servers"] > * { flex-shrink: 0; }
+    .card-header .stats-left[data-view="servers"] > .runtime-pills { flex-shrink: 1; min-width: 0; max-height: 22px; overflow: hidden; order: 1; }
 
     .runtime-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 

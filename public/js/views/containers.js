@@ -515,7 +515,7 @@
     }
     const r = d.reclaimable;
     stats.html = `
-      <div class="stat"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
+      <div class="stat${d.containers.some(c => !stopped(c)) ? ' stat-ok' : ''}"><span class="stat-value">${d.containers.filter(c => !stopped(c)).length}/${d.containers.length}</span><span class="stat-label">running</span></div>
       <div class="stat"><span class="stat-value">${bytes(total(['containers', 'images', 'build', 'volumes'], r).size)}</span><span class="stat-label">reclaimable</span></div>`;
     tools.html = cleanupMenuHTML(r);
 

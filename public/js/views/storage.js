@@ -47,6 +47,8 @@
     + (demo ? '' : `<option value="${FOLDER}">Scan a folder…</option>`);
   // free/total sits beside the picker, so a refresh never rewrites an open list
   const volSpace = (v, fmt) => v?.kind === 'folder' ? `${fmt(v.host.free)} free on ${v.host.name}` : v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
+  // a Finder pick: a disk only when the picker lists that mount, else a folder, so a pick never bounces back
+  const pickAs = (r, list) => r.disk && (r.path === '/' || list.some(v => v.path === r.path)) ? 'disk' : 'folder';
   const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
   // snapshots and purgeable space as their own lines; anything estimated says "about"
   function systemLines(s, fmt) {
@@ -59,7 +61,7 @@
   // folders skipped without Full Disk Access: a count, never a silent 0
   // hidden after "Not now", and after Grant until the next scan
   const accessCount = (s, choice) => s.fda !== false || choice === 'no' || choice && choice === 'grant:' + s.scan?.at ? 0 : s.hidden?.folders?.home?.count || 0;
-  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
+  if (typeof module !== 'undefined' && module.exports) { module.exports = Object.assign(CleanProgress, { volOptions, pickAs, FOLDER, volIcon, volSpace, systemLines, accessCount }); return; }
 
   const view = document.getElementById('storageView');
   // another disk picked in the hero: only its used, free and map. Kept for this session only, never saved
@@ -605,14 +607,15 @@
   // another disk: its own map from the top; Clean, Apps and Duplicates are the startup disk's
   // the disk list: on opening Storage, on opening the picker, else at most every 30s
   function askVolumes(now) {
-    if (S().demo) { vols = DevDock.sourceData.storage.volumes || []; return; } // the demo's disks come with its data
-    if (!now && Date.now() - volsAt < 30_000) return;
+    if (S().demo) { vols = DevDock.sourceData.storage.volumes || []; return vols; } // the demo's disks come with its data
+    if (!now && Date.now() - volsAt < 30_000) return vols;
     volsAt = Date.now();
-    sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
-      if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return;
+    return sourceAction('storage', 'volumes', { volume: vol }, () => {}).then(v => {
+      if (!Array.isArray(v) || JSON.stringify(v) === JSON.stringify(vols)) return vols;
       vols = v;
       if (raw) setTree(raw); // the root ring is named after its disk
       DevDockViews.storage.render();
+      return vols;
     });
   }
   function clearMap() {
@@ -637,7 +640,9 @@
     view.querySelector('#stVol').value = vol || '/'; // until the Finder answers
     sourceAction('storage', 'chooseFolder').then(async r => {
       if (!r?.path || vol !== at) return;
-      if (r.disk) return pickVolume(r.path); // a disk's own mount (and /): that disk
+      const as = pickAs(r, await askVolumes(true));
+      if (vol !== at) return;
+      if (as === 'disk') return pickVolume(r.path); // a listed disk's own mount (and /): that disk
       // switch only once the scan is accepted; a refusal shows its error and leaves the current disk
       if (!await sourceAction('storage', 'scan', { volume: r.path, folder: true }) || vol !== at) return;
       folder = { name: r.path.split('/').pop(), path: r.path, kind: 'folder', host: r.host };

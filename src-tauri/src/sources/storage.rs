@@ -254,8 +254,8 @@ impl Storage {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
-                if h.path == path { return Ok(json!({ "path": path, "disk": true })); } // a disk's own mount picks that disk
-                Ok(json!({ "path": path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+                // a disk's own mount picks that disk when the page lists it; the host lets it map it as a folder otherwise
+                Ok(json!({ "path": path, "disk": h.path == path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
                     "total": h.total, "free": h.free } }))
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map

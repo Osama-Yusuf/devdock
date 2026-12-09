@@ -567,7 +567,7 @@
       if (key === lastPillsKey) return; // no change
       lastPillsKey = key;
       runtimePills.innerHTML = '';
-      Object.entries(counts).sort((a, b) => b[1] - a[1]).forEach(([rt, count]) => {
+      Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 2).forEach(([rt, count]) => {
         const color = runtimeDefs[rt]?.color || '#6b7280';
         const name = runtimeDefs[rt]?.name || rt;
         const pill = document.createElement('span');
@@ -577,6 +577,14 @@
         pill.innerHTML = `${runtimeIconHTML(rt, color, runtimeDefs[rt]?.icon, 12)}<span class="pill-count">${count}</span>`;
         runtimePills.appendChild(pill);
       });
+      const rest = Object.entries(counts).sort((x, y) => y[1] - x[1]).slice(2);
+      if (rest.length) {
+        const more = document.createElement('span');
+        more.className = 'runtime-pill runtime-more';
+        more.textContent = `+${rest.length}`;
+        more.title = rest.map(([rt, c]) => `${c} ${runtimeDefs[rt]?.name || rt}`).join('\n');
+        runtimePills.appendChild(more);
+      }
     }
 
     // ── Render (reconciliation — only patch what changed) ─────────────

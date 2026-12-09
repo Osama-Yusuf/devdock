@@ -201,8 +201,8 @@
     const count = k => d.agents.filter(a => a.state?.status === k).length;
     document.getElementById('viewStats').html = `
       <div class="stat"><span class="stat-value">${d.agents.length}</span><span class="stat-label">agents</span></div>
-      ${count('working') ? `<div class="stat stat-working"><span class="stat-value">${count('working')}</span><span class="stat-label">working</span></div>` : ''}
-      ${count('needs-you') ? `<div class="stat stat-needs-you"><span class="stat-value">${count('needs-you')}</span><span class="stat-label">need you</span></div>` : ''}`;
+      ${count('working') ? `<div class="stat"><span class="status-dot working"></span><span class="stat-value">${count('working')}</span><span class="stat-label">working</span></div>` : ''}
+      ${count('needs-you') ? `<div class="stat"><span class="status-dot warn"></span><span class="stat-value">${count('needs-you')}</span><span class="stat-label">need you</span></div>` : ''}`;
     const f = FILTERS.some(([k]) => k === filter) ? filter : 'all';
     if (f === 'worktrees' && !wtBusy && (!wt || Date.now() - wtAt > 30_000)) loadWt();
     const base = d.agents.filter(a => f === 'all' || a.state?.status === f);

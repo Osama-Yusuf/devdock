@@ -1533,6 +1533,35 @@ test('a clean that finishes off-tab reloads Storage on return', async () => {
   assert.equal(counter.trees, before + 1);
 });
 
+test('the minimized clean pill updates in place and ends on a check', async () => {
+  const { context, document, replies } = dashboard();
+  storageWithTreeCount(context, replies);
+  replies.set('/api/sources/storage/clean', { items: [{ id: 'x', name: 'X', path: '/x', size: 5, pick: true, how: 'trash' }, { id: 'y', name: 'Y', path: '/y', size: 4, pick: true, how: 'trash' }] });
+  context.setTab('storage');
+  await settle(); await settle();
+  const root = document.getElementById('storageView');
+  root.dispatchEvent({ type: 'click', target: root.querySelector('[data-act="review"]') });
+  const runs = [];
+  const real = context.fetch;
+  context.fetch = (url, ...rest) => url.endsWith('/storage/run') ? new Promise(r => runs.push(() => r({ ok: true, json: async () => ({ freed: 5 }) }))) : real(url, ...rest);
+  const going = document.querySelector('#stRvGo').onclick();
+  document.querySelector('#stRvMin').onclick();
+  const pill = document.querySelector('.st-pill'), ring = pill.querySelector('.st-pill-ring'), spin = pill.querySelector('.st-pill-spin');
+  assert.equal(spin.dataset.ico, 'spark');
+  const dash = () => pill.querySelector('.st-pill-arc').getAttribute('stroke-dasharray');
+  const before = dash();
+  runs.shift()(); await settle(); await settle();
+  assert.equal(pill.querySelector('.st-pill-ring'), ring, 'the ring is the same node across steps');
+  assert.equal(pill.querySelector('.st-pill-spin'), spin, 'the spinner is never rebuilt');
+  assert.notEqual(dash(), before, 'the ring advances');
+  assert.match(pill.querySelector('.st-pill-t b').textContent, /freed/);
+  runs.shift()(); await going;
+  assert.equal(pill.querySelector('.st-pill-ring'), ring);
+  assert.equal(pill.querySelector('.st-pill-t em').textContent, 'Cleaned');
+  assert.equal(spin.dataset.ico, 'check', 'done shows the check');
+  assert.ok(pill.classList.contains('done'));
+});
+
 test('a bin trash that finishes off-tab reloads Storage on return', async () => {
   const { context, document, replies } = dashboard();
   const counter = storageWithTreeCount(context, replies);
@@ -1806,6 +1835,41 @@ test('Scan a folder on an unlisted mount root maps it as a folder and never boun
   const scan = sent.find(([u]) => u.endsWith('/storage/scan'));
   assert.deepEqual(JSON.parse(scan[1]), { volume: '/Users/me/OrbStack', folder: true });
   assert.equal(pick.value, '/Users/me/OrbStack', 'stays on the picked mount');
+});
+
+test('Storage Scan a folder keeps the startup disk and listed disks in the picker', async () => {
+  const boot = { name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, total: 100, free: 80 };
+  const ext = { name: 'Backup', path: '/Volumes/Backup', kind: 'external', total: 50, free: 10 };
+  const pickFolder = async (document, pick) => {
+    pick.value = '#folder';
+    document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
+    for (let i = 0; i < 5; i++) await settle();
+  };
+  for (const listed of [[boot, ext], null]) { // the disk list answered, or never did
+    const { context, document, replies } = dashboard();
+    storageWithTreeCount(context, replies);
+    replies.set('/api/sources/storage/chooseFolder', { path: '/Users/me/src', host: { path: '/', name: 'Macintosh HD', total: 100, free: 80 } });
+    replies.set('/api/sources/storage/scan', {});
+    replies.set('/api/sources/storage/volumes', listed);
+    context.setTab('storage');
+    await settle(); await settle();
+    const pick = document.getElementById('stVol');
+    await pickFolder(document, pick);
+    assert.equal(pick.value, '/Users/me/src');
+    assert.match(pick.dataset.opts, /value="\/">Macintosh HD/, 'the startup disk stays');
+    assert.match(pick.dataset.opts, /src · Folder/);
+    assert.match(pick.dataset.opts, /Scan a folder/);
+    if (listed) assert.match(pick.dataset.opts, /Backup · External/, 'listed disks stay');
+    const asked = [], real = context.sourceAction;
+    context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume]); return real(id, action, payload); };
+    pick.value = '/';
+    document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
+    await settle(); await settle();
+    assert.equal(pick.value, '/', 'back on the startup disk');
+    const trees = asked.filter(([a]) => a === 'tree');
+    assert.ok(trees.length, 'the startup disk is asked for its tree');
+    assert.ok(trees.at(-1)[1] == null, 'the map comes from the startup disk');
+  }
 });
 
 test('Jobs composer: pick cleaners, review, create sends only the picks for the server to build', async () => {

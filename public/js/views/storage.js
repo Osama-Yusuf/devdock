@@ -42,7 +42,7 @@
   const volKind = v => v.kind || (v.boot ? 'internal' : 'external');
   const volIcon = v => ({ network: 'net', external: 'ext', removable: 'ext', folder: 'folder' })[volKind(v)] || 'disk';
   const FOLDER = '#folder'; // the picker's "Scan a folder…" entry, never a real path
-  const volOptions = (list, esc, root, demo) => (list.length ? list : [{ name: root, path: '/', boot: true }]).map(v =>
+  const volOptions = (list, esc, demo) => list.map(v =>
     `<option value="${esc(v.path)}">${esc(v.name)} · ${v.boot && v.encrypted ? 'Encrypted startup disk' : VOL_KIND[volKind(v)] || 'External'}</option>`).join('')
     + (demo ? '' : `<option value="${FOLDER}">Scan a folder…</option>`);
   // free/total sits beside the picker, so a refresh never rewrites an open list
@@ -80,16 +80,19 @@
   const atRoot = p => p === '/' || p === vol;
   // the listed disks, then a picked folder with its disk's space
   // the listed disks, then a picked folder; its disk's free space from the live list when listed
+  const BOOT = { name: 'Macintosh HD', path: '/', boot: true };
   let memo = {};
   const roots = () => {
     if (memo.vols !== vols || memo.folder !== folder) {
       const host = folder && (vols.find(v => v.path === folder.host.path) || folder.host);
       // a folder on a listed disk's own mount stands in for that disk: one option, the one scanned
-      memo = { vols, folder, list: folder ? [...vols.filter(v => v.path !== folder.path), { ...folder, host }] : vols };
+      // no list yet (slow or failed ask): the startup disk still shows, so a picked folder never stands alone
+      const h = folder?.host, base = vols.length ? vols : h?.path === '/' ? [{ ...h, boot: true }] : [BOOT, ...(h ? [h] : [])];
+      memo = { vols, folder, list: folder ? [...base.filter(v => v.path !== folder.path), { ...folder, host }] : base };
     }
     return memo.list;
   };
-  const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || 'Macintosh HD';
+  const rootName = () => roots().find(v => v.path === (vol || '/'))?.name || BOOT.name;
   const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     sun: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3a9 9 0 0 1 9 9h-5"/><path d="M12 21a9 9 0 0 1-9-9h5"/>'),
@@ -776,7 +779,7 @@
     const scanned = s.scan?.scanned;
     const files = vol ? d.data : scanned ?? d.data, hidden = vol ? 0 : s.hidden?.total ?? (scanned != null ? Math.max(0, d.data - scanned) : 0);
     const picker = view.querySelector('#stVol');
-    const opts = volOptions(roots(), esc, rootName(), s.demo);
+    const opts = volOptions(roots(), esc, s.demo);
     if (picker.dataset.opts !== opts) { picker.dataset.opts = opts; picker.html = opts; }
     if (picker.value !== (vol || '/')) picker.value = vol || '/';
     const cur = roots().find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
@@ -980,11 +983,15 @@
     const paintPill = () => {
       if (!pill) return;
       const C2 = 2 * Math.PI * 16, k = prog.fraction;
-      const icon = prog.done ? I.stop : I.spark;
+      // built once: repainting would restart the spinning spark from 0deg each step
+      if (!pill.firstChild) pill.innerHTML = `<span class="st-pill-ico" aria-hidden="true"><svg class="st-pill-ring" viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle class="st-pill-arc" cx="20" cy="20" r="16"/></svg><span class="st-pill-spin"></span></span>
+        <span class="st-pill-t"><em></em><b></b></span>`;
+      const ico = prog.label === 'Cleaned' ? 'check' : prog.done ? 'stop' : 'spark', box = pill.querySelector('.st-pill-spin');
+      if (box.dataset.ico !== ico) { box.dataset.ico = ico; box.innerHTML = I[ico]; }
       pill.classList.toggle('done', prog.done);
-      pill.innerHTML = `<span class="st-pill-ico" aria-hidden="true"><svg class="st-pill-ring" viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16" stroke-dasharray="${(C2 * k).toFixed(1)} ${C2.toFixed(1)}"/></svg>
-        ${prog.label === 'Cleaned' ? I.check : icon}</span>
-        <span class="st-pill-t"><em>${prog.label}</em><b>${fmt(prog.freed)} freed</b></span>`;
+      pill.querySelector('.st-pill-arc').setAttribute('stroke-dasharray', `${(C2 * k).toFixed(1)} ${C2.toFixed(1)}`);
+      pill.querySelector('.st-pill-t em').textContent = prog.label;
+      pill.querySelector('.st-pill-t b').textContent = `${fmt(prog.freed)} freed`;
     };
     const minimize = () => {
       ov.classList.add('min'); ov.inert = true; // hidden sheet takes no keys either

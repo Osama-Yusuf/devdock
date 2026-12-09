@@ -85,7 +85,9 @@
     if (memo.vols !== vols || memo.folder !== folder) {
       const host = folder && (vols.find(v => v.path === folder.host.path) || folder.host);
       // a folder on a listed disk's own mount stands in for that disk: one option, the one scanned
-      memo = { vols, folder, list: folder ? [...vols.filter(v => v.path !== folder.path), { ...folder, host }] : vols };
+      // no list yet (slow or failed ask): the startup disk still shows, so a picked folder never stands alone
+      const base = vols.length ? vols : [{ name: 'Macintosh HD', path: '/', boot: true }];
+      memo = { vols, folder, list: folder ? [...base.filter(v => v.path !== folder.path), { ...folder, host }] : base };
     }
     return memo.list;
   };

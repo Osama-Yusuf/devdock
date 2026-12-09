@@ -1808,6 +1808,39 @@ test('Scan a folder on an unlisted mount root maps it as a folder and never boun
   assert.equal(pick.value, '/Users/me/OrbStack', 'stays on the picked mount');
 });
 
+test('Storage Scan a folder keeps the startup disk and listed disks in the picker', async () => {
+  const boot = { name: 'Macintosh HD', path: '/', kind: 'internal', boot: true, total: 100, free: 80 };
+  const ext = { name: 'Backup', path: '/Volumes/Backup', kind: 'external', total: 50, free: 10 };
+  const pickFolder = async (document, pick) => {
+    pick.value = '#folder';
+    document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
+    for (let i = 0; i < 5; i++) await settle();
+  };
+  for (const listed of [[boot, ext], null]) { // the disk list answered, or never did
+    const { context, document, replies } = dashboard();
+    storageWithTreeCount(context, replies);
+    replies.set('/api/sources/storage/chooseFolder', { path: '/Users/me/src', host: { path: '/', name: 'Macintosh HD', total: 100, free: 80 } });
+    replies.set('/api/sources/storage/scan', {});
+    replies.set('/api/sources/storage/volumes', listed);
+    context.setTab('storage');
+    await settle(); await settle();
+    const pick = document.getElementById('stVol');
+    await pickFolder(document, pick);
+    assert.equal(pick.value, '/Users/me/src');
+    assert.match(pick.dataset.opts, /value="\/">Macintosh HD/, 'the startup disk stays');
+    assert.match(pick.dataset.opts, /src · Folder/);
+    assert.match(pick.dataset.opts, /Scan a folder/);
+    if (listed) assert.match(pick.dataset.opts, /Backup · External/, 'listed disks stay');
+    const asked = [], real = context.sourceAction;
+    context.sourceAction = async (id, action, payload) => { asked.push([action, payload?.volume]); return real(id, action, payload); };
+    pick.value = '/';
+    document.getElementById('storageView').dispatchEvent({ type: 'change', target: pick });
+    await settle(); await settle();
+    assert.equal(pick.value, '/', 'back on the startup disk');
+    assert.ok(asked.filter(([a]) => a === 'tree').at(-1)[1] == null, 'the map comes from the startup disk');
+  }
+});
+
 test('Jobs composer: pick cleaners, review, create sends only the picks for the server to build', async () => {
   const { context, document, replies, timers } = dashboard();
   const N = context.Element.prototype;

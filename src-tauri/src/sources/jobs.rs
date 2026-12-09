@@ -178,40 +178,52 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
 /// under ~/Library (not LaunchAgents), /Library/Application Support or inside an .app, or its label
 /// is an installed app's bundle ID or one under it (`<id>.helper`). A shell `-c` job (what DevDock writes) never is
 pub fn is_app(d: &Value, home: &Path, ids: &HashSet<String>) -> bool {
+    // only the exact forms DevDock writes are surely yours; any other wrapper still gets the label check
+    if d["Program"].is_null() && d["ProgramArguments"].as_array().and_then(|a| sh_cmd(a)).is_some() { return false; }
     let (prog, shell) = runs(d);
-    if shell { return false; }
-    let prog = match prog.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(prog) };
-    let lib = home.join("Library");
-    if (prog.starts_with(&lib) && !prog.starts_with(lib.join("LaunchAgents"))) || prog.starts_with("/Library/Application Support")
-        || prog.to_string_lossy().contains(".app/Contents/") { return true; }
+    let (prog, lib) = (expand(home, &prog), home.join("Library"));
+    // a shell -c line names no folder of its own: only its label can tell
+    let shell_c = shell && d["ProgramArguments"][1] == "-c";
+    if !shell_c && ((prog.starts_with(&lib) && !prog.starts_with(lib.join("LaunchAgents"))) || prog.starts_with("/Library/Application Support")
+        || prog.to_string_lossy().contains(".app/Contents/")) { return true; }
     // the label and each of its dot-prefixes: com.x.app.helper, com.x.app, com.x
     let label = d["Label"].as_str().unwrap_or("").to_lowercase();
     let mut l = label.as_str();
     loop { if ids.contains(l) { return true; } match l.rfind('.') { Some(i) => l = &l[..i], None => return false } }
 }
 
+/// `~/x` under `home`; anything else as is
+fn expand(home: &Path, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(p) } }
+
 /// A label's tail as words: com.google.keystone.agent -> "Keystone agent", sh.atuin.daemon -> "Atuin daemon"
 /// (the reverse-DNS top level goes, the vendor too when more than two parts are left). Vendor: the part after the top level, title-cased
 pub fn label_words(label: &str) -> (String, Option<String>) {
     let parts: Vec<&str> = label.split('.').filter(|p| !p.is_empty()).collect();
-    let (rest, vendor) = match parts.len() { 0 | 1 => (&parts[..], None), 2 | 3 => (&parts[1..], Some(parts[1])), _ => (&parts[2..], Some(parts[1])) };
+    let (rest, vendor) = match parts.len() {
+        0 | 1 => (&parts[..], None),
+        // two parts (atuin.daemon): both name it, the first is the vendor unless it's a local/user word
+        2 => (&parts[..], Some(parts[0]).filter(|v| !["local", "user", "my", "me", "home", "personal", "localhost"].contains(&v.to_lowercase().as_str()))),
+        3 => (&parts[1..], Some(parts[1])), _ => (&parts[2..], Some(parts[1])) };
     let name = cap(&rest.join(" ").replace(['-', '_'], " "));
-    (if name.is_empty() { label.to_string() } else { name }, vendor.map(cap))
+    let name = if name.is_empty() { label.to_string() } else { name };
+    let vendor = vendor.map(cap).filter(|v| !v.eq_ignore_ascii_case(&name));
+    (name, vendor)
 }
 
 fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }
 
 /// (friendly name, who made it) from what's on disk, no processes. `Err` carries the fallback when only
 /// the installing package (pkgutil) could still tell. `exe` is the program that runs (~/ allowed), `app` the row's is_app flag
-pub fn derive_name(label: &str, exe: &str, home: &Path, app: bool, shell: bool) -> Result<(String, String), (String, String)> {
+pub fn derive_name(label: &str, exe: &str, home: &Path, user: bool, app: bool, shell: bool) -> Result<(String, String), (String, String)> {
     let (words, vendor) = label_words(label);
     let vendor = vendor.unwrap_or_default();
-    if let Some(r) = label.strip_prefix("dev.").filter(|r| r.starts_with("devdock.")) { return Ok((label_words(r).0, "DevDock".into())); }
+    if let Some(r) = label.strip_prefix("dev.devdock.") { return Ok((label_words(r).0, "DevDock".into())); }
     if let Some(f) = label.strip_prefix("homebrew.mxcl.") { return Ok((f.into(), "Homebrew".into())); }
-    // your own shell job, whatever it calls
-    if shell { return Ok((words, "You".into())); }
-    let exe = match exe.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(exe) };
-    let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+    // a shell job in your LaunchAgents is yours, whatever it calls
+    let mine = user && !app;
+    if shell { return Ok((words, if mine { "You".into() } else { vendor })); }
+    let exe = expand(home, exe);
+    let real = if exe.is_absolute() { std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone()) } else { exe.clone() };
     let rs = real.to_string_lossy();
     // the outermost bundle: a helper .app inside Foo.app is Foo's
     if let Some(i) = rs.find(".app/") {
@@ -225,11 +237,16 @@ pub fn derive_name(label: &str, exe: &str, home: &Path, app: bool, shell: bool) 
         let f = if pre == "/opt/homebrew/" { seg.iter().position(|s| *s == "Cellar" || *s == "opt").and_then(|i| seg.get(i + 1)).copied() } else { seg.first().copied() };
         if f.is_some_and(|f| label.rsplit('.').next().is_some_and(|l| l.eq_ignore_ascii_case(f))) { return Ok((f.unwrap().into(), "Homebrew".into())); }
     }
+    // an interpreter running a script: pkgutil would only name the interpreter's package
+    let base = real.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    if ["sh", "bash", "zsh", "env", "node", "ruby", "perl"].contains(&base.as_str()) || base.starts_with("python") {
+        return Ok((words, if mine { "You".into() } else { vendor }));
+    }
     if let Ok(r) = exe.strip_prefix(home).or_else(|_| real.strip_prefix(home)) {
         let top = r.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
         // ~/.atuin/bin/atuin is atuin's; ~/Library/... is whoever's label it is; the rest is yours unless an app put it there
         if let Some(t) = top.strip_prefix('.').filter(|t| !t.is_empty() && label.to_lowercase().contains(&t.to_lowercase())) { return Ok((words, cap(t))); }
-        return Ok((words, if top == "Library" || app { vendor } else { "You".into() }));
+        return Ok((words, if top == "Library" || !mine { vendor } else { "You".into() }));
     }
     if real.is_absolute() && real.exists() { Err((words, vendor)) } else { Ok((words, vendor)) }
 }
@@ -260,11 +277,12 @@ pub fn name_rows(rows: &mut [Value], plists: &Cache, home: &Path, names: &mut Ca
         let (exe, shell) = runs(d);
         let (label, app) = (j["label"].as_str().unwrap_or("").to_string(), j["app"] == true);
         let key = format!("{label}\0{exe}\0{app}");
-        let full = match exe.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(&exe) };
+        let full = expand(home, &exe);
         let mtime = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
         seen.insert(key.clone());
-        if names.get(&key).is_none_or(|c| c.0 != mtime) {
-            match derive_name(&label, &exe, home, app, shell) {
+        // a failed probe is cached with `retry`: tried again after it, so the next rows get their turn meanwhile
+        if names.get(&key).is_none_or(|c| c.0 != mtime || c.1["retry"].as_i64().is_some_and(|t| crate::util::now_ms() >= t)) {
+            match derive_name(&label, &exe, home, j["scope"] == "user", app, shell) {
                 Ok((nm, o)) => { names.insert(key.clone(), (mtime, json!({ "name": nm, "origin": o }))); }
                 Err((nm, o)) => { j["name"] = json!(nm); j["origin"] = json!(o);
                     todo.push((n, key, mtime, std::fs::canonicalize(&full).unwrap_or(full).to_string_lossy().into_owned())); continue }
@@ -277,16 +295,15 @@ pub fn name_rows(rows: &mut [Value], plists: &Cache, home: &Path, names: &mut Ca
     todo
 }
 
-/// pkgutil for the pending rows, all at once, 1s in all: a row past that keeps its fallback and is tried
-/// next scan. An answer (exit 0, with or without a pkgid) is cached; a failure isn't
+/// pkgutil for the pending rows, all at once, each capped at 1s by `probe`. An answer (exit 0, with or
+/// without a pkgid) is cached; a failure keeps the fallback and is retried in 10 minutes
 pub async fn probe_rows<F, Fut>(rows: &mut [Value], todo: Vec<Pending>, names: &mut Cache, probe: F)
 where F: Fn(String) -> Fut, Fut: std::future::Future<Output = Out> {
     let mut todo = todo;
     todo.truncate(32); // ponytail: at most 32 pkgutil processes a scan; the rest settle on later scans
-    let outs = futures_util::future::join_all(todo.iter().map(|t| { let f = probe(t.3.clone());
-        async move { tokio::time::timeout(crate::util::SEC, f).await.unwrap_or_default() } })).await;
+    let outs = futures_util::future::join_all(todo.iter().map(|t| probe(t.3.clone()))).await;
     for ((n, key, mtime, _), o) in todo.into_iter().zip(outs) {
-        if o.code != 0 { continue; }
+        if o.code != 0 { names.insert(key, (mtime, json!({ "name": rows[n]["name"], "origin": rows[n]["origin"], "retry": crate::util::now_ms() + 600_000 }))); continue; }
         if let Some(id) = o.stdout.lines().find_map(|l| l.strip_prefix("pkgid: ")) { rows[n]["origin"] = json!(label_words(id.trim()).1.unwrap_or_else(|| id.trim().into())); }
         names.insert(key, (mtime, json!({ "name": rows[n]["name"], "origin": rows[n]["origin"] })));
     }
@@ -322,7 +339,7 @@ impl Jobs {
             let list = parse_list(&list.stdout);
             let h = home();
             let mut cache = std::mem::take(&mut *self.plists.lock().unwrap());
-            let mut names = self.names.lock().unwrap().clone();
+            let mut names = std::mem::take(&mut *self.names.lock().unwrap());
             let (mut jobs, cache, todo, mut names) = tokio::task::spawn_blocking(move || {
                 let mut j = launchd_jobs(&h, &list, &mut cache, &bundle_ids(&app_dirs()));
                 let todo = name_rows(&mut j, &cache, &h, &mut names); (j, cache, todo, names) }).await.unwrap_or_default();
@@ -818,7 +835,7 @@ impl Jobs {
         json!({ "tools": tools, "xcode": xcode, "cleaners": cleaners, "resticPassword": restic, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
     }
 
-    fn expand(&self, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => self.home.join(r), None => PathBuf::from(p) } }
+    fn expand(&self, p: &str) -> PathBuf { expand(&self.home, p) }
 
     /// Does the command's program exist: the first word that isn't VAR=value, a path or a name on PATH
     fn which(&self, p: &Value) -> Value {
@@ -1041,17 +1058,26 @@ mod tests {
         for d in [&app, &home.join("bin"), &home.join(".atuin/bin"), &home.join(".config/x"), &home.join("Library/Google")] { std::fs::create_dir_all(d).unwrap(); }
         for f in [app.join("agent"), home.join("bin/sync.sh"), home.join(".atuin/bin/atuin"), home.join(".config/x/run"), home.join("Library/Google/upd"), root.join("tool"), root.join("slow"), root.join("plain")] { std::fs::write(f, "").unwrap(); }
         let (s, h) = (|p: &Path| p.to_string_lossy().into_owned(), &home);
-        let d = |l: &str, e: &str| derive_name(l, e, h, false, false);
+        let d = |l: &str, e: &str| derive_name(l, e, h, true, false, false);
         let ok = |a: &str, b: &str| Ok((a.to_string(), b.to_string()));
         assert_eq!(d("com.t.w.agent", &s(&app.join("agent"))), ok("Watcher", "Watcher"));
         assert_eq!(d("homebrew.mxcl.postgresql@16", "/nope"), ok("postgresql@16", "Homebrew"));
         assert_eq!(d("com.x.watchman", "/usr/local/Cellar/watchman/1.0/bin/watchman"), ok("watchman", "Homebrew"));
         // a Homebrew interpreter running a script keeps the label's name
-        assert_eq!(d("com.acme.report", "/usr/local/Cellar/node/22/bin/node"), ok("Acme report", "Acme"));
+        assert_eq!(d("com.acme.report", "/usr/local/Cellar/node/22/bin/node"), ok("Acme report", "You"));
         assert_eq!(d("dev.devdock.clean-caches", "/bin/sh"), ok("Clean caches", "DevDock"));
-        assert_eq!(derive_name("com.acme.backup", "/usr/bin/rsync", h, false, true), ok("Acme backup", "You"));
+        assert_eq!(derive_name("com.acme.backup", "/usr/bin/rsync", h, true, false, true), ok("Acme backup", "You"));
+        assert_eq!(derive_name("com.acme.backup", "/usr/bin/rsync", h, false, false, true), ok("Acme backup", "Acme"));
+        assert_eq!(d("com.acme.report", "/usr/bin/python3"), ok("Acme report", "You"));
+        assert_eq!(derive_name("com.acme.report", "/usr/bin/python3", h, false, false, false), ok("Acme report", "Acme"));
+        assert_eq!(label_words("atuin.daemon"), ("Atuin daemon".into(), Some("Atuin".into())));
+        assert_eq!(label_words("local.backup"), ("Local backup".into(), None));
+        let ids: HashSet<String> = ["com.x.app".to_string()].into();
+        assert!(is_app(&json!({"Label": "com.x.app.helper", "ProgramArguments": ["/bin/sh", "/opt/x/run.sh"]}), h, &ids));
+        assert!(is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "/Applications/X.app/Contents/run.sh"]}), h, &HashSet::new()));
+        assert!(!is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "-c", "echo"]}), h, &ids));
         assert_eq!(d("com.example.sync", "~/bin/sync.sh"), ok("Example sync", "You"));
-        assert_eq!(derive_name("com.example.sync", "~/bin/sync.sh", h, true, false), ok("Example sync", "Example"));
+        assert_eq!(derive_name("com.example.sync", "~/bin/sync.sh", h, true, true, false), ok("Example sync", "Example"));
         assert_eq!(d("sh.atuin.daemon", "~/.atuin/bin/atuin"), ok("Atuin daemon", "Atuin"));
         assert_eq!(d("com.me.thing", "~/.config/x/run"), ok("Me thing", "You"));
         assert_eq!(d("com.google.keystone.agent", &s(&home.join("Library/Google/upd"))), ok("Keystone agent", "Google"));
@@ -1067,7 +1093,7 @@ mod tests {
         for (l, n) in [("org.acme.tool", "tool"), ("org.acme.slow", "slow"), ("org.acme.plain", "plain")] {
             let path = format!("/p/{l}.plist");
             plists.insert(path.clone(), (None, json!({"Label": l, "Program": canon(n)})));
-            rows.push(json!({"kind": "launchd", "label": l, "path": path}));
+            rows.push(json!({"kind": "launchd", "scope": "user", "label": l, "path": path}));
         }
         let calls = Mutex::new(0);
         let probe = |p: String| { *calls.lock().unwrap() += 1; let (t, pl) = (tool.clone(), plain.clone());
@@ -1075,7 +1101,10 @@ mod tests {
                 else if p == pl { Out { code: 0, stdout: "volume: /\n".into(), stderr: String::new() } } else { Out { code: -1, ..Default::default() } } } };
         let mut names = Cache::new();
         for _ in 0..2 { let todo = name_rows(&mut rows, &plists, h, &mut names); probe_rows(&mut rows, todo, &mut names, &probe).await; }
-        assert_eq!(*calls.lock().unwrap(), 4, "only the failed probe runs again");
+        assert_eq!(*calls.lock().unwrap(), 3, "a failed probe waits 10 minutes, so the next rows get their turn");
+        names.values_mut().for_each(|v| if v.1["retry"].is_i64() { v.1["retry"] = json!(0) });
+        let todo = name_rows(&mut rows, &plists, h, &mut names); probe_rows(&mut rows, todo, &mut names, &probe).await;
+        assert_eq!(*calls.lock().unwrap(), 4, "then it's tried again");
         assert_eq!((rows[0]["name"].as_str(), rows[0]["origin"].as_str()), (Some("Acme tool"), Some("Vendorco")));
         assert_eq!((rows[1]["origin"].as_str(), rows[2]["origin"].as_str()), (Some("Acme"), Some("Acme")));
         std::fs::remove_dir_all(&root).unwrap();

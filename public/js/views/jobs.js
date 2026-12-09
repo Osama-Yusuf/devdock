@@ -844,10 +844,10 @@
   async function confirmAct(action, jobs, note = '') {
     const w = WORDING[action], j = jobs[0], n = jobs.length;
     if (!w) return true;
-    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.label}?`, w.body(j, n) + note, w.verb);
+    return !!await confirmDialog(`${w.verb} ${n > 1 ? plural(n, 'job') : j.kind === 'cron' ? 'this cron line' : j.name || j.label}?`, w.body(j, n) + note, w.verb);
   }
   async function doAct(j, action) {
-    const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.label;
+    const id = j.id, name = j.kind === 'cron' ? `cron: ${j.program}` : j.name || j.label;
     const r = action === 'enable' || action === 'disable'
       ? await sourceAction('jobs', 'toggle', { id, enable: action === 'enable' })
       : await sourceAction('jobs', action, { id });

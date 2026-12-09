@@ -172,14 +172,13 @@
     .stat { display: flex; align-items: baseline; gap: 6px; }
     .stat-value { font-size: 1.3rem; font-weight: 600; }
     .stat-label { font-size: 0.8rem; color: var(--text-muted); }
-    /* Header metrics: one quiet row, number + muted label, hairline dividers; a dot only where state matters */
-    /* Header metrics: one quiet row, number + muted label, a hairline centred in the gap between metrics */
+    /* Header metrics: one quiet row, number + muted label, hairline dividers in the gap; a dot only where state matters */
     .card-header .stats-left { --stat-gap: 14px; column-gap: var(--stat-gap); row-gap: 6px; }
     .card-header .stat { position: relative; align-items: center; gap: 5px; font-size: 0.8rem; line-height: 1; }
     .card-header .stat:not(:first-child)::before { content: ''; position: absolute; left: calc(var(--stat-gap) / -2); top: 50%; height: 12px; margin-top: -6px; border-left: 1px solid var(--border); }
     .card-header .stat-value { font-size: inherit; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
     .card-header .stat-label { font-size: inherit; color: var(--text-muted); }
-    .card-header .stat .status-dot { margin-right: 1px; }
+    .card-header .stat .status-dot { width: 6px; height: 6px; margin: 0 1px 0 0; box-shadow: none; }
     .runtime-more { color: var(--text-muted); border: 1px solid var(--border); }
 
     .runtime-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

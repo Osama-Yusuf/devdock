@@ -254,8 +254,9 @@ impl Storage {
                 let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
                 let path = match path.trim_end_matches('/') { "" => "/", p => p };
                 let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
-                // a disk's own mount picks that disk when the page lists it; the host lets it map it as a folder otherwise
-                Ok(json!({ "path": path, "disk": h.path == path, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+                let vols = self.volumes(true).await; // fresh: what the picker will list
+                if let Some(disk) = disk_pick(path, &h.path, &vols) { return Ok(json!({ "path": disk, "disk": true, "volumes": vols })); }
+                Ok(json!({ "path": path, "volumes": vols, "host": { "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
                     "total": h.total, "free": h.free } }))
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
@@ -1427,6 +1428,14 @@ fn fdesetup() -> Option<bool> {
     Some(out.starts_with("true")) // exits 1 when off, still says "false"
 }
 
+/// A Finder pick that is a listed disk's own mount: that disk's path ("/" for the startup disk's data volume).
+/// Anything else, an unlisted mount too, maps as a folder
+fn disk_pick(path: &str, host: &str, vols: &[Value]) -> Option<String> {
+    if path != host { return None; }
+    if path == "/" || path == "/System/Volumes/Data" { return Some("/".into()); }
+    vols.iter().any(|v| v["path"] == path).then(|| path.to_string())
+}
+
 /// The mount a path lives on, from the mount table alone (MNT_NOWAIT): nothing waits on a stale server
 struct Host { path: String, total: u64, free: u64 }
 fn host_of(path: &str) -> Option<Host> {
@@ -1523,6 +1532,17 @@ fn purgeable(free: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disk_pick_only_listed_mounts() {
+        use super::disk_pick;
+        let vols = [serde_json::json!({ "path": "/" }), serde_json::json!({ "path": "/Volumes/USB" })];
+        assert_eq!(disk_pick("/Volumes/USB", "/Volumes/USB", &vols).as_deref(), Some("/Volumes/USB"));
+        assert_eq!(disk_pick("/System/Volumes/Data", "/System/Volumes/Data", &vols).as_deref(), Some("/"));
+        assert_eq!(disk_pick("/", "/", &[]).as_deref(), Some("/"));
+        assert_eq!(disk_pick("/Users/me/OrbStack", "/Users/me/OrbStack", &vols), None, "unlisted mount maps as a folder");
+        assert_eq!(disk_pick("/Volumes/USB/x", "/Volumes/USB", &vols), None);
+    }
+
     use super::*;
     use std::fs;
 

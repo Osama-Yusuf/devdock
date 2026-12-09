@@ -91,11 +91,3 @@ test('the disk picker ends with Scan a folder, which asks the Finder', () => {
   assert.ok(html.endsWith(`<option value="${CleanProgress.FOLDER}">Scan a folder…</option>`));
   assert.doesNotMatch(CleanProgress.volOptions([], esc, 'Boot', true), /Scan a folder/, 'not in demo mode');
 });
-
-test('a picked mount is a disk only when the picker lists it', () => {
-  const { pickAs } = CleanProgress, list = [{ path: '/' }, { path: '/Volumes/USB' }];
-  assert.equal(pickAs({ path: '/Volumes/USB', disk: true }, list), 'disk');
-  assert.equal(pickAs({ path: '/', disk: true }, []), 'disk');
-  assert.equal(pickAs({ path: '/Users/me/OrbStack', disk: true }, list), 'folder', 'an unlisted mount maps as a folder, never bounces');
-  assert.equal(pickAs({ path: '/Users/me/src' }, list), 'folder');
-});

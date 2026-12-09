@@ -923,7 +923,7 @@
   function rowHTML(j, n) {
     const hi = flash && (j.kind === 'cron' ? j.program : j.label) === flash, main = j.name || j.label;
     return `<tr class="job-row${open === j.id ? ' is-open' : ''}${hi ? ' job-flash' : ''}" data-key="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open === j.id}">
-      <td class="col-name"><span class="trunc" title="${esc(main)}">${esc(main)}${j.origin ? ` <span class="chip job-origin">${esc(j.origin)}</span>` : ''}</span>${main !== j.label ? `<span class="trunc job-sub" title="${esc(j.label)}">${esc(j.label)}</span>` : ''}</td>
+      <td class="col-name"><span class="job-main"><span class="trunc" title="${esc(main)}">${esc(main)}</span>${j.origin ? `<span class="chip job-origin">${esc(j.origin)}</span>` : ''}</span>${main !== j.label ? `<span class="trunc job-sub" title="${esc(j.label)}">${esc(j.label)}</span>` : ''}</td>
       <td><span class="chip chip-mux">${j.kind === 'cron' ? 'cron' : SCOPE[group(j)]}</span></td>
       <td>${esc(schedule(j.schedule, j.scope))}</td>
       <td>${status(j)}</td>

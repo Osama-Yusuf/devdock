@@ -64,7 +64,7 @@ fn real_try(script: &str, secs: u64) -> Out {
     Out { code, stdout: wait(o), stderr: if late { format!("timed out after {secs}s, stopped\n{stderr}") } else { stderr } }
 }
 
-pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
+pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>, names: Mutex<Cache>,
  pub runner: Runner, pub home: PathBuf,
     /// Run once now: (script for /bin/sh -c, timeout seconds). Injected like `runner`
     pub tryer: Tryer,
@@ -72,7 +72,7 @@ pub struct Jobs { last: Mutex<Vec<Value>>, plists: Mutex<Cache>,
     cron_lock: Mutex<()> }
 
 impl Default for Jobs {
-    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), home: home(), cron_lock: Default::default() } }
+    fn default() -> Self { Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner: Box::new(real_run), tryer: std::sync::Arc::new(real_try), home: home(), cron_lock: Default::default() } }
 }
 
 fn real_run(file: &str, args: &[&str], stdin: Option<&str>) -> Out {
@@ -169,7 +169,7 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
     // cron turns a bare % into a newline: commands are stored with \% and shown without
     let (when, cmd) = (f[..n].join(" "), rest.trim().replace("\\%", "%"));
     Some(json!({
-        "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "path": null,
+        "id": short_hash(&format!("cron:{i}:{l}")), "kind": "cron", "scope": "user", "label": cmd, "name": cmd, "origin": "You", "path": null,
         "program": cmd, "schedule": { "cron": when }, "loaded": on, "pid": null, "lastExit": null, "stdout": null, "stderr": null,
     }))
 }
@@ -178,17 +178,135 @@ fn cron_row(i: usize, l: &str) -> Option<Value> {
 /// under ~/Library (not LaunchAgents), /Library/Application Support or inside an .app, or its label
 /// is an installed app's bundle ID or one under it (`<id>.helper`). A shell `-c` job (what DevDock writes) never is
 pub fn is_app(d: &Value, home: &Path, ids: &HashSet<String>) -> bool {
-    let args: Vec<&str> = d["ProgramArguments"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-    if d["Program"].is_null() && args.len() >= 2 && ["/bin/sh", "/bin/zsh", "/bin/bash"].contains(&args[0]) && args[1] == "-c" { return false; }
-    let prog = d["Program"].as_str().or(args.first().copied()).unwrap_or("");
-    let prog = match prog.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(prog) };
-    let lib = home.join("Library");
-    if (prog.starts_with(&lib) && !prog.starts_with(lib.join("LaunchAgents"))) || prog.starts_with("/Library/Application Support")
-        || prog.to_string_lossy().contains(".app/Contents/") { return true; }
+    // only the exact forms DevDock writes are surely yours; any other wrapper still gets the label check
+    if d["Program"].is_null() && d["ProgramArguments"].as_array().and_then(|a| sh_cmd(a)).is_some() { return false; }
+    let (prog, shell) = runs(d);
+    let (prog, lib) = (expand(home, &prog), home.join("Library"));
+    // a shell -c line names no folder of its own: only its label can tell
+    let shell_c = shell && d["ProgramArguments"][1] == "-c";
+    if !shell_c && ((prog.starts_with(&lib) && !prog.starts_with(lib.join("LaunchAgents"))) || prog.starts_with("/Library/Application Support")
+        || prog.to_string_lossy().contains(".app/Contents/")) { return true; }
     // the label and each of its dot-prefixes: com.x.app.helper, com.x.app, com.x
     let label = d["Label"].as_str().unwrap_or("").to_lowercase();
     let mut l = label.as_str();
     loop { if ids.contains(l) { return true; } match l.rfind('.') { Some(i) => l = &l[..i], None => return false } }
+}
+
+/// `~/x` under `home`; anything else as is
+fn expand(home: &Path, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => home.join(r), None => PathBuf::from(p) } }
+
+/// A label's tail as words: com.google.keystone.agent -> "Keystone agent", sh.atuin.daemon -> "Atuin daemon"
+/// (the reverse-DNS top level goes, the vendor too when more than two parts are left). Vendor: the part after the top level, title-cased
+pub fn label_words(label: &str) -> (String, Option<String>) {
+    let parts: Vec<&str> = label.split('.').filter(|p| !p.is_empty()).collect();
+    let (rest, vendor) = match parts.len() {
+        0 | 1 => (&parts[..], None),
+        // two parts (atuin.daemon): both name it, the first is the vendor unless it's a local/user word
+        2 => (&parts[..], Some(parts[0]).filter(|v| !["local", "user", "my", "me", "home", "personal", "localhost"].contains(&v.to_lowercase().as_str()))),
+        3 => (&parts[1..], Some(parts[1])), _ => (&parts[2..], Some(parts[1])) };
+    let name = cap(&rest.join(" ").replace(['-', '_'], " "));
+    let name = if name.is_empty() { label.to_string() } else { name };
+    let vendor = vendor.map(cap).filter(|v| !v.eq_ignore_ascii_case(&name));
+    (name, vendor)
+}
+
+fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }
+
+/// (friendly name, who made it) from what's on disk, no processes. `Err` carries the fallback when only
+/// the installing package (pkgutil) could still tell. `exe` is the program that runs (~/ allowed), `app` the row's is_app flag
+pub fn derive_name(label: &str, exe: &str, home: &Path, user: bool, app: bool, shell: bool) -> Result<(String, String), (String, String)> {
+    let (words, vendor) = label_words(label);
+    let vendor = vendor.unwrap_or_default();
+    if let Some(r) = label.strip_prefix("dev.devdock.") { return Ok((label_words(r).0, "DevDock".into())); }
+    if let Some(f) = label.strip_prefix("homebrew.mxcl.") { return Ok((f.into(), "Homebrew".into())); }
+    // a shell job in your LaunchAgents is yours, whatever it calls
+    let mine = user && !app;
+    if shell { return Ok((words, if mine { "You".into() } else { vendor })); }
+    let exe = expand(home, exe);
+    let real = if exe.is_absolute() { std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone()) } else { exe.clone() };
+    let rs = real.to_string_lossy();
+    // the outermost bundle: a helper .app inside Foo.app is Foo's
+    if let Some(i) = rs.find(".app/") {
+        let n = Path::new(&rs[..i + 4]).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((n.clone(), n));
+    }
+    // a Homebrew formula names the job only when the label ends in it: node running your script stays yours
+    for pre in ["/opt/homebrew/", "/usr/local/Cellar/", "/usr/local/opt/"] {
+        let Some(r) = rs.strip_prefix(pre) else { continue };
+        let seg: Vec<&str> = r.split('/').collect();
+        let f = if pre == "/opt/homebrew/" { seg.iter().position(|s| *s == "Cellar" || *s == "opt").and_then(|i| seg.get(i + 1)).copied() } else { seg.first().copied() };
+        if f.is_some_and(|f| label.rsplit('.').next().is_some_and(|l| l.eq_ignore_ascii_case(f))) { return Ok((f.unwrap().into(), "Homebrew".into())); }
+    }
+    // an interpreter running a script: pkgutil would only name the interpreter's package
+    let base = real.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    if ["sh", "bash", "zsh", "env", "node", "ruby", "perl"].contains(&base.as_str()) || base.starts_with("python") {
+        return Ok((words, if mine { "You".into() } else { vendor }));
+    }
+    if let Ok(r) = exe.strip_prefix(home).or_else(|_| real.strip_prefix(home)) {
+        let top = r.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+        // ~/.atuin/bin/atuin is atuin's; ~/Library/... is whoever's label it is; the rest is yours unless an app put it there
+        if let Some(t) = top.strip_prefix('.').filter(|t| !t.is_empty() && label.to_lowercase().contains(&t.to_lowercase())) { return Ok((words, cap(t))); }
+        return Ok((words, if top == "Library" || !mine { vendor } else { "You".into() }));
+    }
+    if real.is_absolute() && real.exists() { Err((words, vendor)) } else { Ok((words, vendor)) }
+}
+
+/// What a plist runs, and whether it's a shell job (sh/zsh/bash -c or a script, DevDock's perl timeout
+/// wrapper included): then the program is the script or the command's first word
+pub fn runs(d: &Value) -> (String, bool) {
+    let a = d["ProgramArguments"].as_array().cloned().unwrap_or_default();
+    let s: Vec<&str> = a.iter().filter_map(|x| x.as_str()).collect();
+    if d["Program"].is_null() {
+        if let Some((c, _)) = sh_cmd(&a) { return (first_word(&c).unwrap_or_default(), true); }
+        if s.len() >= 2 && ["/bin/sh", "/bin/zsh", "/bin/bash"].contains(&s[0]) {
+            return (if s[1] == "-c" { s.get(2).and_then(|c| first_word(c)).unwrap_or_default() } else { s[1].into() }, true);
+        }
+    }
+    (d["Program"].as_str().or(s.first().copied()).unwrap_or("").into(), false)
+}
+
+/// A row waiting on pkgutil: (row index, cache key, program mtime, resolved program path)
+type Pending = (usize, String, Option<std::time::SystemTime>, String);
+
+/// Adds `name` and `origin` to launchd rows from their plists (`plists`, keyed by path). Cached per label,
+/// program, its mtime and the app flag; rows only pkgutil can settle come back pending, holding the fallback
+pub fn name_rows(rows: &mut [Value], plists: &Cache, home: &Path, names: &mut Cache) -> Vec<Pending> {
+    let (mut seen, mut todo) = (HashSet::new(), vec![]);
+    for (n, j) in rows.iter_mut().enumerate() {
+        let Some((_, d)) = j["path"].as_str().and_then(|p| plists.get(p)) else { continue };
+        let (exe, shell) = runs(d);
+        let (label, app) = (j["label"].as_str().unwrap_or("").to_string(), j["app"] == true);
+        let key = format!("{label}\0{exe}\0{app}");
+        let full = expand(home, &exe);
+        let mtime = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+        seen.insert(key.clone());
+        // a failed probe is cached with `retry`: tried again after it, so the next rows get their turn meanwhile
+        if names.get(&key).is_none_or(|c| c.0 != mtime || c.1["retry"].as_i64().is_some_and(|t| crate::util::now_ms() >= t)) {
+            match derive_name(&label, &exe, home, j["scope"] == "user", app, shell) {
+                Ok((nm, o)) => { names.insert(key.clone(), (mtime, json!({ "name": nm, "origin": o }))); }
+                Err((nm, o)) => { j["name"] = json!(nm); j["origin"] = json!(o);
+                    todo.push((n, key, mtime, std::fs::canonicalize(&full).unwrap_or(full).to_string_lossy().into_owned())); continue }
+            }
+        }
+        j["name"] = names[&key].1["name"].clone();
+        j["origin"] = names[&key].1["origin"].clone();
+    }
+    names.retain(|k, _| seen.contains(k));
+    todo
+}
+
+/// pkgutil for the pending rows, all at once, each capped at 1s by `probe`. An answer (exit 0, with or
+/// without a pkgid) is cached; a failure keeps the fallback and is retried in 10 minutes
+pub async fn probe_rows<F, Fut>(rows: &mut [Value], todo: Vec<Pending>, names: &mut Cache, probe: F)
+where F: Fn(String) -> Fut, Fut: std::future::Future<Output = Out> {
+    let mut todo = todo;
+    todo.truncate(32); // ponytail: at most 32 pkgutil processes a scan; the rest settle on later scans
+    let outs = futures_util::future::join_all(todo.iter().map(|t| probe(t.3.clone()))).await;
+    for ((n, key, mtime, _), o) in todo.into_iter().zip(outs) {
+        if o.code != 0 { names.insert(key, (mtime, json!({ "name": rows[n]["name"], "origin": rows[n]["origin"], "retry": crate::util::now_ms() + 600_000 }))); continue; }
+        if let Some(id) = o.stdout.lines().find_map(|l| l.strip_prefix("pkgid: ")) { rows[n]["origin"] = json!(label_words(id.trim()).1.unwrap_or_else(|| id.trim().into())); }
+        names.insert(key, (mtime, json!({ "name": rows[n]["name"], "origin": rows[n]["origin"] })));
+    }
 }
 
 /// Every plist in the three launchd folders. `home` is passed in so tests can point it elsewhere
@@ -221,8 +339,12 @@ impl Jobs {
             let list = parse_list(&list.stdout);
             let h = home();
             let mut cache = std::mem::take(&mut *self.plists.lock().unwrap());
-            let (mut jobs, cache) = tokio::task::spawn_blocking(move || {
-                let j = launchd_jobs(&h, &list, &mut cache, &bundle_ids(&app_dirs())); (j, cache) }).await.unwrap_or_default();
+            let mut names = std::mem::take(&mut *self.names.lock().unwrap());
+            let (mut jobs, cache, todo, mut names) = tokio::task::spawn_blocking(move || {
+                let mut j = launchd_jobs(&h, &list, &mut cache, &bundle_ids(&app_dirs()));
+                let todo = name_rows(&mut j, &cache, &h, &mut names); (j, cache, todo, names) }).await.unwrap_or_default();
+            probe_rows(&mut jobs, todo, &mut names, |p| async move { run("/usr/sbin/pkgutil", &["--file-info", &p], crate::util::SEC).await }).await;
+            *self.names.lock().unwrap() = names;
             *self.plists.lock().unwrap() = cache;
             // launchctl failed: keep what the last scan knew rather than calling every job "not loaded"
             if !listed {
@@ -713,7 +835,7 @@ impl Jobs {
         json!({ "tools": tools, "xcode": xcode, "cleaners": cleaners, "resticPassword": restic, "path": crate::util::search_path(), "home": if c.demo { "/Users/demo".into() } else { self.home.to_string_lossy().into_owned() } })
     }
 
-    fn expand(&self, p: &str) -> PathBuf { match p.strip_prefix("~/") { Some(r) => self.home.join(r), None => PathBuf::from(p) } }
+    fn expand(&self, p: &str) -> PathBuf { expand(&self.home, p) }
 
     /// Does the command's program exist: the first word that isn't VAR=value, a path or a name on PATH
     fn which(&self, p: &Value) -> Value {
@@ -928,6 +1050,66 @@ fn env_of(v: &Value) -> ApiResult<Vec<(String, String)>> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn job_names_and_origins_come_from_the_disk() {
+        let root = std::env::temp_dir().join(format!("jobnames-{}", std::process::id()));
+        let home = root.join("home");
+        let app = root.join("Apps/Watcher.app/Contents/Helpers/Inner.app/Contents/MacOS");
+        for d in [&app, &home.join("bin"), &home.join(".atuin/bin"), &home.join(".config/x"), &home.join("Library/Google")] { std::fs::create_dir_all(d).unwrap(); }
+        for f in [app.join("agent"), home.join("bin/sync.sh"), home.join(".atuin/bin/atuin"), home.join(".config/x/run"), home.join("Library/Google/upd"), root.join("tool"), root.join("slow"), root.join("plain")] { std::fs::write(f, "").unwrap(); }
+        let (s, h) = (|p: &Path| p.to_string_lossy().into_owned(), &home);
+        let d = |l: &str, e: &str| derive_name(l, e, h, true, false, false);
+        let ok = |a: &str, b: &str| Ok((a.to_string(), b.to_string()));
+        assert_eq!(d("com.t.w.agent", &s(&app.join("agent"))), ok("Watcher", "Watcher"));
+        assert_eq!(d("homebrew.mxcl.postgresql@16", "/nope"), ok("postgresql@16", "Homebrew"));
+        assert_eq!(d("com.x.watchman", "/usr/local/Cellar/watchman/1.0/bin/watchman"), ok("watchman", "Homebrew"));
+        // a Homebrew interpreter running a script keeps the label's name
+        assert_eq!(d("com.acme.report", "/usr/local/Cellar/node/22/bin/node"), ok("Acme report", "You"));
+        assert_eq!(d("dev.devdock.clean-caches", "/bin/sh"), ok("Clean caches", "DevDock"));
+        assert_eq!(derive_name("com.acme.backup", "/usr/bin/rsync", h, true, false, true), ok("Acme backup", "You"));
+        assert_eq!(derive_name("com.acme.backup", "/usr/bin/rsync", h, false, false, true), ok("Acme backup", "Acme"));
+        assert_eq!(d("com.acme.report", "/usr/bin/python3"), ok("Acme report", "You"));
+        assert_eq!(derive_name("com.acme.report", "/usr/bin/python3", h, false, false, false), ok("Acme report", "Acme"));
+        assert_eq!(label_words("atuin.daemon"), ("Atuin daemon".into(), Some("Atuin".into())));
+        assert_eq!(label_words("local.backup"), ("Local backup".into(), None));
+        let ids: HashSet<String> = ["com.x.app".to_string()].into();
+        assert!(is_app(&json!({"Label": "com.x.app.helper", "ProgramArguments": ["/bin/sh", "/opt/x/run.sh"]}), h, &ids));
+        assert!(is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "/Applications/X.app/Contents/run.sh"]}), h, &HashSet::new()));
+        assert!(!is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "-c", "echo"]}), h, &ids));
+        assert_eq!(d("com.example.sync", "~/bin/sync.sh"), ok("Example sync", "You"));
+        assert_eq!(derive_name("com.example.sync", "~/bin/sync.sh", h, true, true, false), ok("Example sync", "Example"));
+        assert_eq!(d("sh.atuin.daemon", "~/.atuin/bin/atuin"), ok("Atuin daemon", "Atuin"));
+        assert_eq!(d("com.me.thing", "~/.config/x/run"), ok("Me thing", "You"));
+        assert_eq!(d("com.google.keystone.agent", &s(&home.join("Library/Google/upd"))), ok("Keystone agent", "Google"));
+        assert_eq!(d("com.google.keystone.agent", "/nope/agent"), ok("Keystone agent", "Google"));
+        assert_eq!(d("org.acme.tool", &s(&root.join("tool"))), Err(("Acme tool".into(), "Acme".into())));
+        assert_eq!(runs(&json!({"ProgramArguments": ["/usr/bin/perl", "-e", ALARM, "60", "/bin/sh", "-c", "~/bin/sync.sh -q"]})), ("~/bin/sync.sh".into(), true));
+        assert_eq!(runs(&json!({"ProgramArguments": ["/bin/bash", "/x/run.sh"]})), ("/x/run.sh".into(), true));
+        // pkgutil: a pkgid or a clean "no package" is cached, a failure is retried
+        let canon = |n: &str| s(&std::fs::canonicalize(root.join(n)).unwrap());
+        let (tool, plain) = (canon("tool"), canon("plain"));
+        let mut plists = Cache::new();
+        let mut rows = vec![];
+        for (l, n) in [("org.acme.tool", "tool"), ("org.acme.slow", "slow"), ("org.acme.plain", "plain")] {
+            let path = format!("/p/{l}.plist");
+            plists.insert(path.clone(), (None, json!({"Label": l, "Program": canon(n)})));
+            rows.push(json!({"kind": "launchd", "scope": "user", "label": l, "path": path}));
+        }
+        let calls = Mutex::new(0);
+        let probe = |p: String| { *calls.lock().unwrap() += 1; let (t, pl) = (tool.clone(), plain.clone());
+            async move { if p == t { Out { code: 0, stdout: "volume: /\npkgid: com.vendorco.tool.pkg\n".into(), stderr: String::new() } }
+                else if p == pl { Out { code: 0, stdout: "volume: /\n".into(), stderr: String::new() } } else { Out { code: -1, ..Default::default() } } } };
+        let mut names = Cache::new();
+        for _ in 0..2 { let todo = name_rows(&mut rows, &plists, h, &mut names); probe_rows(&mut rows, todo, &mut names, &probe).await; }
+        assert_eq!(*calls.lock().unwrap(), 3, "a failed probe waits 10 minutes, so the next rows get their turn");
+        names.values_mut().for_each(|v| if v.1["retry"].is_i64() { v.1["retry"] = json!(0) });
+        let todo = name_rows(&mut rows, &plists, h, &mut names); probe_rows(&mut rows, todo, &mut names, &probe).await;
+        assert_eq!(*calls.lock().unwrap(), 4, "then it's tried again");
+        assert_eq!((rows[0]["name"].as_str(), rows[0]["origin"].as_str()), (Some("Acme tool"), Some("Vendorco")));
+        assert_eq!((rows[1]["origin"].as_str(), rows[2]["origin"].as_str()), (Some("Acme"), Some("Acme")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn launchctl_list_maps_labels_to_pid_and_exit() {
         let m = parse_list("PID\tStatus\tLabel\n-\t0\tcom.example.idle\n412\t-9\tcom.example.up\n");
@@ -1039,7 +1221,7 @@ mod tests {
         let home = root.join("home").canonicalize().unwrap();
         let c = calls.clone();
         let tryer: Tryer = std::sync::Arc::new(move |s, t| { c.lock().unwrap().push(format!("/bin/sh -c {s} ({t}s)")); Out::default() });
-        (Jobs { last: Default::default(), plists: Default::default(), runner, tryer, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
+        (Jobs { last: Default::default(), plists: Default::default(), names: Default::default(), runner, tryer, home, cron_lock: Default::default() }, root.join("data"), calls, cron)
     }
 
     fn backups(data: &Path) -> usize { std::fs::read_dir(data.join("jobs-backup")).map(|d| d.count()).unwrap_or(0) }

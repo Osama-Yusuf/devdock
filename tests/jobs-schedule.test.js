@@ -89,9 +89,9 @@ test('the label pattern renders as a valid regex', () => {
   assert.equal(pat, '[A-Za-z0-9._\\-]+');
   const re = new RegExp(`^(?:${pat})$`, 'v');
   assert.ok(re.test('com.me-x_1') && !re.test('a b') && !re.test('a/b'));
-  assert.match(html, /name="useCron"/);
+  assert.match(html, /name="scheduler" value="launchd" checked/);
   assert.match(html, / novalidate /);
-  assert.doesNotMatch(formHTML(null, ['launchd']), /useCron/, 'no cron switch without crontab');
+  assert.doesNotMatch(formHTML(null, ['launchd']), /name="scheduler"/, 'no scheduler choice without crontab');
 });
 
 test('job row menus: your jobs can change, system ones only copy and reveal', () => {

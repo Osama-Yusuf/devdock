@@ -211,7 +211,11 @@ pub fn label_words(label: &str) -> (String, Option<String>) {
 }
 
 /// What the list will call a new job with this label (a shell job: derive_name's label-only paths)
-pub fn label_name(label: &str) -> String { label.strip_prefix("dev.devdock.").map_or_else(|| label_words(label).0, |r| label_words(r).0) }
+pub fn label_name(label: &str) -> String {
+    if let Some(r) = label.strip_prefix("dev.devdock.") { return label_words(r).0; }
+    if let Some(f) = label.strip_prefix("homebrew.mxcl.") { return f.into(); }
+    label_words(label).0
+}
 
 fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }
 
@@ -220,11 +224,11 @@ fn cap(s: &str) -> String { let mut c = s.chars(); c.next().map(|f| f.to_upperca
 pub fn derive_name(label: &str, exe: &str, home: &Path, user: bool, app: bool, shell: bool) -> Result<(String, String), (String, String)> {
     let (words, vendor) = label_words(label);
     let vendor = vendor.unwrap_or_default();
-    if let Some(r) = label.strip_prefix("dev.devdock.") { return Ok((label_words(r).0, "DevDock".into())); }
-    if let Some(f) = label.strip_prefix("homebrew.mxcl.") { return Ok((f.into(), "Homebrew".into())); }
+    if label.starts_with("dev.devdock.") { return Ok((label_name(label), "DevDock".into())); }
+    if label.starts_with("homebrew.mxcl.") { return Ok((label_name(label), "Homebrew".into())); }
     // a shell job in your LaunchAgents is yours, whatever it calls
     let mine = user && !app;
-    if shell { return Ok((words, if mine { "You".into() } else { vendor })); }
+    if shell { return Ok((label_name(label), if mine { "You".into() } else { vendor })); }
     let exe = expand(home, exe);
     let real = if exe.is_absolute() { std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone()) } else { exe.clone() };
     let rs = real.to_string_lossy();
@@ -1078,6 +1082,7 @@ mod tests {
         assert_eq!(label_words("local.backup"), ("Local backup".into(), None));
         assert_eq!(label_name("dev.devdock.pnpm-prune"), "Pnpm prune");
         assert_eq!(label_name("local.nightly_backup"), "Local nightly backup");
+        assert_eq!(label_name("homebrew.mxcl.postgresql@16"), "postgresql@16");
         let ids: HashSet<String> = ["com.x.app".to_string()].into();
         assert!(is_app(&json!({"Label": "com.x.app.helper", "ProgramArguments": ["/bin/sh", "/opt/x/run.sh"]}), h, &ids));
         assert!(is_app(&json!({"Label": "com.x.app", "ProgramArguments": ["/bin/sh", "/Applications/X.app/Contents/run.sh"]}), h, &HashSet::new()));

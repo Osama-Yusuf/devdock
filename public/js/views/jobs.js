@@ -362,8 +362,8 @@
 
   const SCHED_HINT = { launchd: 'Catches up on runs missed while the Mac slept; cron skips them.', cron: 'Skips runs missed while the Mac slept; launchd catches them up.' };
   // why a scheduler can't take this schedule ('' when it can): "cron can't run At login"
-  const schedWhy = (v, sch) => v.kind === 'keep' || toSchedule(v, sch) ? ''
-    : presetsFor(sch).includes(v.kind) ? `${sch} can't repeat every ${+v.n} ${v.kind}` : `${sch} can't run ${PRESETS.find(x => x[0] === v.kind)[1]}`;
+  // null when it can, or when the schedule is still incomplete
+  const schedWhy = (v, sch) => { const p = PRESETS.find(x => x[0] === v.kind); return p && !presetsFor(sch).includes(v.kind) ? `${sch} can't run ${p[1]}` : null; };
 
   // ── The composer's markup; esc comes from dashboard.js, a plain one for tests ──
   const escape = s => typeof esc === 'function' ? esc(s) : String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -429,10 +429,10 @@
           </div>
           <div class="jc-sum"><b class="jc-sum-t"></b><div class="jc-next"></div></div>
       </section>
-      <section class="jc-step" data-s="review">
+      <section class="jc-step" data-s="review" tabindex="-1" aria-label="Review">
         <div class="jc-card-sum"><div class="jc-cs-row"><span class="jc-cs-k">Name</span><span class="jc-cs-name"><b class="jc-cs-nice"></b><small class="code jc-cs-label"></small></span></div><div class="jc-cs-row"><span class="jc-cs-k">Runs</span><b class="code jc-cs-what"></b></div><div class="jc-cs-row"><span class="jc-cs-k">When</span><b class="jc-cs-when"></b></div></div>
         ${!edit && schedulers.includes('cron') ? `<div class="jc-schedbox"><span class="jc-h2">Scheduler</span><div class="jc-sched" role="radiogroup" aria-label="Scheduler">${['launchd', 'cron'].filter(x => schedulers.includes(x)).map(x => `<label><input type="radio" name="scheduler" value="${x}"${x === sched ? ' checked' : ''}><span>${x}${x === 'launchd' ? '<em>Recommended</em>' : ''}</span></label>`).join('')}</div>
-          <span class="job-hint jc-sched-hint"></span><span class="job-hint jc-sched-why"></span></div>` : ''}
+          <span class="job-hint jc-sched-hint"></span><span class="jc-sched-why"></span></div>` : ''}
         <details class="jc-more" data-for="launchd"><summary>More</summary><div class="jc-dbody">
           <label>Label<input name="label" class="code" required pattern="[A-Za-z0-9._\\-]+" placeholder="dev.devdock.backup" value="${esc(j?.kind === 'launchd' ? j.label : o.label || '')}"${edit ? ' disabled' : ''} spellcheck="false" autocomplete="off"><span class="jc-field-err"></span></label>
           <label class="jc-check-row"><input type="checkbox" name="runAtLoad"${p.runAtLoad ? ' checked' : ''}> Also run at login</label>
@@ -602,7 +602,7 @@
       const sec = f.querySelector(`[data-s="${k}"]`);
       const el = k === 'pick' ? sec.querySelector(`[data-tpl="${st.tpl}"]`) || sec.querySelector('.jc-card')
         : k === 'when' ? sec.querySelector('.jc-seg [aria-checked="true"]')
-        : k === 'review' ? f.querySelector('[data-create]')
+        : k === 'review' ? sec
         : [...sec.querySelectorAll('input:not([type=hidden]):not([disabled]), button')].find(x => x.offsetParent);
       (el || f).focus({ preventScroll: true });
     };
@@ -696,7 +696,7 @@
     pvBtn.onclick = () => morph(() => { prev.hidden = !prev.hidden; pvBtn.setAttribute('aria-pressed', !prev.hidden); paintPreview(); });
 
     // the friendly name the list will show, from the server's own rules
-    let nameN = 0;
+    let nameN = 0, lastLabel = null;
     const nameOf = debounce(async l => {
       const n = ++nameN, r = l ? await sourceAction('jobs', 'name', { label: l }, () => {}) : null;
       if (n === nameN && el.isConnected) f.querySelector('.jc-cs-nice').textContent = r?.name || '';
@@ -727,13 +727,12 @@
       why.textContent = why0;
       nextBtn.disabled = !!why0;
       f.querySelector('.jc-cs-label').textContent = sch === 'cron' ? 'crontab line' : j ? j.label : f.label.value || '—';
-      if (sch === 'cron') f.querySelector('.jc-cs-nice').textContent = '';
-      else if (j) f.querySelector('.jc-cs-nice').textContent = j.name || '';
-      else nameOf(f.label.value.trim());
+      if (sch === 'cron' || j) { nameN++; lastLabel = null; f.querySelector('.jc-cs-nice').textContent = j && sch !== 'cron' ? j.name || '' : ''; }
+      else if (f.label.value.trim() !== lastLabel) nameOf(lastLabel = f.label.value.trim());
       const hint = f.querySelector('.jc-sched-hint');
       if (hint) {
         hint.textContent = SCHED_HINT[sch];
-        const whys = [...f.querySelectorAll('[name=scheduler]')].map(r => { const w = schedWhy(v, r.value); r.disabled = !!w; r.parentElement.title = w; return w; });
+        const whys = [...f.querySelectorAll('[name=scheduler]')].map(r => { const w = schedWhy(v, r.value); r.disabled = !!w && !r.checked; r.parentElement.title = w || ''; return w; });
         f.querySelector('.jc-sched-why').textContent = whys.filter(Boolean).join('. ');
       }
       const cw = f.querySelector('.jc-cs-what');
@@ -818,6 +817,7 @@
         if (bad === 'review' && scheduler() === 'launchd') { st.labelTouched = true; f.querySelector('.jc-more').open = true; }
         if (f.dataset.step !== bad) go(bad);
         err.textContent = stepError(bad, state());
+        if (bad === 'review' && f.label.matches('[aria-invalid]')) f.label.focus();
         return;
       }
       const { v, sch, schedule: sched, adv, clean, command } = payload();

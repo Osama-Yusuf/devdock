@@ -3034,7 +3034,8 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .jc-tplbox:empty { display: none; }
     .jc-tpl { border: 1px solid var(--border-row); border-radius: 12px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg-group); }
     .jc-tpl legend, .jc-h, .jc-h2 { font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-dim); }
-    .jc-tpl legend { padding: 0 4px; }
+    /* floated, a legend is a heading inside the card instead of a gap in its border */
+    .jc-tpl legend { float: left; width: 100%; padding: 0; margin: 0; }
     .jc-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .jc-pill, .jc-chip { flex-direction: row !important; cursor: pointer; }
     .jc-pill input, .jc-chip input { position: absolute; opacity: 0; pointer-events: none; }

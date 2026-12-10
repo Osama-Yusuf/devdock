@@ -1322,8 +1322,10 @@ test('worktree removal off-tab invalidates the cached listing', async () => {
 test('perfcheck readiness waits for visible demo content before sampling each scenario', async () => {
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json')));
   // Same concatenation as perfcheck.py's measure(): tour.js + profile.js.
-  const profile = ['tour.js', 'profile.js']
-    .map(file => fs.readFileSync(path.join(__dirname, '../scripts/memgate', file), 'utf8')).join('');
+  // The exact script perfcheck.py runs, before its profile() call.
+  const profile = require('node:child_process').execFileSync('python3',
+    ['-E', '-s', '-B', '-c', 'import sys, perfcheck; sys.stdout.write(perfcheck.profile_source())'],
+    { cwd: path.join(__dirname, '../scripts/memgate'), encoding: 'utf8' });
   const tabs = ['home', 'servers', 'apps', 'storage', 'coding', 'machines', 'sessions', 'containers'];
   for (const scenario of [...tabs.map(tab => [tab]), tabs]) {
     const { context, document, replies, run } = dashboard();

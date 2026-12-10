@@ -399,21 +399,27 @@ test('bulk Hide hides any picked job, app ones too, and never calls the server',
   const store = {};
   globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
   globalThis.DevDock = { tab: 'other', sourceData: { jobs: { jobs: [
-    { id: 'a', kind: 'launchd', label: 'com.me.a', name: 'A', path: '/Users/x/Library/LaunchAgents/com.me.a.plist' },
-    { id: 's', kind: 'launchd', label: 'com.apple.s', name: 'S', app: true, path: '/System/Library/LaunchAgents/com.apple.s.plist' },
+    { id: 'a', kind: 'launchd', scope: 'user', label: 'com.me.a', name: 'A', loaded: true, program: '/bin/a', path: '/Users/x/Library/LaunchAgents/com.me.a.plist' },
+    { id: 's', kind: 'launchd', scope: 'user', label: 'com.app.s', name: 'S', app: true, loaded: true, program: '/bin/s', path: '/Users/x/Library/LaunchAgents/com.app.s.plist' },
   ] } } };
-  let called = false;
+  let called = false, toast;
   globalThis.sourceAction = async () => { called = true; };
+  globalThis.showToast = m => { toast = m; };
+  const { pick, bulk } = require('../public/js/views/jobs.js');
+  const { hidden } = require('../public/js/rowmenu.js');
   try {
-    const { pick, bulk } = require('../public/js/views/jobs.js');
-    const { hidden } = require('../public/js/rowmenu.js');
     hidden.showAll('jobs');
-    const only = bulk([pick('s')]);
-    assert.deepEqual(only.map(a => a.label), ['Hide']);
-    await bulk(['a', 's'].map(pick)).find(a => a.label === 'Hide').run();
+    assert.deepEqual(bulk([pick('s')]).map(a => a.label), ['Disable', 'Hide', 'Delete'], 'app-only pick: app jobs join');
+    const mixed = bulk(['a', 's'].map(pick));
+    assert.deepEqual(mixed.map(a => a.label), ['Disable', 'Hide', 'Delete']);
+    assert.equal(mixed.note, 'Enable, Disable, Delete: 1 of your jobs · Hide: all 2');
+    await mixed.find(a => a.label === 'Hide').run();
     assert.equal(called, false);
-    assert.ok(hidden.has('jobs', 'com.me.a') && hidden.has('jobs', 'com.apple.s'));
+    assert.equal(toast, 'Hid 2 jobs');
+    assert.ok(hidden.has('jobs', 'com.me.a') && hidden.has('jobs', 'com.app.s'));
     assert.equal(pick('a'), false);
+  } finally {
     hidden.showAll('jobs');
-  } finally { for (const k of ['localStorage', 'DevDock', 'sourceAction']) delete globalThis[k]; }
+    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast']) delete globalThis[k];
+  }
 });

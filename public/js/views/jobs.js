@@ -960,13 +960,15 @@
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {
     const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
-    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', hideKey(j), j.name || j.label))}</td>`;
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', ...hideEntry(j)))}</td>`;
   }
 
   // what create answers with and the row flashes for: the command for cron, else the label
   const made = j => j.kind === 'cron' ? j.program : j.label;
   // Hide's key, stable across reloads: a cron line's id is its position, so the line itself (schedule and command)
   const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.label;
+  // [key, label] Hide stores: the row ⋯ and the bulk bar both use it
+  const hideEntry = j => [hideKey(j), j.name || j.label];
 
   function rowHTML(j, n) {
     const hi = flash && made(j) === flash, main = j.name || j.label;
@@ -1044,8 +1046,14 @@
     const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
     const mine = own.length ? own : sel, skipped = sel.length - mine.length;
     const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
-    // Hide is view-only (localStorage), so it takes any job, app and system ones too
-    const hide = { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => hidden.hideAll('jobs', Object.fromEntries(items.map(i => [hideKey(i.raw), i.raw.name || i.raw.label]))) };
+    // Hide is view-only (localStorage), so it takes any job, app and system ones too, but only rows
+    // on screen: a selected row the search or the system toggle hides stays as it is
+    const onScreen = () => { const v = globalThis.document?.querySelectorAll?.('#jobsView tr[data-key]'); return v ? items.filter(i => [...v].some(r => r.dataset.key === i.raw.id && r.offsetParent)) : items; };
+    const hide = { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => {
+      const vis = onScreen(), off = items.length - vis.length;
+      if (vis.length) hidden.hideAll('jobs', Object.fromEntries(vis.map(i => hideEntry(i.raw))));
+      showToast(`Hid ${plural(vis.length, 'job')}${off ? ` · ${off} not on screen left as is` : ''}`);
+    } };
     if (!mine.length) return [hide];
     const run = (op, verb) => async () => {
       if (!await confirmAct(op, mine, note)) return false;
@@ -1062,7 +1070,7 @@
       hide,
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
     ].filter(Boolean);
-    acts.note = `Applies to ${mine.length} of your jobs`;
+    acts.note = `Enable, Disable, Delete: ${mine.length} of your jobs · Hide: all ${items.length}`;
     return acts;
   }
 

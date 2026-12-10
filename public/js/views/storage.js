@@ -762,7 +762,7 @@
     Update: 'Staging area for macOS software updates.',
   };
   // a breakdown worth opening: at least one volume or some swap
-  const hasParts = s => !!(s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
+  const hasParts = s => !!(s.parts?.pending || s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
   function hiddenRows(s) {
     const h = s.hidden || {};
     const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
@@ -783,7 +783,8 @@
     const p = s.parts || {}, sw = p.swap || {};
     const macos = p.macos?.length ? sorted([...p.macos.map(v => [v.bytes || 0,
       row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
-      [p.other || 0, row('Other volumes', fmt(p.other), 'Other volumes on the startup disk, such as ones you added.')]]) : '';
+      [p.other || 0, row('Other volumes', fmt(p.other), 'Other volumes on the startup disk, such as ones you added.')]])
+      : p.pending ? row('Measuring…', '', 'Reading the startup disk\'s volumes. This takes a few seconds after launch.') : '';
     // the two rows split the VM volume, so they add up to the legend's Swap figure
     const vm = s.disk?.swap || 0, sleep = Math.min(sw.sleepimage || 0, vm);
     const swap = !(sw.used || sw.total || sw.sleepimage) ? '' : sorted([

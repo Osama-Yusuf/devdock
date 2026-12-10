@@ -852,6 +852,17 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   storage.parts = { macos: [], swap: { total: 0, used: 0, sleepimage: 0 } };
   context.DevDockViews.storage.render();
   assert.equal(root.querySelectorAll('#stLegend [data-act="hidden"]').length, 1);
+  // the first volume read still running: macOS opens on a Measuring row
+  storage.parts = { macos: null, swap: { total: 0, used: 0, sleepimage: 0 }, pending: true };
+  context.DevDockViews.storage.render();
+  assert.ok(root.querySelector('#stLegend [data-sec="system"]'));
+  assert.ok(details.querySelector('#stPartSystem'));
+  assert.match(html, /Measuring…/);
+  // the read failed: no macOS section
+  storage.parts = { macos: null, swap: { total: 1, used: 1, sleepimage: 0 }, pending: false };
+  context.DevDockViews.storage.render();
+  assert.equal(details.querySelector('#stPartSystem'), null);
+  assert.doesNotMatch(html, /Measuring…/);
   storage.parts = partsBefore;
   context.DevDockViews.storage.render();
   assert.equal(root.querySelectorAll('#stLegend [data-act="hidden"]').length, 3);

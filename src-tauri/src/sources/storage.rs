@@ -921,7 +921,10 @@ impl Storage {
     /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
     fn parts(&self) -> Value {
         let (macos, stale) = cached_parts(&self.st.lock().unwrap().parts, now_ms());
-        if stale && std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none() && !self.parts_busy.swap(true, Ordering::Relaxed) {
+        let live = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none();
+        // nothing cached yet: the first diskutil run hasn't finished (a failure caches Null)
+        let pending = live && self.st.lock().unwrap().parts.is_none();
+        if stale && live && !self.parts_busy.swap(true, Ordering::Relaxed) {
             let c = crate::state::ctx();
             tokio::spawn(async move {
                 let me = &c.sources.storage;
@@ -931,8 +934,8 @@ impl Storage {
             });
         }
         let swap = hidden::swap();
-        if macos.is_null() && swap.is_null() { return Value::Null; }
-        json!({ "macos": macos, "swap": swap })
+        if macos.is_null() && swap.is_null() && !pending { return Value::Null; }
+        json!({ "macos": macos, "swap": swap, "pending": pending })
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say

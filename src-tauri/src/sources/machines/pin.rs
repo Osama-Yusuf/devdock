@@ -37,6 +37,7 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
     let algs = provider.signature_verification_algorithms;
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(master.cert.as_bytes()).collect::<Result<_, _>>().map_err(|e| format!("DevDock's certificate: {e}"))?;
     let key = PrivateKeyDer::from_pem_slice(master.key.as_bytes()).map_err(|e| format!("DevDock's key: {e}"))?;
+    let key = match &key { PrivateKeyDer::Pkcs8(k) => pad_p256(k.secret_pkcs8_der()).map(|d| PrivateKeyDer::Pkcs8(d.into())).unwrap_or(key), _ => key };
     // DevDock's certificate is X.509 v1 (LibreSSL's `req -x509` makes those), which rustls's
     // key-matches-certificate check won't parse; the agent only hashes it, so skip that check
     let signer = provider.key_provider.load_private_key(key).map_err(|e| format!("DevDock's key: {e}"))?;
@@ -48,6 +49,36 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
     let b = reqwest::Client::builder().use_preconfigured_tls(tls).no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(4));
     let b = if fp.is_some() { b.pool_max_idle_per_host(2) } else { b.tls_info(true).pool_max_idle_per_host(0) };
     b.build().map_err(|e| e.to_string())
+}
+
+/// LibreSSL drops a leading zero byte from the P-256 scalar (about 1 key in 256), and ring
+/// only takes the fixed 32 bytes. Same key, padded back; None when it needs nothing.
+fn pad_p256(der: &[u8]) -> Option<Vec<u8>> {
+    fn tlv(b: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+        let (&t, b) = b.split_first()?;
+        let (&l, b) = b.split_first()?;
+        let (n, b) = match l { 0..=0x7f => (l as usize, b), 0x81 => (*b.first()? as usize, &b[1..]), 0x82 => (u16::from_be_bytes([*b.first()?, *b.get(1)?]) as usize, &b[2..]), _ => return None };
+        (t == tag && b.len() >= n).then(|| b.split_at(n))
+    }
+    fn enc(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let c = parts.concat();
+        let mut v = vec![tag];
+        match c.len() { n if n < 0x80 => v.push(n as u8), n if n < 0x100 => v.extend([0x81, n as u8]), n => v.extend([0x82, (n >> 8) as u8, n as u8]) }
+        v.extend(c);
+        v
+    }
+    const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    let (outer, _) = tlv(der, 0x30)?;
+    let (ver, r) = tlv(outer, 0x02)?;
+    let (alg, r) = tlv(r, 0x30)?;
+    let (inner, tail) = tlv(r, 0x04)?;
+    let (ec, _) = tlv(inner, 0x30)?;
+    let (ecver, r) = tlv(ec, 0x02)?;
+    let (d, rest) = tlv(r, 0x04)?;
+    if !alg.ends_with(P256) || d.len() >= 32 { return None; }
+    let d = [vec![0; 32 - d.len()], d.to_vec()].concat();
+    let ec = enc(0x30, &[&enc(0x02, &[ecver]), &enc(0x04, &[&d]), rest]);
+    Some(enc(0x30, &[&enc(0x02, &[ver]), &enc(0x30, &[alg]), &enc(0x04, &[&ec]), tail]))
 }
 
 /// What went wrong, in words: the pin, a refused connection, a timeout, or the innermost cause
@@ -91,6 +122,21 @@ mod tests {
             "-nodes", "-days", "1", "-subj", &format!("/CN={name}")]).args(ext).arg("-keyout").arg(&k).arg("-out").arg(&c).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success();
         assert!(ok);
         (std::fs::read_to_string(k).unwrap(), std::fs::read_to_string(c).unwrap())
+    }
+
+    #[test]
+    fn short_scalar_keys_load() {
+        // a throwaway LibreSSL key whose scalar came out 31 bytes; ring rejected it as is
+        let key = "-----BEGIN PRIVATE KEY-----\nMIGGAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBGwwagIBAQQfZhmLA2VZil62Xud4\nA4pUZRMLb+x8bk1q/WriQZ6rQaFEA0IABCrYPPaw/AI0hOh+rz02ukb0NtXYGYis\nn5vVmWFQiaz8Zs96N9ygfHwPTqUJ0CGPe44D+5OTCvmiPK42d9LAzXw=\n-----END PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
+        let dir = std::env::temp_dir().join(format!("pinshort-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, cert) = keypair(&dir, "short", false);
+        let full = keypair(&dir, "full", false).0;
+        let _ = std::fs::remove_dir_all(dir);
+        let master = Master { fp: pem_fingerprint(&cert).unwrap(), key: key.into(), cert, action_key: None };
+        client(&master, None).expect("a 31-byte scalar loads once padded");
+        let PrivateKeyDer::Pkcs8(k) = PrivateKeyDer::from_pem_slice(full.as_bytes()).unwrap() else { panic!() };
+        assert_eq!(pad_p256(k.secret_pkcs8_der()), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -329,7 +329,7 @@ pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64
         paths.sort();
         for p in paths {
             let (key, mtime) = (p.to_string_lossy().into_owned(), std::fs::metadata(&p).and_then(|m| m.modified()).ok());
-            if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p, &KEYS);
+            if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p);
                 cache.insert(key.clone(), (mtime, KEYS.iter().filter(|k| !d[**k].is_null()).map(|k| (k.to_string(), d[*k].clone())).collect())); }
             let mut row = launchd_job(&cache[&key].1, &key, scope, list);
             if scope == "user" { row["app"] = json!(is_app(&cache[&key].1, home, ids)); }

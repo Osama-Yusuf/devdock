@@ -870,6 +870,7 @@ dependencies = [
  "objc2-local-authentication",
  "objc2-service-management",
  "objc2-user-notifications",
+ "plist",
  "portable-pty",
  "qrcode",
  "regex-lite",

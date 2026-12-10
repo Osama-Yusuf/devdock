@@ -21,7 +21,7 @@ PROBE = Path(__file__).with_name("probe").resolve()
 STARTING = threading.Lock()
 TOUR = Path(__file__).with_name("tour.js").read_text() + r"""await (async () => {
     const pause = () => new Promise(resolve => setTimeout(resolve, 4000));
-    for (const tab of ['home','servers','sessions','containers','apps','coding','machines','storage']) {
+    for (const tab of dashboardTabs()) {
         setTab(tab);
         await pause();
     }
@@ -66,6 +66,10 @@ def launch(stack, args, log, env=None):
     return proc
 
 
+def redact(text):
+    return re.sub(r"__auth/\S+", "__auth/[redacted]", text)
+
+
 def wait_log(proc, log, pattern, timeout, stage):
     deadline = time.monotonic() + timeout
     while proc.poll() is None and time.monotonic() < deadline:
@@ -81,7 +85,7 @@ def wait_log(proc, log, pattern, timeout, stage):
     for name in ("probe.log", "serve.log"):
         path = log.with_name(name)
         lines = path.read_text(errors="replace").splitlines()[-20:] if path.exists() else []
-        tail = re.sub(r"__auth/\S+", "__auth/[redacted]", "\n".join(lines))
+        tail = redact("\n".join(lines))
         details.append(f"{name}:\n{tail or '(no output)'}")
     raise RuntimeError("\n".join(details))
 

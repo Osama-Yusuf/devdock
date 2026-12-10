@@ -2,13 +2,14 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
 import time
 
-from memgate import PROBE, demo_server, start_probe, wait_log
+from memgate import PROBE, demo_server, redact, start_probe, wait_log
+
+BUDGET_MS = 150_000  # shared readiness waits; the harness timeout below sits above it
 
 # Collects uncaught errors, rejections and console.error, and counts in-flight fetches.
 PRE = r"""window.__smokeErrors = [];
@@ -17,7 +18,7 @@ const smokeText = v => {
     try { return v instanceof Error ? `${v.name}: ${v.message}${v.stack ? '\n' + v.stack : ''}` : String(v); }
     catch { return '[unprintable]'; }
 };
-addEventListener('error', e => __smokeErrors.push('error: ' + (e.error ? smokeText(e.error) : e.message || e.target?.src || e.type)), true);
+addEventListener('error', e => __smokeErrors.push('error: ' + (e.error ? smokeText(e.error) : e.message || e.target?.src || e.target?.href || e.target?.tagName || e.type)), true);
 addEventListener('unhandledrejection', e => __smokeErrors.push('rejection: ' + smokeText(e.reason)));
 const smokeConsole = console.error.bind(console);
 console.error = (...a) => {
@@ -31,32 +32,33 @@ window.fetch = (...a) => {
 };"""
 
 # Returns the problem list as JSON; a thrown exception means the harness itself broke.
-TOUR = Path(__file__).with_name("tour.js").read_text() + r"""return await (async () => {
+TOUR = (Path(__file__).with_name("tour.js").read_text() + r"""return await (async () => {
     const problems = [];
-    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const until = async (check, ms) => {
-        for (const end = performance.now() + ms; !check(); await sleep(50))
-            if (performance.now() >= end) return false;
-        return true;
-    };
+    // All readiness waits share one budget, so a run with hung tabs still reports in time.
+    const budget = performance.now() + BUDGET_MS;
+    const left = ms => Math.max(0, Math.min(ms, budget - performance.now()));
     // Ready once the tab's real content renders and no fetch has been in flight for 500ms.
-    const settle = async (label, selector) => {
+    const settle = async (label, ready, what) => {
         await sleep(300);
-        if (selector && !await until(() => document.querySelector(selector)?.getBoundingClientRect().width > 0, 15000))
-            problems.push(`${label}: never rendered ${selector} (stuck loading?)`);
+        if (ready && !await until(ready, left(15000)))
+            problems.push(`${label}: never rendered ${what} (stuck loading?)`);
         let quiet = performance.now();
-        await until(() => __smokePending ? (quiet = performance.now(), false) : performance.now() - quiet >= 500, 8000);
+        await until(() => __smokePending ? (quiet = performance.now(), false) : performance.now() - quiet >= 500, left(8000));
     };
+    const shown = selector => () => document.querySelector(selector)?.getBoundingClientRect().width > 0;
     const errors = label => problems.push(...__smokeErrors.splice(0).map(e => `${label}: ${e}`));
-    const width = document.documentElement.clientWidth;
-    // Containers whose stylesheet asks for horizontal scrolling. Computed overflow-x alone cannot
-    // tell, because overflow-y:auto turns a visible overflow-x into auto.
+    let width;
+    // Computed overflow-x says whether a pane clips; an explicit overflow-x rule says it is meant
+    // to scroll sideways, since overflow-y:auto alone also computes overflow-x as auto.
     const sideways = [];
+    const scan = rules => {
+        for (const rule of rules) {
+            if (rule.selectorText && ['auto', 'scroll'].includes(rule.style?.overflowX)) sideways.push(rule.selectorText);
+            if (rule.cssRules) scan(rule.cssRules);
+        }
+    };
     for (const sheet of document.styleSheets) {
-        let rules;
-        try { rules = [...sheet.cssRules]; } catch { continue; }
-        for (const rule of rules)
-            if (['auto', 'scroll'].includes(rule.style?.overflowX)) sideways.push(rule.selectorText);
+        try { scan(sheet.cssRules); } catch {}
     }
     const scrollsSideways = node => ['auto', 'scroll'].includes(node.style.overflowX) ||
         sideways.some(selector => { try { return node.matches(selector); } catch { return false; } });
@@ -82,8 +84,12 @@ TOUR = Path(__file__).with_name("tour.js").read_text() + r"""return await (async
         for (const root of roots) for (const el of root.querySelectorAll('*')) {
             const r = el.getBoundingClientRect();
             if (!r.width || !r.height) continue;
+            const style = getComputedStyle(el);
+            // Invisible, moving or transformed boxes are mid-transition, not laid out wide.
+            if (style.opacity === '0' || style.visibility === 'hidden' || style.transform !== 'none' ||
+                el.getAnimations().length) continue;
             // Inline text and SVG internals are clipped on purpose; only the viewport bounds them.
-            const inline = getComputedStyle(el).display === 'inline' || (el instanceof SVGElement && el.tagName !== 'svg');
+            const inline = style.display === 'inline' || (el instanceof SVGElement && el.tagName !== 'svg');
             const right = inline ? width : clip(next(el));
             if (right !== SKIP && r.right > right + 1 && r.left < right) {
                 const name = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
@@ -94,6 +100,7 @@ TOUR = Path(__file__).with_name("tour.js").read_text() + r"""return await (async
         }
     };
     const check = (label, tab) => {
+        width = document.documentElement.clientWidth;
         const view = document.querySelector(`section[data-view~="${tab}"]`);
         if (!view || view.hidden || !view.innerText.trim()) problems.push(`${label}: view is empty`);
         if (document.documentElement.scrollWidth > width + 1)
@@ -102,30 +109,33 @@ TOUR = Path(__file__).with_name("tour.js").read_text() + r"""return await (async
             .filter(el => el.getClientRects().length);
         overflow(label, [view, ...header].filter(Boolean));
     };
-    const step = async (label, tab, action, selector) => {
+    const step = async (label, tab, action, ready, what) => {
         try { action(); } catch (e) { problems.push(`${label}: render threw: ${smokeText(e)}`); }
-        await settle(label, selector);
+        await settle(label, ready, what);
         check(label, tab);
         errors(label);
     };
     // Dashboard initialization selects the saved tab after fetching settings.
     if (!await until(() => document.body.dataset.tab, 15000)) throw Error('dashboard never initialized');
     errors('startup');
-    for (const tab of [...document.querySelectorAll('#tabs [data-tab]')].map(b => b.dataset.tab)) {
+    for (const tab of dashboardTabs()) {
         if (!READY[tab]) problems.push(`${tab}: no readiness selector in tour.js`);
-        await step(tab, tab, () => setTab(tab), READY[tab]);
+        await step(tab, tab, () => setTab(tab), READY[tab] && shown(READY[tab]), READY[tab]);
     }
-    await step('machines', 'machines', () => { setTab('machines'); DevDockViews.machines.open(DEMO_MACHINE); }, '.mtabs');
-    const keys = machineTabs();
+    await step('machines', 'machines', () => { setTab('machines'); DevDockViews.machines.open(DEMO_MACHINE); },
+               shown('.mtabs'), '.mtabs');
+    let keys = [];
+    try { keys = machineTabs(); } catch (e) { problems.push(`machines: ${e.message}`); }
     if (!keys.length) problems.push('machines: demo machine has no detail tabs');
-    for (const key of keys) await step(`machines/${key}`, 'machines', () => DevDockViews.machines.tab(key));
-    await step('home (return)', 'home', () => setTab('home'), READY.home);
+    for (const key of keys) {
+        const selected = `.mtabs [aria-selected="true"][onclick*="('${key}')"]`;
+        await step(`machines/${key}`, 'machines', () => DevDockViews.machines.tab(key),
+                   () => document.querySelector(selected) && document.querySelector('.mpbody')?.childElementCount,
+                   `${key} detail body`);
+    }
+    await step('home (return)', 'home', () => setTab('home'), shown(READY.home), READY.home);
     return JSON.stringify(problems);
-})()"""
-
-
-def redact(text):
-    return re.sub(r"__auth/\S+", "__auth/[redacted]", text)
+})()""").replace("BUDGET_MS", str(BUDGET_MS))
 
 
 def main():
@@ -135,8 +145,9 @@ def main():
     a = p.parse_args()
     started = time.monotonic()
     with demo_server(a.bin, a.res) as (stack, server, url, log):
-        probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "300"], log, PRE)
-        line = wait_log(probe, log, r"^result .*$", 280, "UI smoke")
+        # Budget plus 16 steps of 300ms settle and render-time slack.
+        probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "400"], log, PRE)
+        line = wait_log(probe, log, r"^result .*\n", BUDGET_MS / 1000 + 120, "UI smoke")
         problems = json.loads(json.loads(line.split(" ", 1)[1])[0])
     elapsed = time.monotonic() - started
     if problems:

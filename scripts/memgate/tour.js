@@ -14,5 +14,16 @@ const READY = {
 };
 const DEMO_MACHINE = 'a1b2c3d4e5f6';
 // Detail tab keys of the open machine, from each tab's machines.tab('key') handler.
-const machineTabs = () => [...document.querySelectorAll('.mtabs [role=tab]')]
-    .map(b => b.getAttribute('onclick')?.match(/machines[.]tab\('([a-z]+)'\)/)?.[1]).filter(Boolean);
+const machineTabs = () => [...document.querySelectorAll('.mtabs [role=tab]')].map(b => {
+    const key = b.getAttribute('onclick')?.match(/machines[.]tab\('([a-z0-9]+)'\)/)?.[1];
+    if (!key) throw Error('unparsable machine tab handler: ' + b.getAttribute('onclick'));
+    return key;
+});
+const dashboardTabs = () => [...document.querySelectorAll('#tabs [data-tab]')].map(b => b.dataset.tab);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Polls check every 50ms; resolves false after ms without it passing.
+const until = async (check, ms) => {
+    for (const end = performance.now() + ms; !check(); await sleep(50))
+        if (performance.now() >= end) return false;
+    return true;
+};

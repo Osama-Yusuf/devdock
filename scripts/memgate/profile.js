@@ -1,13 +1,9 @@
 // Executed in the WKWebView page by callAsyncJavaScript.
 async function profile(tabs, warmup, seconds, gcEvery) {
-    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const pause = sleep;
     async function waitFor(check, description) {
-        const deadline = performance.now() + 15000;
-        while (!check()) {
-            if (performance.now() >= deadline) {
-                throw Error(`Timed out waiting for ${description} (tab=${document.body.dataset.tab}, visibility=${document.visibilityState})`);
-            }
-            await pause(50);
+        if (!await until(check, 15000)) {
+            throw Error(`Timed out waiting for ${description} (tab=${document.body.dataset.tab}, visibility=${document.visibilityState})`);
         }
     }
     // Dashboard initialization selects the saved tab after fetching settings.

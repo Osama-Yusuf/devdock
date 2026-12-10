@@ -235,11 +235,31 @@ struct Live {
 
 // Public half of the agent release key (agent/install-agent.sh RELEASE_KEY, raw Ed25519).
 const AGENT_RELEASE_KEY: &str = "8OsF35ZXs2TgwqZ/YYrV+qP9IsJgQrTOUc6DjwwpSBs=";
-static MANIFEST_LOGGED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static MANIFEST_LOGGED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
 
-// Logs each distinct reason (network, or bad signature per manifest hash) once.
-fn log_manifest_once(key: String, msg: &str) {
-    if MANIFEST_LOGGED.lock().unwrap().get_or_insert_with(HashSet::new).insert(key) { eprintln!("{msg}: hiding agent updates"); }
+// Logs each distinct reason ("network", "http 404", "too large", "bad sig <hash>") once.
+fn log_manifest_once(reason: String) {
+    if MANIFEST_LOGGED.lock().unwrap().insert(reason.clone()) { eprintln!("agent-manifest.json: {reason}: hiding agent updates"); }
+}
+
+// GET with a body cap, like the agent's fetch. Err is the log reason.
+async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+    let mut res = http.get(url).send().await.map_err(|_| "network".to_string())?;
+    if !res.status().is_success() { return Err(format!("http {}", res.status().as_u16())); }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "network".to_string())? {
+        body.extend_from_slice(&chunk);
+        if body.len() > cap { return Err("too large".into()); }
+    }
+    Ok(body)
+}
+
+async fn fetch_agent_manifest(http: &reqwest::Client) -> Result<Value, String> {
+    const URL: &str = "https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json";
+    let sig_url = format!("{URL}.sig");
+    let (body, sig) = tokio::join!(get_capped(http, URL, 1 << 20), get_capped(http, &sig_url, 4096));
+    let body = body?;
+    verified_manifest(&body, &sig?, AGENT_RELEASE_KEY).ok_or_else(|| format!("bad sig {}", sha256_hex(&body)))
 }
 
 /// Signature check only (expiry is checked in AgentReleaseCache::store), same as the
@@ -266,6 +286,18 @@ impl AgentReleaseCache {
         let refresh = !self.refreshing && now >= self.refresh_at;
         if refresh { self.refreshing = true; }
         (version, refresh)
+    }
+
+    fn apply(&mut self, res: Result<Value, String>, now: i64) {
+        match res {
+            Ok(m) => self.store(Some(m), now),
+            Err(reason) => {
+                // a release every agent would reject: drop the badge too
+                if reason.starts_with("bad sig") { self.release = None; }
+                log_manifest_once(reason);
+                self.store(None, now);
+            }
+        }
     }
 
     fn store(&mut self, manifest: Option<Value>, now: i64) {
@@ -510,28 +542,13 @@ impl Machines {
             let cache = self.agent_release.clone();
             let http = c.http.clone();
             tokio::spawn(async move {
-                const URL: &str = "https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json";
-                // Caps match the agent's fetch limits.
-                let get = |url: String, cap: usize| { let http = http.clone(); async move {
-                    let b = http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-                    (b.len() <= cap).then_some(b)
-                } };
-                let fetch = || async { tokio::join!(get(URL.into(), 1 << 20), get(format!("{URL}.sig"), 4096)) };
-                let mut manifest = None;
-                for attempt in 0..2 {
-                    match fetch().await {
-                        (Some(body), Some(sig)) => {
-                            manifest = verified_manifest(&body, &sig, AGENT_RELEASE_KEY);
-                            if manifest.is_some() { break; }
-                            // A release mid-upload can serve a new manifest with an old sig: retry once.
-                            if attempt == 0 { tokio::time::sleep(Duration::from_secs(10)).await; continue; }
-                            log_manifest_once(format!("sig {:x}", Sha256::digest(&body)), "agent-manifest.json signature is invalid");
-                        }
-                        _ => log_manifest_once("network".into(), "agent-manifest.json or its .sig could not be fetched"),
-                    }
-                    break;
+                // A release mid-upload can serve a new manifest with an old sig: one retry.
+                let mut res = fetch_agent_manifest(&http).await;
+                if res.is_err() {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    res = fetch_agent_manifest(&http).await;
                 }
-                cache.lock().unwrap().store(manifest, now_ms());
+                cache.lock().unwrap().apply(res, now_ms());
             });
         }
         version
@@ -1222,6 +1239,19 @@ mod tests {
         assert!(verified_manifest(tampered, sig.as_bytes(), &key).is_none());
         assert!(verified_manifest(body, b"", &key).is_none());
         assert!(verified_manifest(body, sig.as_bytes(), AGENT_RELEASE_KEY).is_none());
+    }
+
+    #[test]
+    fn bad_signature_clears_the_cached_release() {
+        let mut cache = AgentReleaseCache::default();
+        cache.store(Some(json!({"version": "1.2", "expires": "2099-01-01T00:00:00Z"})), 1_000);
+        assert_eq!(cache.poll(1_001).0, Some("1.2".into()));
+        cache.apply(Err("network".into()), 1_500);
+        assert_eq!(cache.poll(1_501).0, Some("1.2".into()), "network blips keep the badge");
+        let bad = br#"{"version":"1.3","expires":"2099-01-01T00:00:00Z"}"#;
+        let res = verified_manifest(bad, b"AAAA", AGENT_RELEASE_KEY).ok_or_else(|| format!("bad sig {}", sha256_hex(bad)));
+        cache.apply(res, 2_000);
+        assert_eq!(cache.poll(2_001).0, None);
     }
 
     #[test]

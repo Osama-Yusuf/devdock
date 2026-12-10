@@ -300,7 +300,7 @@ mod tests {
         let me = std::process::id() as i32;
         // other tests burn CPU in this process meanwhile, so ps's reading must land between two of ours
         let p = read(me).unwrap();
-        let (ppid, secs, rss_kb, comm) = ps(me);
+        let (ppid, secs, _, comm) = ps(me);
         let after = read(me).unwrap().cpu_ns.unwrap() as f64 / 1e9;
         assert_eq!(p.ppid, ppid);
         assert_eq!(p.comm, comm);
@@ -309,12 +309,11 @@ mod tests {
         assert!(ours >= 0.25, "300ms of spinning should show, got {ours}s");
         // other tests allocate in this process too: compare only a sample where our rss held still around ps's
         let rss_kb_now = || read(me).unwrap().rss.unwrap() as i64 / 1024;
-        let (mut rss, mut theirs) = (p.rss.unwrap() as i64 / 1024, rss_kb as i64);
-        for _ in 0..50 {
+        let (rss, theirs) = (0..50).find_map(|_| {
             let before = rss_kb_now();
             let ps_kb = ps(me).2 as i64;
-            if (rss_kb_now() - before).abs() < 512 { (rss, theirs) = (before, ps_kb); break; }
-        }
+            ((rss_kb_now() - before).abs() < 512).then_some((before, ps_kb))
+        }).expect("rss never held still around a ps sample in 50 tries");
         assert!((rss - theirs).abs() < 2048, "rss {rss}KB vs ps {theirs}KB");
         assert!(p.footprint.unwrap() > 0);
     }

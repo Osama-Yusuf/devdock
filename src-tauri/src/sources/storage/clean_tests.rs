@@ -274,22 +274,12 @@ async fn stop_reaps_hanging_tool_and_its_child() {
             .action(c, "run", &json!({"id":"fixture-hang","step":"mine"}))
             .await
     });
-    let pids: Vec<i32> = timeout(Duration::from_secs(2), async {
-        loop {
-            if let Ok(text) = fs::read_to_string(home().join("processes")) {
-                let pids: Vec<_> = text
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap())
-                    .collect();
-                if pids.len() == 2 {
-                    break pids;
-                }
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_file("processes").await;
+    let pids: Vec<i32> = fs::read_to_string(home().join("processes"))
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
     assert_eq!(
         storage
             .action(c, "stopClean", &json!({"step":"other"}))

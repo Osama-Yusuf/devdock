@@ -101,27 +101,31 @@ mod tests {
         let (_, agent_cert) = keypair(&dir, "agent", true);
         let (key, cert) = keypair(&dir, "master", false);
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
-        // a free port can be taken before s_server binds it, so wait for s_server itself to listen, else try another
-        let (mut srv, port) = (0..5).find_map(|_| {
+        let fp = pem_fingerprint(&agent_cert).unwrap();
+        // a free port can be taken before s_server binds it (or shared through SO_REUSEADDR), so accept a port
+        // only once our own agent cert answers on it, else try another
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (mut srv, port) = 'found: loop {
+            assert!(tokio::time::Instant::now() < deadline, "s_server never answered with the agent cert");
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             // openssl's test server answers any GET with a status page
             let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
                 .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-            let pid = srv.id() as i32;
-            for _ in 0..100 {
-                if srv.try_wait().unwrap().is_some() { return None; }
-                let nfiles = crate::procs::read(pid).map_or(64, |p| p.nfiles as usize);
-                if crate::fds::listening(pid, nfiles).iter().any(|l| l.port == port) { return Some((srv, port)); }
-                std::thread::sleep(Duration::from_millis(50));
+            let probe = client(&master, None).unwrap();
+            while tokio::time::Instant::now() < deadline && srv.try_wait().unwrap().is_none() {
+                if let Ok(r) = probe.get(format!("https://127.0.0.1:{port}/")).send().await {
+                    let der = r.extensions().get::<reqwest::tls::TlsInfo>().and_then(|i| i.peer_certificate()).map(|d| d.to_vec());
+                    if der.is_some_and(|d| sha256_hex(&d) == fp) { break 'found (srv, port); }
+                    break; // someone else answers on this port
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
             let _ = srv.kill();
             let _ = srv.wait();
-            None
-        }).expect("s_server never listened");
+        };
         let url = format!("https://127.0.0.1:{port}/");
         let wrong = client(&master, Some(&"00".repeat(32))).unwrap().get(&url).send().await.unwrap_err();
         assert_eq!(describe(&wrong), KEY_CHANGED);
-        let fp = pem_fingerprint(&agent_cert).unwrap();
         let ok = client(&master, Some(&fp)).unwrap().get(&url).send().await.unwrap();
         assert_eq!(ok.status(), 200);
         // pairing takes any key and reports the one it saw

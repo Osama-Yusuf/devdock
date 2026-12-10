@@ -8,7 +8,7 @@
 //
 // Each tab answers two questions (dashboard.js, views/*.js):
 //   DevDockViews[tab].pick(key, pageScoped) -> { kind, name, facts, ref?, cwd?, raw } or null when it's gone
-//   DevDockViews[tab].bulk(items) -> [{ label, icon?, danger?, run() }]
+//   DevDockViews[tab].bulk(items, shown: Set of on-screen keys) -> [{ label, icon?, danger?, run() }]
 // Selections survive searching: pick what one search finds, search again, add more.
 (function () {
   const ROWS = { servers: '#tableBody', sessions: '#sessionsView', containers: '#containersView', apps: '#appsView', coding: '#codingView', jobs: '#jobsView' };
@@ -168,11 +168,12 @@
     const its = items();
     if (!its.length) { actions = []; if (barSig) { dock.className = ''; barSig = ''; cleanup.after(() => { if (!barSig) dock.innerHTML = ''; }, 200); } return; }
     // every tab can copy what's selected, whatever else it offers
-    const own = view()?.bulk?.(its) || [], note = own.note || '';
+    // the rows on screen: views act on those only, and the rest count as hidden
+    const shown = new Set(rows().map(r => r.dataset.key));
+    const own = view()?.bulk?.(its, shown) || [], note = own.note || '';
     actions = [...own, { label: 'Copy', title: 'Copy their names, one per line',
       icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
       run: () => copyText([...new Set(its.map(i => i.name))].join('\n'), its.length > 1 ? 'Names' : 'Name') }];
-    const shown = new Set(rows().map(r => r.dataset.key));
     const hidden = [...sel.keys()].filter(k => !shown.has(k)).length;
     const agent = currentAgent();
     const sig = JSON.stringify([its.length, hidden, note, actions.map(a => a.label), agentsOn() && agent?.id, composerOpen]);
@@ -198,6 +199,7 @@
     const a = b.dataset.act;
     if (a === 'clear') return clear();
     if (a === 'ask') return composerOpen ? closeComposer() : openComposer();
+    renderBar(); // what's on screen now, not when the bar was drawn
     const act = actions[+a], selected = sel;
     if (act && await act.run() !== false) {
       if (selected === sel) clear(); else selected.clear();
@@ -341,7 +343,7 @@
   // Agent marks: a colored initial, not a logo
   function glyph(id) { return `<span class="agent-glyph g-${id}">${{ claude: '✻', codex: '◎', opencode: '⌬' }[id] || '✦'}</span>`; }
   window.DevDockGlyph = glyph;
-  window.DevDockSelection = { clear, items, set, shown: () => new Set(rows().map(r => r.dataset.key)), blocked: overlayOpen, get size() { return sel.size; } };
+  window.DevDockSelection = { clear, items, set, blocked: overlayOpen, get size() { return sel.size; } };
 
   // ── Pattern chips: groups worth acting on together ───────────────
   // A view lists rules; each rule maps an item to a group ({ id, label, title, min }) or

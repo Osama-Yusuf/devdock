@@ -420,20 +420,29 @@ test('bulk Hide hides any picked job, app ones too, and never calls the server',
     assert.equal(pick('a'), false);
     // only rows on screen (js/selection.js shown()): the search leaves 's' visible, 'a' filtered out
     hidden.showAll('jobs');
-    let kept, vis = new Set(['s']);
-    globalThis.window = { DevDockSelection: { shown: () => vis, set: ids => { kept = ids; } } };
-    const part = bulk(['a', 's'].map(pick));
-    assert.equal(part.note, 'Disable, Delete: 1 of your jobs · Hide: 1 on screen');
+    let kept;
+    globalThis.window = { DevDockSelection: { set: ids => { kept = ids; } } };
+    const part = bulk(['a', 's'].map(pick), new Set(['s']));
+    assert.equal(part.note, 'Only the 1 on screen');
     assert.equal(await part.find(a => a.label === 'Hide').run(), false, 'selection not cleared');
     assert.deepEqual(kept, ['a'], 'the skipped one stays selected');
     assert.equal(toast, 'Hid 1 job · 1 not on screen left as is');
     assert.ok(hidden.has('jobs', 'com.app.s') && !hidden.has('jobs', 'com.me.a'));
-    // none on screen: no Hide offered
-    hidden.showAll('jobs'); vis = new Set();
-    assert.ok(!bulk(['a', 's'].map(pick)).some(a => a.label === 'Hide'));
+    // none on screen: nothing offered
+    hidden.showAll('jobs');
+    assert.equal(bulk(['a', 's'].map(pick), new Set()).length, 0);
+    // destructive actions take the on-screen picks only, and keep the rest selected
+    let asked; globalThis.confirmDialog = async () => true;
+    globalThis.sourceAction = async (src, a, body) => { asked = body; return { done: body.ids.length }; };
+    kept = null;
+    const del = bulk(['a', 's'].map(pick), new Set(['a']));
+    assert.equal(del.note, 'Only the 1 on screen');
+    assert.equal(await del.find(a => a.label === 'Delete').run(), false);
+    assert.deepEqual(asked.ids, ['a']);
+    assert.deepEqual(kept, ['s']);
   } finally {
     hidden.showAll('jobs');
-    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast', 'window']) delete globalThis[k];
+    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast', 'window', 'confirmDialog']) delete globalThis[k];
   }
 });
 
@@ -455,4 +464,30 @@ test('Hide keys: a daemon is scoped, so a user job of the same label stays; user
     hidden.set('jobs', 'com.x.same', 'u'); // a key saved before scopes
     assert.equal(pick('u'), false);
   } finally { hidden.showAll('jobs'); for (const k of ['localStorage', 'DevDock']) delete globalThis[k]; }
+});
+
+test('old bare Hide keys move to scoped keys once: nothing reappears, no collision after', () => {
+  const jobs = [
+    { id: 'u', kind: 'launchd', scope: 'user', label: 'com.x.both' },
+    { id: 'd', kind: 'launchd', scope: 'daemon', label: 'com.x.both' },
+    { id: 'a', kind: 'launchd', scope: 'agent', label: 'com.x.sys' },
+    { id: 'n', kind: 'launchd', scope: 'daemon', label: 'com.x.new' },
+  ];
+  globalThis.DevDock = { tab: 'jobs', sourceData: { jobs: { jobs } } };
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+  const { pick, render } = require('../public/js/views/jobs.js');
+  const { hidden } = require('../public/js/rowmenu.js');
+  globalThis.document = { getElementById: () => null, querySelector: () => null };
+  try {
+    hidden.showAll('jobs');
+    hidden.rewrite('jobs', { 'com.x.both': 'both', 'com.x.sys': 'sys' }); // saved before scopes
+    try { render(); } catch {} // migration runs first; the DOM part may not exist here
+    assert.deepEqual(Object.keys(hidden.map('jobs')).sort(), ['agent:com.x.sys', 'com.x.both', 'daemon:com.x.both']);
+    for (const id of ['u', 'd', 'a']) assert.equal(pick(id), false, `${id} still hidden`);
+    hidden.set('jobs', 'com.x.both', null); // show the user one: the daemon stays hidden
+    assert.ok(pick('u')); assert.equal(pick('d'), false);
+    hidden.set('jobs', 'daemon:com.x.new', 'n'); try { render(); } catch {}
+    assert.ok(pick('u'), 'a new scoped hide touches no user job');
+  } finally { hidden.showAll('jobs'); for (const k of ['localStorage', 'DevDock', 'document']) delete globalThis[k]; }
 });

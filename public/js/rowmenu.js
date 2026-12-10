@@ -42,6 +42,8 @@
       write(tab, m);
       redraw();
     },
+    // replace a tab's map without a redraw (a view fixing up its keys mid-render)
+    rewrite: (tab, m) => write(tab, m),
     // many at once: { key: label }, one write, one render
     hideAll(tab, add) { write(tab, { ...hidden.map(tab), ...add }); redraw(); },
     // one write, one render

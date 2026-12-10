@@ -309,9 +309,9 @@
     // the content box: the border box (padding included) made the canvas wider than its card,
     // and every resize grew the grid column by the padding again
     // clientWidth leaves out the border; the padding comes off here
-    const box = canvas.parentElement, cs = window.getComputedStyle?.(box), dpr = devicePixelRatio || 1;
-    const pad = (parseFloat(cs?.paddingLeft) || 0) + (parseFloat(cs?.paddingRight) || 0);
-    W = Math.max(200, (box.clientWidth ?? box.getBoundingClientRect().width) - pad); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
+    const box = canvas.parentElement, cs = getComputedStyle(box), dpr = devicePixelRatio || 1;
+    const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    W = Math.max(200, box.clientWidth - pad); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
     if (canvas.width !== Math.floor(W * dpr)) canvas.width = Math.floor(W * dpr);
     if (canvas.height !== Math.floor(H * dpr)) canvas.height = Math.floor(H * dpr);
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
@@ -719,16 +719,23 @@
     view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size || !!S().scan?.running;
   }
 
+  let opener = null;
   function toggleHidden() {
     if (!S().hidden && !hasParts(S())) return;
     hiddenOpen = !hiddenOpen;
+    // back to whatever opened it; the legend toggle if that was redrawn away
+    if (hiddenOpen) opener = document.activeElement;
     paintHero();
     renderList();
     if (hiddenOpen) {
       const details = view.querySelector('#stHiddenDetails');
       details.focus({ preventScroll: true });
       details.scrollIntoView({ block: 'nearest' });
-    } else view.querySelector('#stLegend [data-act="hidden"]').focus({ preventScroll: true });
+    } else {
+      const back = opener?.isConnected ? opener : view.querySelector('#stLegend [data-act="hidden"]');
+      back?.focus?.({ preventScroll: true });
+      opener = null;
+    }
   }
 
   async function thinSnapshots() {
@@ -774,12 +781,15 @@
     const close = `<div class="st-hidden-head"><button class="modal-close" data-act="hidden" aria-label="Close" title="Close (Esc)">&times;</button></div>`;
     const head = t => `<div class="st-list-head"><b>${t}</b></div>`;
     const p = s.parts || {}, sw = p.swap || {};
-    const macos = sorted((p.macos || []).map(v => [v.bytes || 0,
-      row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]));
+    const listed = (p.macos || []).reduce((n, v) => n + (v.bytes || 0), 0);
+    const macos = sorted([...(p.macos || []).map(v => [v.bytes || 0,
+      row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
+      [Math.max(0, (s.disk?.system || 0) - listed), row('Other volumes', fmt(Math.max(0, (s.disk?.system || 0) - listed)), 'Other volumes on the startup disk, such as ones you added.')]]);
     const swap = sorted([
       ['Swap in use', sw.used, 'Memory macOS moved to disk because RAM was full. It shrinks after a restart.'],
       ['Reserved swap', Math.max(0, (sw.total || 0) - (sw.used || 0)), 'Swap space macOS set aside but is not using right now.'],
       ['Sleep image', sw.sleepimage, 'A copy of memory saved so the Mac can wake from deep sleep.'],
+      ['Other swap volume usage', Math.max(0, (s.disk?.swap || 0) - Math.max(sw.total || 0, sw.used || 0) - (sw.sleepimage || 0)), 'The rest of the VM volume: files macOS keeps there besides the rows above.'],
     ].map(([t, b, d]) => [b || 0, row(t, fmt(b), d)]));
     const parts = (macos ? head('macOS') + macos : '') + (swap ? head('Swap') + swap : '');
     if (!s.hidden) return close + parts;
@@ -900,8 +910,8 @@
     view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
-      if (n.v === 'hidden' && S().hidden) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
-        <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">Hidden by macOS</span><span class="st-row-sub">${sub}</span></span>
+      if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S())) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
+        <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">${esc(n.n)}</span><span class="st-row-sub">${sub}</span></span>
         <b class="st-row-size">${fmt(n.s)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">

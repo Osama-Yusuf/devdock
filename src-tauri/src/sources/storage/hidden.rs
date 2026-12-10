@@ -162,11 +162,14 @@ pub(super) async fn volumes() -> Value {
 }
 
 /// Swap on the VM volume: what's in use, what's reserved, and the sleep image
-pub(super) async fn swap() -> Value {
+pub(super) fn swap() -> Value {
     if std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some() { return Value::Null; }
-    let out = run("/usr/sbin/sysctl", &["-n", "vm.swapusage"], Duration::from_secs(5)).await;
+    let mut x: libc::xsw_usage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::xsw_usage>();
+    let ok = unsafe { libc::sysctlbyname(c"vm.swapusage".as_ptr(), &mut x as *mut _ as *mut _, &mut len, std::ptr::null_mut(), 0) } == 0;
     let sleep = std::fs::metadata("/private/var/vm/sleepimage").map(|m| m.len()).unwrap_or(0);
-    swap_from(&out.stdout, sleep)
+    let (total, used) = if ok { (x.xsu_total, x.xsu_used) } else { (0, 0) };
+    json!({ "total": total, "used": used, "sleepimage": sleep })
 }
 
 /// disk3, the container of the volume mounted at /
@@ -177,14 +180,6 @@ fn root_container() -> Option<String> {
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("disk{n}"))
 }
 
-/// "total = 11264.00M  used = 9762.88M  free = ..." in bytes
-fn swap_field(s: &str, key: &str) -> u64 {
-    let Some(v) = s.split(key).nth(1).and_then(|r| r.trim_start_matches([' ', '=']).split_whitespace().next()) else { return 0 };
-    let (num, scale) = match v.chars().last() { Some('K') => (&v[..v.len() - 1], 1024.0), Some('M') => (&v[..v.len() - 1], 1048576.0),
-        Some('G') => (&v[..v.len() - 1], 1073741824.0), _ => (v, 1.0) };
-    num.parse::<f64>().map(|n| (n * scale).round() as u64).unwrap_or(0)
-}
-
 fn volumes_from(apfs_json: &str) -> Value {
     let apfs: Value = serde_json::from_str(apfs_json).unwrap_or(Value::Null);
     apfs["Containers"].as_array().into_iter().flatten()
@@ -192,12 +187,9 @@ fn volumes_from(apfs_json: &str) -> Value {
         .filter_map(|v| {
             let role = v["Roles"].as_array().and_then(|r| r.first()).and_then(Value::as_str).unwrap_or("");
             let bytes = v["CapacityInUse"].as_u64().unwrap_or(0);
-            (!matches!(role, "Data" | "VM") && bytes > 0).then(|| json!({ "name": v["Name"], "role": role, "bytes": bytes }))
+            // only what macOS itself keeps: user volumes and other installs' Data are not macOS
+            (matches!(role, "System" | "Preboot" | "Recovery" | "Update") && bytes > 0).then(|| json!({ "name": v["Name"], "role": role, "bytes": bytes }))
         }).collect()
-}
-
-fn swap_from(swapusage: &str, sleepimage: u64) -> Value {
-    json!({ "total": swap_field(swapusage, "total"), "used": swap_field(swapusage, "used"), "sleepimage": sleepimage })
 }
 
 #[cfg(test)]
@@ -212,15 +204,12 @@ mod tests {
             {"Name":"Data","Roles":["Data"],"CapacityInUse":605008068608},
             {"Name":"VM","Roles":["VM"],"CapacityInUse":11811192832},
             {"Name":"Update","Roles":["Update"],"CapacityInUse":0},
-            {"Name":"Recovery","Roles":["Recovery"],"CapacityInUse":4012826624}]}]}"#;
+            {"Name":"Recovery","Roles":["Recovery"],"CapacityInUse":4012826624},
+            {"Name":"Work","Roles":[],"CapacityInUse":5}]}]}"#;
         let v = volumes_from(apfs);
         let names: Vec<_> = v.as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Macintosh HD", "Preboot", "Recovery"]);
         assert_eq!(v[2]["role"], "Recovery");
-        let sw = swap_from("total = 2048.00M  used = 1536.50M  free = 511.50M  (encrypted)", 7);
-        assert_eq!(sw["total"], 2048u64 * 1048576);
-        assert_eq!(sw["used"], 1611137024);
-        assert_eq!(sw["sleepimage"], 7);
         assert_eq!(volumes_from("").as_array().unwrap().len(), 0);
         assert_eq!(super::super::container_of("/dev/disk3s1s1"), "3");
     }

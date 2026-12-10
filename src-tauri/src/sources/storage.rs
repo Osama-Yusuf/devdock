@@ -182,8 +182,9 @@ impl Storage {
         self.restore();
         let (mut disk, parts) = tokio::join!(self.disk(), self.parts());
         // the legend's macOS figure and its breakdown count the same volumes (Recovery is unmounted)
+        // max: mounted volumes without a system role stay in the figure as disk_now counted them
         let sys: u64 = parts["macos"].as_array().into_iter().flatten().filter_map(|v| v["bytes"].as_u64()).sum();
-        if sys > 0 { disk["system"] = sys.into(); }
+        if disk.is_object() && sys > disk["system"].as_u64().unwrap_or(0) { disk["system"] = sys.into(); }
         self.vol_let_go(now_ms() - 5 * 60_000);
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
@@ -912,16 +913,19 @@ impl Storage {
         d
     }
 
-    /// The container's volumes once per scan (retried while empty), swap fresh on every poll
+    /// The container's volumes, re-read at most every 30s like disk() (a failure is cached too),
+    /// and swap fresh on every poll
     async fn parts(&self) -> Value {
-        let at = self.st.lock().unwrap().at;
-        let cached = self.st.lock().unwrap().parts.clone().filter(|(a, v)| *a == at && v.as_array().is_some_and(|v| !v.is_empty()));
-        let (macos, swap) = match cached {
-            Some((_, v)) => (v, hidden::swap().await),
-            None => tokio::join!(hidden::volumes(), hidden::swap()),
+        let cached = self.st.lock().unwrap().parts.clone();
+        let macos = match cached {
+            Some((t, v)) if now_ms() - t < 30_000 => v,
+            // stale: a slow diskutil keeps the last answer instead of holding up the poll
+            stale => tokio::time::timeout(Duration::from_secs(2), hidden::volumes()).await
+                .unwrap_or_else(|_| stale.map(|(_, v)| v).unwrap_or(Value::Null)),
         };
+        self.st.lock().unwrap().parts = Some((now_ms(), macos.clone()));
+        let swap = hidden::swap();
         if macos.is_null() && swap.is_null() { return Value::Null; }
-        self.st.lock().unwrap().parts = Some((at, macos.clone()));
         json!({ "macos": macos, "swap": swap })
     }
 

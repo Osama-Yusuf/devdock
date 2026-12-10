@@ -159,6 +159,7 @@ function dashboard() {
         if (!attrs.endsWith('/') && !['img','input','link','meta','br','hr','stop'].includes(tag)) stack.push(n);
       }
     }
+    get clientWidth() { return 400; }
     getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
     getContext() { return new Proxy({}, { get: () => () => ({ width: 1, addColorStop() {} }) }); }
   }

@@ -81,6 +81,7 @@ pub fn pem_of(der: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     /// v1 like DevDock's own (plain `req -x509`), or v3 like the Go agent's (an extension makes it v3)
@@ -98,31 +99,49 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("pin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (_, agent_cert) = keypair(&dir, "agent", true);
+        // ring wants a 32-byte P-256 scalar, openssl drops leading zero bytes (about 1 key in 256): draw again
+        let (agent_key, agent_cert) = (0..10).map(|_| keypair(&dir, "agent", true))
+            .find(|(k, _)| rustls::crypto::ring::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(k.as_bytes()).unwrap()).is_ok())
+            .expect("no usable agent key in 10 draws");
         let (key, cert) = keypair(&dir, "master", false);
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        // openssl's test server answers any GET with a status page
-        let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
-            .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let url = format!("https://127.0.0.1:{port}/");
-        let mut up = false;
-        for _ in 0..50 { if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() { up = true; break; } std::thread::sleep(Duration::from_millis(100)); }
-        assert!(up);
-        let wrong = client(&master, Some(&"00".repeat(32))).unwrap().get(&url).send().await.unwrap_err();
-        assert_eq!(describe(&wrong), KEY_CHANGED);
         let fp = pem_fingerprint(&agent_cert).unwrap();
-        let ok = client(&master, Some(&fp)).unwrap().get(&url).send().await.unwrap();
+        // serve the agent cert from a listener this test owns from bind on, answering any request with 200
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from_pem_slice(agent_cert.as_bytes()).unwrap()], PrivateKeyDer::from_pem_slice(agent_key.as_bytes()).unwrap()).unwrap());
+        // stopped and joined on drop, so the listener never outlives the test
+        struct Server(Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Server { fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Relaxed); let _ = self.1.take().unwrap().join(); } }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        listener.set_nonblocking(true).unwrap();
+        let _server = Server(stop.clone(), Some(std::thread::spawn(move || while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((tcp, _)) = listener.accept() else { std::thread::sleep(Duration::from_millis(10)); continue };
+            let _ = tcp.set_nonblocking(false);
+            let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), tcp);
+            let mut req = vec![];
+            let mut buf = [0u8; 1024];
+            // a client that rejects the cert aborts the handshake: just move on to the next connection
+            while !req.ends_with(b"\r\n\r\n") { match tls.read(&mut buf) { Ok(n) if n > 0 => req.extend_from_slice(&buf[..n]), _ => break } }
+            let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        })));
+        let send = |r: reqwest::RequestBuilder| async move { tokio::time::timeout(Duration::from_secs(5), r.send()).await.expect("request timed out") };
+        let url = format!("https://127.0.0.1:{port}/");
+        let wrong = send(client(&master, Some(&"00".repeat(32))).unwrap().get(&url)).await.unwrap_err();
+        assert_eq!(describe(&wrong), KEY_CHANGED);
+        let ok = send(client(&master, Some(&fp)).unwrap().get(&url)).await.unwrap();
         assert_eq!(ok.status(), 200);
         // pairing takes any key and reports the one it saw
-        let p = client(&master, None).unwrap().get(&url).send().await.unwrap();
+        let p = send(client(&master, None).unwrap().get(&url)).await.unwrap();
         let der = p.extensions().get::<reqwest::tls::TlsInfo>().and_then(|i| i.peer_certificate()).unwrap().to_vec();
         assert_eq!(sha256_hex(&der), fp);
         assert_eq!(pem_fingerprint(&pem_of(&der)), Some(fp));
-        let refused = client(&master, Some("00")).unwrap().get("https://127.0.0.1:1/").send().await.unwrap_err();
+        let refused = send(client(&master, Some("00")).unwrap().get("https://127.0.0.1:1/")).await.unwrap_err();
         assert_eq!(describe(&refused), REFUSED);
-        let _ = srv.kill();
-        let _ = srv.wait();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

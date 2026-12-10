@@ -966,7 +966,9 @@
   // what create answers with and the row flashes for: the command for cron, else the label
   const made = j => j.kind === 'cron' ? j.program : j.label;
   // Hide's key, stable across reloads: a cron line's id is its position, so the line itself (schedule and command)
-  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.label;
+  // user jobs keep the bare label (keys hidden before scopes stay hidden); others carry the scope, so
+  // hiding a daemon doesn't hide a user agent of the same label
+  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.scope === 'user' ? j.label : `${j.scope}:${j.label}`;
   // [key, label] Hide stores: the row ⋯ and the bulk bar both use it
   const hideEntry = j => [hideKey(j), j.name || j.label];
 
@@ -1047,14 +1049,15 @@
     const mine = own.length ? own : sel, skipped = sel.length - mine.length;
     const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
     // Hide is view-only (localStorage), so it takes any job, app and system ones too, but only rows
-    // on screen: a selected row the search or the system toggle hides stays as it is
-    const onScreen = () => { const v = globalThis.document?.querySelectorAll?.('#jobsView tr[data-key]'); return v ? items.filter(i => [...v].some(r => r.dataset.key === i.raw.id && r.offsetParent)) : items; };
-    const hide = { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => {
-      const vis = onScreen(), off = items.length - vis.length;
-      if (vis.length) hidden.hideAll('jobs', Object.fromEntries(vis.map(i => hideEntry(i.raw))));
-      showToast(`Hid ${plural(vis.length, 'job')}${off ? ` · ${off} not on screen left as is` : ''}`);
+    // on screen (js/selection.js): a selected row the search or the system toggle hides stays as it is
+    const shown = globalThis.window?.DevDockSelection?.shown?.();
+    const vis = shown ? items.filter(i => shown.has(i.raw.id)) : items, off = items.filter(i => !vis.includes(i));
+    const hide = vis.length && { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => {
+      hidden.hideAll('jobs', Object.fromEntries(vis.map(i => hideEntry(i.raw))));
+      showToast(`Hid ${plural(vis.length, 'job')}${off.length ? ` · ${off.length} not on screen left as is` : ''}`);
+      // the skipped ones stay selected, like failed bulk actions
+      if (off.length) { window.DevDockSelection?.set(off.map(i => i.raw.id)); return false; }
     } };
-    if (!mine.length) return [hide];
     const run = (op, verb) => async () => {
       if (!await confirmAct(op, mine, note)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
@@ -1064,13 +1067,15 @@
       // the ones that failed stay selected, to retry or look at
       if (failed.length) { window.DevDockSelection?.set(failed.map(f => f.id)); return false; }
     };
-    const acts = [
+    const ops = mine.length ? [
       mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },
       mine.some(j => j.loaded !== false) && { label: 'Disable', run: run('disable', 'Disable') },
-      hide,
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
-    ].filter(Boolean);
-    acts.note = `Enable, Disable, Delete: ${mine.length} of your jobs · Hide: ${onScreen().length} on screen`;
+    ].filter(Boolean) : [];
+    const acts = [...ops.slice(0, -1), hide, ...ops.slice(-1)].filter(Boolean);
+    // say who each action skips; nothing when it's every pick
+    acts.note = [ops.length && mine.length < items.length && `${ops.map(a => a.label).join(', ')}: ${mine.length} of your jobs`,
+      hide && off.length && `Hide: ${vis.length} on screen`].filter(Boolean).join(' · ');
     return acts;
   }
 

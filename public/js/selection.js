@@ -341,7 +341,7 @@
   // Agent marks: a colored initial, not a logo
   function glyph(id) { return `<span class="agent-glyph g-${id}">${{ claude: '✻', codex: '◎', opencode: '⌬' }[id] || '✦'}</span>`; }
   window.DevDockGlyph = glyph;
-  window.DevDockSelection = { clear, items, set, blocked: overlayOpen, get size() { return sel.size; } };
+  window.DevDockSelection = { clear, items, set, shown: () => new Set(rows().map(r => r.dataset.key)), blocked: overlayOpen, get size() { return sel.size; } };
 
   // ── Pattern chips: groups worth acting on together ───────────────
   // A view lists rules; each rule maps an item to a group ({ id, label, title, min }) or

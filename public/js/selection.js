@@ -199,8 +199,10 @@
     const a = b.dataset.act;
     if (a === 'clear') return clear();
     if (a === 'ask') return composerOpen ? closeComposer() : openComposer();
+    // by label, not index: the redraw below may shift the list, and a click on Hide must never run Delete
+    const label = actions[+a]?.label;
     renderBar(); // what's on screen now, not when the bar was drawn
-    const act = actions[+a], selected = sel;
+    const act = actions.find(x => x.label === label), selected = sel; // gone after the redraw: nothing runs
     if (act && await act.run() !== false) {
       if (selected === sel) clear(); else selected.clear();
     }

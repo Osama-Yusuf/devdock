@@ -480,7 +480,7 @@ test('old bare Hide keys move to scoped keys once: nothing reappears, no collisi
   const { hidden } = require('../public/js/rowmenu.js');
   globalThis.document = { getElementById: () => null, querySelector: () => null };
   try {
-    hidden.showAll('jobs');
+    hidden.showAll('jobs'); hidden.showAll('jobs:meta');
     hidden.rewrite('jobs', { 'com.x.both': 'both', 'com.x.sys': 'sys' }); // saved before scopes
     try { render(); } catch {} // migration runs first; the DOM part may not exist here
     assert.deepEqual(Object.keys(hidden.map('jobs')).sort(), ['agent:com.x.sys', 'com.x.both', 'daemon:com.x.both']);
@@ -489,5 +489,26 @@ test('old bare Hide keys move to scoped keys once: nothing reappears, no collisi
     assert.ok(pick('u')); assert.equal(pick('d'), false);
     hidden.set('jobs', 'daemon:com.x.new', 'n'); try { render(); } catch {}
     assert.ok(pick('u'), 'a new scoped hide touches no user job');
-  } finally { hidden.showAll('jobs'); for (const k of ['localStorage', 'DevDock', 'document']) delete globalThis[k]; }
+    // once: showing the daemon sticks across renders, and a render writes nothing
+    hidden.set('jobs', 'daemon:com.x.both', null); hidden.set('jobs', 'com.x.both', 'both');
+    const before = store['devdock:hidden']; try { render(); } catch {}
+    assert.equal(store['devdock:hidden'], before, 'no write per render');
+    assert.ok(pick('d'), 'the shown daemon stays shown');
+  } finally { hidden.showAll('jobs'); hidden.showAll('jobs:meta'); for (const k of ['localStorage', 'DevDock', 'document']) delete globalThis[k]; }
+});
+
+test('the selection bar runs the clicked action by label: a shifted list never turns Hide into Delete', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../public/js/selection.js'), 'utf8');
+  const click = src.slice(src.indexOf("dock.addEventListener('click'"), src.indexOf('// ── composer'));
+  // resolve the way the handler does, on a list that shifted between draw and click
+  const label = click.match(/const label = (.+);/)[1], find = click.match(/const act = (actions\.find\([^)]*\))/)[1];
+  assert.doesNotMatch(click, /actions\[\+a\]\.run|const act = actions\[/);
+  const resolve = new Function('actions', 'a', 'shifted', `const label = ${label}; actions = shifted; return ${find};`);
+  let ran = null;
+  const A = l => ({ label: l, run: () => { ran = l; } });
+  const before = [A('Disable'), A('Hide'), A('Delete')];
+  assert.equal(resolve(before, 1, [A('Hide'), A('Delete')]).label, 'Hide');
+  assert.equal(resolve(before, 1, [A('Disable'), A('Delete')]), undefined, 'Hide gone: nothing runs');
+  resolve(before, 1, [A('Delete')])?.run();
+  assert.equal(ran, null, 'Delete never runs');
 });

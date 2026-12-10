@@ -973,17 +973,19 @@
   const hideEntry = j => [hideKey(j), j.name || j.label];
   // Hide keys before scopes were the bare label, and hid every job with it. Once: a bare key that a
   // non-user job carries becomes that job's scoped key; the bare key stays only while a user job has it
+  // a marker in the same store (its own entry, so no "N hidden" list shows it): it runs once, and a later Show sticks
   function migrateHides(jobs) {
-    const m = hidden.map('jobs'); let changed = false;
+    if (hidden.has('jobs:meta', 'scopes')) return;
+    hidden.rewrite('jobs:meta', { scopes: '1' });
+    const m = hidden.map('jobs');
     for (const k of Object.keys(m)) {
       const same = jobs.filter(j => j.kind === 'launchd' && j.label === k);
       const others = same.filter(j => j.scope !== 'user');
       if (!others.length) continue;
       others.forEach(j => { m[hideKey(j)] = m[k]; });
       if (!same.some(j => j.scope === 'user')) delete m[k];
-      changed = true;
     }
-    if (changed) hidden.rewrite('jobs', m);
+    hidden.rewrite('jobs', m);
   }
 
   function rowHTML(j, n) {

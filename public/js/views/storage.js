@@ -550,7 +550,7 @@
       if (h !== hot) { hot = h; draw(); highlight(); }
       const tip = view.querySelector('#stTip');
       if (h && ui.mode === 'tree') {
-        tip.hidden = false; tip.innerHTML = `<b>${esc(h.node.rest != null ? `${h.node.rest} smaller items` : h.node.n)}</b> ${fmt(h.node.s)}${h.path ? `<span>${esc(tilde(h.path))}</span>` : ''}`;
+        tip.hidden = false; tip.innerHTML = `<b>${esc(h.node.rest != null ? `${h.node.rest} smaller items` : h.node.n)}</b> ${approx(h.node.s, h.node.v)}${h.path ? `<span>${esc(tilde(h.path))}</span>` : ''}`;
         tip.style.left = Math.min(e.clientX - r.left + 14, W - 220) + 'px'; tip.style.top = (e.clientY - r.top + 14) + 'px';
       } else tip.hidden = true;
     });
@@ -764,6 +764,9 @@
   // a breakdown worth opening: at least one volume or some swap
   const hasMacos = s => !!(s.parts?.pending || s.parts?.macos?.length);
   const hasSwap = s => !!(s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
+  // macOS figure before the volume list is back leaves out unmounted volumes
+  const approx = (v, sec) => (sec === 'system' && S().parts?.pending ? '≈' : '') + fmt(v);
+  const SEC = { macOS: 'system', Swap: 'swap' };
   const hasParts = (s, sec) => sec === 'system' ? hasMacos(s) : sec === 'swap' ? hasSwap(s) : hasMacos(s) || hasSwap(s);
   function hiddenRows(s) {
     const h = s.hidden || {};
@@ -837,19 +840,20 @@
     const C = 2 * Math.PI * 50;
     let off = 0;
     view.querySelector('#stGauge').html = `<circle cx="60" cy="60" r="50" class="st-track"/>` + parts.filter(p => p[1] > 0).map(([n, v, c]) => {
-      const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" ${n === 'Hidden by macOS' && s.hidden ? 'data-act="hidden"' : ''} class="${c === 'url(#stGrad)' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${fmt(v)}</title></circle>`;
+      const len = Math.max(0, v / d.total * C - 2), el = `<circle cx="60" cy="60" r="50" stroke="${c}" ${n === 'Hidden by macOS' && s.hidden ? 'data-act="hidden"' : ''} class="${c === 'url(#stGrad)' ? 'st-mine' : ''}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"><title>${n}: ${approx(v, SEC[n])}</title></circle>`;
       off += v / d.total * C; return el;
     }).join('');
     countTo(view.querySelector('#stFree'), d.folder ? d.data : d.free, big);
     view.querySelector('#stOf').textContent = d.folder ? 'in this folder' : `free of ${fmt(d.total, true)}`;
-    const disclosure = `data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails"`;
     const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
+    // nothing to show any more (say the volume read failed): close it rather than leave an empty panel
+    if (!(s.hidden && (hidden || snapshotNote) || !vol && hasParts(s))) hiddenOpen = false;
+    const disclosure = `data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails"`;
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {
-      // the volume list isn't back yet, so the figure leaves out unmounted volumes
-      const measuring = n === 'macOS' && s.parts?.pending;
-      const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b${measuring ? ' title="Measuring…"' : ''}>${measuring ? '≈' : ''}${fmt(v)}</b>`;
-      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && (n === 'macOS' || n === 'Swap') && hasParts(s, n === 'Swap' ? 'swap' : 'system');
-      return opens ? `<button ${disclosure} data-sec="${n === 'macOS' ? 'system' : n === 'Swap' ? 'swap' : ''}">${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
+      const measuring = SEC[n] === 'system' && s.parts?.pending;
+      const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b${measuring ? ' title="Measuring…"' : ''}>${approx(v, SEC[n])}</b>`;
+      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && SEC[n] && hasParts(s, SEC[n]);
+      return opens ? `<button ${disclosure} data-sec="${SEC[n] || ''}">${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
       + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
       + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} ${needFda === 1 ? 'needs' : 'need'} Full Disk Access<b>Grant</b></button>` : '');
@@ -916,7 +920,7 @@
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S(), n.v)) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
         <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">${esc(n.n)}</span><span class="st-row-sub">${sub}</span></span>
-        <b class="st-row-size">${fmt(n.s)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;
+        <b class="st-row-size">${approx(n.s, n.v)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-st-action="open" data-path="${esc(s.path)}">Open</button>` : ''}

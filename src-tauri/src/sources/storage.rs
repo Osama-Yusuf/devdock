@@ -920,12 +920,10 @@ impl Storage {
     /// The container's volumes, refreshed in the background at most every 30s (a failure is
     /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
     fn parts(&self) -> Value {
-        let now = now_ms();
-        let start = *self.since.get_or_init(|| now);
         let live = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none();
-        let ((macos, stale), pending) = {
+        let ((macos, stale), empty) = {
             let st = self.st.lock().unwrap();
-            (cached_parts(&st.parts, now), parts_pending(&st.parts, live, now - start))
+            (cached_parts(&st.parts, now_ms()), st.parts.is_none())
         };
         if stale && live && !self.parts_busy.swap(true, Ordering::Relaxed) {
             let c = crate::state::ctx();
@@ -941,6 +939,7 @@ impl Storage {
                 if first { c.sources.poke("storage"); }
             });
         }
+        let pending = parts_pending(empty, live, self.parts_busy.load(Ordering::Relaxed));
         let swap = hidden::swap();
         if macos.is_null() && swap.is_null() { return Value::Null; }
         json!({ "macos": macos, "swap": swap, "pending": pending })
@@ -1365,9 +1364,10 @@ fn macos_total(mounted_sum: u64, vols: &Value, devs: &[String]) -> (u64, u64) {
     (system, system.saturating_sub(vols.iter().map(bytes).sum()))
 }
 
-/// Still waiting on the first diskutil read (a failed read caches Null or `[]`), for at most 20s
-fn parts_pending(cache: &Option<(i64, Value)>, live: bool, since_launch: i64) -> bool {
-    live && cache.is_none() && since_launch < 20_000
+/// Still waiting on the first diskutil read: nothing cached and a read in flight
+/// (a failed read caches Null or `[]`; a panicked one clears busy, so it stops being pending)
+fn parts_pending(empty: bool, live: bool, busy: bool) -> bool {
+    live && empty && busy
 }
 
 /// A cached value and whether it's due a refresh; reading never moves the timestamp
@@ -1628,10 +1628,10 @@ mod tests {
         assert_eq!(cached_parts(&cache, 29_999).1, false);
         assert_eq!(cached_parts(&cache, 30_000), (json!([1]), true), "earlier hits did not extend it");
         assert_eq!(cached_parts(&None, 0), (Value::Null, true));
-        assert!(parts_pending(&None, true, 0), "first read not back yet");
-        assert!(!parts_pending(&None, true, 20_000), "gives up after 20s");
-        assert!(!parts_pending(&None, false, 0), "a test root never reads volumes");
-        assert!(!parts_pending(&Some((0, json!([]))), true, 0), "a failed read is not pending");
+        assert!(parts_pending(true, true, true), "first read in flight");
+        assert!(!parts_pending(true, true, false), "no read running (one panicked)");
+        assert!(!parts_pending(true, false, true), "a test root never reads volumes");
+        assert!(!parts_pending(false, true, true), "a cached read, even a failed one, is not pending");
         let vols = json!([{ "dev": "disk3s1", "bytes": 10 }, { "dev": "disk3s3", "bytes": 4 }, { "dev": "disk3s2", "bytes": 5 }]);
         let devs = ["/dev/disk3s1s1".to_string(), "/dev/disk3s2".into(), "/dev/disk3s10".into()];
         assert_eq!(macos_total(20, &vols, &devs), (24, 5), "only Recovery (disk3s3) was unmounted");

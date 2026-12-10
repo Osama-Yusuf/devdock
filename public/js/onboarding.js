@@ -175,8 +175,11 @@
     const b = el.querySelector('b'), first = !el.classList.contains('ob-ready');
     if (calm()) { b.textContent = show(to); return; }
     const start = performance.now() + (first ? 180 + +el.style.getPropertyValue('--i') * 70 : 0), ms = 600;
+    const run = el.run = {};
+    // rAF stalls in a hidden or occluded window: the final number lands regardless
+    setTimeout(() => { if (el.run === run) b.textContent = show(to); }, start - performance.now() + ms + 50);
     const frame = now => {
-      if (!b.isConnected) return;
+      if (!b.isConnected || el.run !== run) return;
       const t = Math.min(1, Math.max(0, (now - start) / ms));
       b.textContent = show(from + (to - from) * (1 - (1 - t) ** 3));
       if (t < 1) requestAnimationFrame(frame);

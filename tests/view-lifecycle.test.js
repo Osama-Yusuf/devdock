@@ -858,8 +858,11 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.ok(root.querySelector('#stLegend [data-sec="system"]'));
   assert.ok(details.querySelector('#stPartSystem'));
   assert.match(html, /Measuring…/);
+  const fig = root.querySelector('#stLegend [data-sec="system"] b');
+  assert.equal(fig.getAttribute('title'), 'Measuring…');
+  assert.equal(root.querySelector('#stLegend [data-sec="swap"]'), null, 'pending alone opens only macOS');
   // the read failed: no macOS section
-  storage.parts = { macos: null, swap: { total: 1, used: 1, sleepimage: 0 }, pending: false };
+  storage.parts = { macos: [], swap: { total: 1, used: 1, sleepimage: 0 }, pending: false };
   context.DevDockViews.storage.render();
   assert.equal(details.querySelector('#stPartSystem'), null);
   assert.doesNotMatch(html, /Measuring…/);

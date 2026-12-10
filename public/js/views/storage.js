@@ -546,7 +546,7 @@
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
-      canvas.style.cursor = s === 'center' && tree && !atRoot(tree.path) || h?.node?.v === 'hidden' && S().hidden?.total || (h?.node?.v === 'system' || h?.node?.v === 'swap') && hasParts(S()) || h?.node?.d && h.path ? 'pointer' : 'default';
+      canvas.style.cursor = s === 'center' && tree && !atRoot(tree.path) || h?.node?.v === 'hidden' && S().hidden?.total || (h?.node?.v === 'system' || h?.node?.v === 'swap') && hasParts(S(), h.node.v) || h?.node?.d && h.path ? 'pointer' : 'default';
       if (h !== hot) { hot = h; draw(); highlight(); }
       const tip = view.querySelector('#stTip');
       if (h && ui.mode === 'tree') {
@@ -569,7 +569,7 @@
     events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
-      if (s?.node?.v === 'hidden' || (s?.node?.v === 'system' || s?.node?.v === 'swap') && hasParts(S())) { toggleHidden(s.node.v); return; }
+      if (s?.node?.v === 'hidden' || (s?.node?.v === 'system' || s?.node?.v === 'swap') && hasParts(S(), s.node.v)) { toggleHidden(s.node.v); return; }
       if (s?.node?.d && s.path && !s.node.closed && !s.node.fold) zoomTo(s.path, s);
     });
     const list = view.querySelector('#stList');
@@ -762,7 +762,7 @@
     Update: 'Staging area for macOS software updates.',
   };
   // a breakdown worth opening: at least one volume or some swap
-  const hasParts = s => !!(s.parts?.pending || s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
+  const hasParts = (s, sec) => !!(sec !== 'swap' && s.parts?.pending || s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
   function hiddenRows(s) {
     const h = s.hidden || {};
     const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
@@ -843,8 +843,10 @@
     const disclosure = `data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails"`;
     const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {
-      const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b>`;
-      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && hasParts(s) && (n === 'macOS' || n === 'Swap');
+      // the volume list isn't back yet, so the figure leaves out unmounted volumes
+      const measuring = n === 'macOS' && s.parts?.pending;
+      const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b${measuring ? ' title="Measuring…"' : ''}>${measuring ? '≈' : ''}${fmt(v)}</b>`;
+      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && (n === 'macOS' || n === 'Swap') && hasParts(s, n === 'Swap' ? 'swap' : 'system');
       return opens ? `<button ${disclosure} data-sec="${n === 'macOS' ? 'system' : n === 'Swap' ? 'swap' : ''}">${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
       + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
@@ -910,7 +912,7 @@
     view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
-      if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S())) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
+      if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S(), n.v)) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
         <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">${esc(n.n)}</span><span class="st-row-sub">${sub}</span></span>
         <b class="st-row-size">${fmt(n.s)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;
       const id = 'st-' + i;

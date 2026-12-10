@@ -920,21 +920,28 @@ impl Storage {
     /// The container's volumes, refreshed in the background at most every 30s (a failure is
     /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
     fn parts(&self) -> Value {
-        let (macos, stale) = cached_parts(&self.st.lock().unwrap().parts, now_ms());
+        static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let now = now_ms();
+        let start = *START.get_or_init(|| now);
+        let cache = self.st.lock().unwrap().parts.clone();
         let live = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none();
-        // nothing cached yet: the first diskutil run hasn't finished (a failure caches Null)
-        let pending = live && self.st.lock().unwrap().parts.is_none();
+        let (macos, stale) = cached_parts(&cache, now);
+        let pending = parts_pending(&cache, live, now - start);
         if stale && live && !self.parts_busy.swap(true, Ordering::Relaxed) {
             let c = crate::state::ctx();
             tokio::spawn(async move {
+                // clears the flag even if the refresh panics, so the next poll retries
+                struct Busy<'a>(&'a AtomicBool);
+                impl Drop for Busy<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Relaxed); } }
                 let me = &c.sources.storage;
+                let _busy = Busy(&me.parts_busy);
                 let v = hidden::volumes().await;
                 me.st.lock().unwrap().parts = Some((now_ms(), v));
-                me.parts_busy.store(false, Ordering::Relaxed);
+                c.sources.poke("storage");
             });
         }
         let swap = hidden::swap();
-        if macos.is_null() && swap.is_null() && !pending { return Value::Null; }
+        if macos.is_null() && swap.is_null() { return Value::Null; }
         json!({ "macos": macos, "swap": swap, "pending": pending })
     }
 
@@ -1358,6 +1365,11 @@ fn macos_total(mounted_sum: u64, vols: &Value, devs: &[String]) -> (u64, u64) {
 }
 
 /// A cached value and whether it's due a refresh; reading never moves the timestamp
+/// Still waiting on the first diskutil read (a failed read caches `[]`), for at most 20s
+fn parts_pending(cache: &Option<(i64, Value)>, live: bool, since_launch: i64) -> bool {
+    live && cache.is_none() && since_launch < 20_000
+}
+
 fn cached_parts(cache: &Option<(i64, Value)>, now: i64) -> (Value, bool) {
     match cache { Some((t, v)) => (v.clone(), now - t >= 30_000), None => (Value::Null, true) }
 }
@@ -1615,6 +1627,10 @@ mod tests {
         assert_eq!(cached_parts(&cache, 29_999).1, false);
         assert_eq!(cached_parts(&cache, 30_000), (json!([1]), true), "earlier hits did not extend it");
         assert_eq!(cached_parts(&None, 0), (Value::Null, true));
+        assert!(parts_pending(&None, true, 0), "first read not back yet");
+        assert!(!parts_pending(&None, true, 20_000), "gives up after 20s");
+        assert!(!parts_pending(&None, false, 0), "a test root never reads volumes");
+        assert!(!parts_pending(&Some((0, json!([]))), true, 0), "a failed read is not pending");
         let vols = json!([{ "dev": "disk3s1", "bytes": 10 }, { "dev": "disk3s3", "bytes": 4 }, { "dev": "disk3s2", "bytes": 5 }]);
         let devs = ["/dev/disk3s1s1".to_string(), "/dev/disk3s2".into(), "/dev/disk3s10".into()];
         assert_eq!(macos_total(20, &vols, &devs), (24, 5), "only Recovery (disk3s3) was unmounted");

@@ -40,7 +40,7 @@
       .replace(/width="16" height="16"/, `width="${size}" height="${size}"`);
     // bytes in decimal units, as Finder counts them; short drops the decimal
     window.fmtBytes = (b, short) => {
-      if (!b) return '0 KB';
+      if (!(b >= 1e3)) return `${Math.round(b || 0)} B`;
       const u = b >= 1e12 ? [1e12, 'TB'] : b >= 1e9 ? [1e9, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
       const n = b / u[0];
       return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;

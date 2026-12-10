@@ -837,7 +837,7 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   context.DevDockViews.storage.render();
   assert.match(html, /9.0 GB attributed to hidden space/);
   assert.match(html, /about 9.6 GB/);
-  assert.match(html, /0 KB attributed to hidden space/);
+  assert.match(html, /0 B attributed to hidden space/);
   assert.match(html, /about 5.1 GB/);
   // rows with a count or an action stay even when they measured 0 bytes
   const [snapsBefore, homeBefore, fdaBefore] = [hidden.snapshots, hidden.folders.home, storage.fda];

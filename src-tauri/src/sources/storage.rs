@@ -948,11 +948,12 @@ impl Storage {
     /// The Clean list: from the map, plus what Docker and Xcode say
     async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
-        let running = running(c).await;
+        // independent lookups (apps, plutil, simctl, docker): side by side, then in the same order as before
+        let (running, derived, sims, dock) = tokio::join!(running(c), derived_data(t, &h), simulators(t, &h), docker());
         let mut items = findings(t, &h, now, &running, |b| find_bin(b).is_some());
-        items.extend(derived_data(t, &h).await);
-        items.extend(simulators(t, &h).await);
-        items.extend(docker().await);
+        items.extend(derived);
+        items.extend(sims);
+        items.extend(dock);
         items.retain(|i| i.size >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size > 0);
         items.sort_by(|a, b| b.size.cmp(&a.size));
         items

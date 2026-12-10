@@ -159,6 +159,8 @@ function dashboard() {
         if (!attrs.endsWith('/') && !['img','input','link','meta','br','hr','stop'].includes(tag)) stack.push(n);
       }
     }
+    scrollIntoView() {}
+    get clientWidth() { return 400; }
     getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
     getContext() { return new Proxy({}, { get: () => () => ({ width: 1, addColorStop() {} }) }); }
   }
@@ -803,6 +805,9 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /25.3 GB/);
   assert.match(html, /Earlier scans measured 2 of 8/);
   assert.match(html, /Purgeable space<\/div>.*about 19.0 GB/);
+  assert.match(html, /Preboot<\/div>.*13.0 GB/);
+  assert.match(html, /Swap files<\/div><div class="st-row-sub">[^<]*1.2 GB in use of 1.5 GB allocated[^<]*<\/div><\/div><b class="st-row-size">1.5 GB<\/b>.*Sleep image.*500 MB/);
+  assert.doesNotMatch(html, /Reserved swap|Other swap/);
   click('#stHiddenDetails [data-act="fda"]');
   click('#stHiddenDetails [data-act="thinSnapshots"]');
   await settle();
@@ -833,6 +838,23 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /about 9.6 GB/);
   assert.match(html, /0 KB attributed to hidden space/);
   assert.match(html, /about 5.1 GB/);
+  // rows with a count or an action stay even when they measured 0 bytes
+  const [snapsBefore, homeBefore, fdaBefore] = [hidden.snapshots, hidden.folders.home, storage.fda];
+  hidden.snapshots = { count: 2, measured: 2, measuredBytes: 0, bytes: 0 };
+  hidden.folders.home = { count: 3, measured: 1, measuredBytes: 0, bytes: 0, paths: [] };
+  storage.fda = false;
+  context.DevDockViews.storage.render();
+  assert.ok(details.querySelector('[data-act="thinSnapshots"]'));
+  assert.ok(details.querySelector('[data-act="fda"]'));
+  Object.assign(hidden, { snapshots: snapsBefore }); hidden.folders.home = homeBefore; storage.fda = fdaBefore;
+  // an empty breakdown leaves macOS and Swap plain
+  const partsBefore = storage.parts;
+  storage.parts = { macos: [], swap: { total: 0, used: 0, sleepimage: 0 } };
+  context.DevDockViews.storage.render();
+  assert.equal(root.querySelectorAll('#stLegend [data-act="hidden"]').length, 1);
+  storage.parts = partsBefore;
+  context.DevDockViews.storage.render();
+  assert.equal(root.querySelectorAll('#stLegend [data-act="hidden"]').length, 3);
   storage.demo = true;
   context.DevDockViews.storage.render();
   assert.equal(details.querySelector('[data-act="thinSnapshots"]'), null);

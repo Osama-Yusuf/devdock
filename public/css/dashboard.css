@@ -2358,6 +2358,7 @@
     .st-crumbs button:hover { background: var(--bg-hover); color: var(--text); }
     .st-crumbs button:last-child { color: var(--text); font-weight: 600; }
     .st-map { display: grid; grid-template-columns: minmax(280px, 1.1fr) minmax(260px, 1fr); gap: 20px; align-items: start; }
+    .st-map > * { min-width: 0; }
     .st-canvas { position: relative; padding: 14px; border: 1px solid var(--border-row); border-radius: 16px; background: var(--bg-card); min-height: 260px; }
     .st-canvas canvas { display: block; margin: 0 auto; }
     .st-tip { position: absolute; z-index: 5; pointer-events: none; max-width: 260px; padding: 7px 10px; border-radius: 8px; background: var(--bg-modal); border: 1px solid var(--border); box-shadow: 0 8px 24px rgb(0 0 0 / .3); font-size: .74rem; color: var(--text-muted); }

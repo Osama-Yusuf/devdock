@@ -100,6 +100,8 @@ pub struct Storage {
     holds: std::sync::atomic::AtomicUsize,
     /// an automatic check is still running (a clean command can take minutes)
     auto_busy: AtomicBool,
+    /// the volume list is being read in the background
+    parts_busy: AtomicBool,
     /// another mounted disk's map: in memory only, one disk at a time
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
@@ -124,6 +126,8 @@ struct St {
     /// the whole scan's size, kept while the map itself is let go
     scanned: Option<u64>,
     disk: Option<(i64, Value)>,
+    /// what makes up macOS and swap, read once per scan
+    parts: Option<(i64, Value)>,
     restored: bool,
 }
 
@@ -178,7 +182,13 @@ impl Storage {
         }
         self.since.get_or_init(now_ms);
         self.restore();
-        let disk = self.disk().await;
+        let (mut disk, mut parts) = (self.disk().await, self.parts());
+        if disk.is_object() && parts.is_object() {
+            let devs: Vec<String> = mounts().iter().map(|m| unsafe { std::ffi::CStr::from_ptr(m.f_mntfromname.as_ptr()) }.to_string_lossy().into_owned()).collect();
+            let (system, other) = macos_total(disk["system"].as_u64().unwrap_or(0), &parts["macos"], &devs);
+            disk["system"] = system.into();
+            parts["other"] = other.into();
+        }
         self.vol_let_go(now_ms() - 5 * 60_000);
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
@@ -190,6 +200,7 @@ impl Storage {
             "home": home(),
             "scan": { "running": st.running, "files": files, "bytes": bytes, "started": st.started, "took": st.took, "at": st.at, "scanned": scanned },
             "snapshots": st.snapshots.count,
+            "parts": parts,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
             "vol": self.vol_json(),
@@ -906,6 +917,24 @@ impl Storage {
         d
     }
 
+    /// The container's volumes, refreshed in the background at most every 30s (a failure is
+    /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
+    fn parts(&self) -> Value {
+        let (macos, stale) = cached_parts(&self.st.lock().unwrap().parts, now_ms());
+        if stale && std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none() && !self.parts_busy.swap(true, Ordering::Relaxed) {
+            let c = crate::state::ctx();
+            tokio::spawn(async move {
+                let me = &c.sources.storage;
+                let v = hidden::volumes().await;
+                me.st.lock().unwrap().parts = Some((now_ms(), v));
+                me.parts_busy.store(false, Ordering::Relaxed);
+            });
+        }
+        let swap = hidden::swap();
+        if macos.is_null() && swap.is_null() { return Value::Null; }
+        json!({ "macos": macos, "swap": swap })
+    }
+
     /// The Clean list: from the map, plus what Docker and Xcode say
     async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
@@ -1314,18 +1343,38 @@ async fn run_thinning(c: &Ctx, command: impl Future<Output = crate::util::Out>, 
     Ok(json!({ "freed": freed }))
 }
 
+/// The legend's macOS figure: the mounted volumes disk_now counted plus the unmounted ones the
+/// volume list adds (Recovery), and what of that the list doesn't name (volumes you added)
+fn macos_total(mounted_sum: u64, vols: &Value, devs: &[String]) -> (u64, u64) {
+    let vols = vols.as_array().map(Vec::as_slice).unwrap_or_default();
+    let is_mounted = |dev: &str| devs.iter().any(|d| d.strip_prefix("/dev/").is_some_and(|d| d == dev || d.starts_with(&format!("{dev}s"))));
+    let bytes = |v: &Value| v["bytes"].as_u64().unwrap_or(0);
+    let unmounted: u64 = vols.iter().filter(|v| !is_mounted(v["dev"].as_str().unwrap_or(""))).map(bytes).sum();
+    let system = mounted_sum + unmounted;
+    (system, system.saturating_sub(vols.iter().map(bytes).sum()))
+}
+
+/// A cached value and whether it's due a refresh; reading never moves the timestamp
+fn cached_parts(cache: &Option<(i64, Value)>, now: i64) -> (Value, bool) {
+    match cache { Some((t, v)) => (v.clone(), now - t >= 30_000), None => (Value::Null, true) }
+}
+
+/// /dev/disk3s1s1 -> "3": every volume in that APFS container shares its space
+fn container_of(dev: &str) -> String {
+    dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string()
+}
+
 /// The disk as macOS splits it: the volumes sharing the startup disk, and what's purgeable
 fn disk_now() -> Value {
     let mounts = mounts();
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     // /dev/disk3s1s1 → disk3: every volume in that APFS container shares its space
-    let base = |dev: &str| dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string();
     let root = mounts.iter().find(|m| cstr(&m.f_mntonname) == "/");
     let Some(root) = root else { return Value::Null };
-    let rb = base(&cstr(&root.f_mntfromname));
+    let rb = container_of(&cstr(&root.f_mntfromname));
     let (mut data, mut system, mut swap) = (0u64, 0u64, 0u64);
     for m in &mounts {
-        if cstr(&m.f_fstypename) != "apfs" || base(&cstr(&m.f_mntfromname)) != rb { continue; }
+        if cstr(&m.f_fstypename) != "apfs" || container_of(&cstr(&m.f_mntfromname)) != rb { continue; }
         let used = volume_used(&cstr(&m.f_mntonname));
         match cstr(&m.f_mntonname).as_str() { DATA => data += used, "/System/Volumes/VM" => swap += used, _ => system += used }
     }
@@ -1555,6 +1604,18 @@ fn purgeable(free: u64) -> u64 {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn parts_cache_ttl_runs_from_the_refresh_not_the_reads() {
+        let cache = Some((0, json!([1])));
+        assert_eq!(cached_parts(&cache, 20_000), (json!([1]), false));
+        assert_eq!(cached_parts(&cache, 29_999).1, false);
+        assert_eq!(cached_parts(&cache, 30_000), (json!([1]), true), "earlier hits did not extend it");
+        assert_eq!(cached_parts(&None, 0), (Value::Null, true));
+        let vols = json!([{ "dev": "disk3s1", "bytes": 10 }, { "dev": "disk3s3", "bytes": 4 }, { "dev": "disk3s2", "bytes": 5 }]);
+        let devs = ["/dev/disk3s1s1".to_string(), "/dev/disk3s2".into(), "/dev/disk3s10".into()];
+        assert_eq!(macos_total(20, &vols, &devs), (24, 5), "only Recovery (disk3s3) was unmounted");
+    }
 
     #[test]
     fn disk_pick_only_listed_mounts() {

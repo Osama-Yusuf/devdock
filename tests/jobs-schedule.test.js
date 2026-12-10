@@ -412,14 +412,20 @@ test('bulk Hide hides any picked job, app ones too, and never calls the server',
     assert.deepEqual(bulk([pick('s')]).map(a => a.label), ['Disable', 'Hide', 'Delete'], 'app-only pick: app jobs join');
     const mixed = bulk(['a', 's'].map(pick));
     assert.deepEqual(mixed.map(a => a.label), ['Disable', 'Hide', 'Delete']);
-    assert.equal(mixed.note, 'Enable, Disable, Delete: 1 of your jobs · Hide: all 2');
+    assert.equal(mixed.note, 'Enable, Disable, Delete: 1 of your jobs · Hide: 2 on screen');
     await mixed.find(a => a.label === 'Hide').run();
     assert.equal(called, false);
     assert.equal(toast, 'Hid 2 jobs');
     assert.ok(hidden.has('jobs', 'com.me.a') && hidden.has('jobs', 'com.app.s'));
     assert.equal(pick('a'), false);
+    // only rows on screen: the search leaves 's' visible, 'a' is filtered out (offsetParent null)
+    hidden.showAll('jobs');
+    globalThis.document = { querySelectorAll: () => [{ dataset: { key: 's' }, offsetParent: {} }, { dataset: { key: 'a' }, offsetParent: null }] };
+    await bulk(['a', 's'].map(pick)).find(a => a.label === 'Hide').run();
+    assert.equal(toast, 'Hid 1 job · 1 not on screen left as is');
+    assert.ok(hidden.has('jobs', 'com.app.s') && !hidden.has('jobs', 'com.me.a'));
   } finally {
     hidden.showAll('jobs');
-    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast']) delete globalThis[k];
+    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast', 'document']) delete globalThis[k];
   }
 });

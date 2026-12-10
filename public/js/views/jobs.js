@@ -1070,7 +1070,7 @@
       hide,
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
     ].filter(Boolean);
-    acts.note = `Enable, Disable, Delete: ${mine.length} of your jobs · Hide: all ${items.length}`;
+    acts.note = `Enable, Disable, Delete: ${mine.length} of your jobs · Hide: ${onScreen().length} on screen`;
     return acts;
   }
 

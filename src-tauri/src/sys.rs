@@ -132,7 +132,9 @@ mod tests {
         let mut next = 300;
         let p = loop {
             while t.elapsed().as_millis() < next {}
-            if let Some(p) = cpu_percent(a, cpu_ticks().unwrap()) { break p; }
+            // at least ~10 ticks per core, so one spinning core is a measurable share
+            let b = cpu_ticks().unwrap();
+            if b.all - a.all >= cores() * 10 { break cpu_percent(a, b).unwrap(); }
             assert!(t.elapsed().as_secs() < 5, "cpu ticks did not advance in 5s");
             next += 50;
         };

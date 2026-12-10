@@ -210,23 +210,30 @@ mod tests {
     #[test]
     fn every_listener_on_this_mac_matches_lsof() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        // the whole table, as the port scan reads it, against lsof's own listing
-        let snap = crate::procs::snapshot();
-        // each process's own fd count, as the port scan passes it: a fixed cap missed Java's listeners
-        let mut ours: Vec<(i32, u16)> = snap.values().flat_map(|p| listening(p.pid, p.nfiles as usize).into_iter().map(move |l| (p.pid, l.port))).collect();
-        let out = Command::new("lsof").args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pn"]).output().unwrap();
-        let mut theirs = vec![];
-        let mut pid = 0;
-        for l in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(p) = l.strip_prefix('p') { pid = p.parse().unwrap(); }
-            if let Some(n) = l.strip_prefix('n') { theirs.push((pid, n.rsplit(':').next().unwrap().parse::<u16>().unwrap())); }
+        // other processes on the Mac (other test runs, dev servers) open and close listeners: retry a busy sample
+        let mut last = String::new();
+        for _ in 0..10 {
+            // the whole table, as the port scan reads it, against lsof's own listing
+            let snap = crate::procs::snapshot();
+            // each process's own fd count, as the port scan passes it: a fixed cap missed Java's listeners
+            let mut ours: Vec<(i32, u16)> = snap.values().flat_map(|p| listening(p.pid, p.nfiles as usize).into_iter().map(move |l| (p.pid, l.port))).collect();
+            let out = Command::new("lsof").args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pn"]).output().unwrap();
+            let mut theirs = vec![];
+            let mut pid = 0;
+            for l in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(p) = l.strip_prefix('p') { pid = p.parse().unwrap(); }
+                if let Some(n) = l.strip_prefix('n') { theirs.push((pid, n.rsplit(':').next().unwrap().parse::<u16>().unwrap())); }
+            }
+            // not this process: other tests open and close listeners in it while this runs (its own test covers it)
+            let me = std::process::id() as i32;
+            ours.retain(|x| x.0 != me); theirs.retain(|x| x.0 != me);
+            ours.sort(); ours.dedup(); theirs.sort(); theirs.dedup();
+            // a listener may open or close between the two reads
+            let diff: Vec<_> = theirs.iter().filter(|x| !ours.contains(x)).chain(ours.iter().filter(|x| !theirs.contains(x))).collect();
+            if diff.len() <= 2 { return; }
+            last = format!("differs from lsof: {diff:?}\nours {ours:?}\nlsof {theirs:?}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        // not this process: other tests open and close listeners in it while this runs (its own test covers it)
-        let me = std::process::id() as i32;
-        ours.retain(|x| x.0 != me); theirs.retain(|x| x.0 != me);
-        ours.sort(); ours.dedup(); theirs.sort(); theirs.dedup();
-        // a listener may open or close between the two reads
-        let diff: Vec<_> = theirs.iter().filter(|x| !ours.contains(x)).chain(ours.iter().filter(|x| !theirs.contains(x))).collect();
-        assert!(diff.len() <= 2, "differs from lsof: {diff:?}\nours {ours:?}\nlsof {theirs:?}");
+        panic!("no sample within 2 listeners of lsof in 10 tries, last {last}");
     }
 }

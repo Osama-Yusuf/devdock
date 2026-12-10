@@ -424,27 +424,36 @@ async fn timeout_allows_cleanup_and_uses_singular_second() {
         "fixture-timeout",
         r#"
         trap 'echo finished > "$HOME/term"; exit 0' TERM
+        echo ready > "$HOME/ready"
         /bin/sleep 86400 &
         wait
     "#,
     );
-    let outcome = tools
-        .run(
-            bin.to_str().unwrap(),
-            &["fixture-timeout".into()],
-            "slow",
-            Duration::from_secs(1),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        outcome,
-        tool::Outcome::TimedOut("fixture-timeout timed out after 1 second".into())
-    );
-    assert_eq!(
-        fs::read_to_string(home().join("term")).unwrap(),
-        "finished\n"
-    );
+    // under load the 1s limit can fire before sh has even installed its trap; that run proves nothing, so rerun
+    for _ in 0..5 {
+        let _ = fs::remove_file(home().join("ready"));
+        let outcome = tools
+            .run(
+                bin.to_str().unwrap(),
+                &["fixture-timeout".into()],
+                "slow",
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            tool::Outcome::TimedOut("fixture-timeout timed out after 1 second".into())
+        );
+        if home().join("ready").exists() {
+            assert_eq!(
+                fs::read_to_string(home().join("term")).unwrap(),
+                "finished\n"
+            );
+            return;
+        }
+    }
+    panic!("the fixture never installed its TERM trap within 1s in 5 runs");
 }
 
 async fn wait_for_file(name: &str) {

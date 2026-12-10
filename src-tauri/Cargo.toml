@@ -32,6 +32,7 @@ libproc = "0.15"
 sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
+ring = "0.17"
 regex-lite = "0.1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSBundle", "NSUUID", "NSURL", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSUserDefaults"] }

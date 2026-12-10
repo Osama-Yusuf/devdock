@@ -233,6 +233,65 @@ struct Live {
     client: Option<reqwest::Client>,
 }
 
+// Public half of the agent release key (agent/install-agent.sh RELEASE_KEY, raw Ed25519).
+const AGENT_RELEASE_KEY: &str = "8OsF35ZXs2TgwqZ/YYrV+qP9IsJgQrTOUc6DjwwpSBs=";
+static MANIFEST_LOGGED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+#[derive(Debug)]
+enum ManifestErr {
+    Transient(String), // network, 5xx: keep the cached release
+    Rejected(String),  // a release every agent would refuse: drop the badge
+}
+use ManifestErr::{Rejected, Transient};
+
+fn status_err(code: u16) -> ManifestErr {
+    if matches!(code, 404 | 410) { Rejected(format!("http {code}")) } else { Transient(format!("http {code}")) }
+}
+
+// GET with a body cap, like the agent's fetch.
+async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, ManifestErr> {
+    let net = |_| Transient("network".into());
+    let mut res = http.get(url).send().await.map_err(net)?;
+    if !res.status().is_success() { return Err(status_err(res.status().as_u16())); }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(net)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > cap { return Err(Rejected("too large".into())); }
+    }
+    Ok(body)
+}
+
+// Verified signature plus a parseable, unexpired `expires`.
+fn check_manifest(body: &[u8], sig: &[u8], now: i64) -> Result<Value, ManifestErr> {
+    let m = verified_manifest(body, sig, AGENT_RELEASE_KEY).ok_or_else(|| Rejected(format!("bad sig {}", sha256_hex(body))))?;
+    let expires = m["expires"].as_str().and_then(|e| OffsetDateTime::parse(e, &Rfc3339).ok());
+    match expires {
+        Some(d) if (d.unix_timestamp_nanos() / 1_000_000) as i64 > now => Ok(m),
+        _ => Err(Rejected("missing or expired expires".into())),
+    }
+}
+
+async fn fetch_agent_manifest(http: &reqwest::Client) -> Result<Value, ManifestErr> {
+    const REPO: &str = "https://github.com/Osama-Yusuf/devdock/releases";
+    // Resolve the tag once so the manifest and its .sig come from the same release.
+    let latest = http.get(format!("{REPO}/latest")).send().await.map_err(|_| Transient("network".into()))?;
+    if !latest.status().is_success() { return Err(status_err(latest.status().as_u16())); }
+    let tag = latest.url().path().rsplit_once("/tag/").map(|(_, t)| t.to_owned()).ok_or_else(|| Transient("no release tag".into()))?;
+    let url = format!("{REPO}/download/{tag}/agent-manifest.json");
+    let sig_url = format!("{url}.sig");
+    let (body, sig) = tokio::join!(get_capped(http, &url, 1 << 20), get_capped(http, &sig_url, 4096));
+    check_manifest(&body?, &sig?, now_ms())
+}
+
+/// Signature check only (check_manifest adds expiry), same as the agent's verifyManifest: base64 Ed25519 over the exact manifest bytes.
+fn verified_manifest(body: &[u8], sig: &[u8], key_b64: &str) -> Option<Value> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key = b64.decode(key_b64).ok()?;
+    let sig = b64.decode(String::from_utf8_lossy(sig).trim()).ok()?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(body, &sig).ok()?;
+    serde_json::from_slice(body).ok()
+}
+
 #[derive(Default)]
 struct AgentReleaseCache {
     release: Option<(String, i64)>, // version and manifest expiry in Unix milliseconds
@@ -247,6 +306,19 @@ impl AgentReleaseCache {
         let refresh = !self.refreshing && now >= self.refresh_at;
         if refresh { self.refreshing = true; }
         (version, refresh)
+    }
+
+    fn apply(&mut self, res: Result<Value, ManifestErr>, now: i64) {
+        let mut logged = MANIFEST_LOGGED.lock().unwrap();
+        match res {
+            Ok(m) => { logged.clear(); return self.store(Some(m), now); }
+            Err(Transient(r)) => if logged.insert(r.clone()) { eprintln!("agent-manifest.json: {r}: keeping cached agent release"); },
+            Err(Rejected(r)) => {
+                self.release = None;
+                if logged.insert(r.clone()) { eprintln!("agent-manifest.json: {r}: hiding agent updates"); }
+            }
+        }
+        self.store(None, now);
     }
 
     fn store(&mut self, manifest: Option<Value>, now: i64) {
@@ -491,11 +563,13 @@ impl Machines {
             let cache = self.agent_release.clone();
             let http = c.http.clone();
             tokio::spawn(async move {
-                let manifest = async {
-                    http.get("https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json")
-                        .send().await.ok()?.error_for_status().ok()?.json().await.ok()
-                }.await;
-                cache.lock().unwrap().store(manifest, now_ms());
+                // A release mid-upload can serve a new manifest with an old sig: one retry.
+                let mut res = fetch_agent_manifest(&http).await;
+                if matches!(res, Err(Rejected(_))) {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    res = fetch_agent_manifest(&http).await;
+                }
+                cache.lock().unwrap().apply(res, now_ms());
             });
         }
         version
@@ -1170,6 +1244,44 @@ mod tests {
             assert_eq!(cache.poll(1_501), (None, false));
             assert_eq!(cache.poll(301_500), (None, true));
         }
+    }
+
+    #[test]
+    fn agent_manifest_needs_a_valid_signature() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let key = b64.encode(pair.public_key().as_ref());
+        let body = br#"{"version":"1.2","expires":"2099-01-01T00:00:00Z"}"#;
+        let sig = format!("{}\n", b64.encode(pair.sign(body).as_ref()));
+        assert_eq!(verified_manifest(body, sig.as_bytes(), &key).unwrap()["version"], "1.2");
+        let tampered = br#"{"version":"9.9","expires":"2099-01-01T00:00:00Z"}"#;
+        assert!(verified_manifest(tampered, sig.as_bytes(), &key).is_none());
+        assert!(verified_manifest(body, b"", &key).is_none());
+        assert!(verified_manifest(body, sig.as_bytes(), AGENT_RELEASE_KEY).is_none());
+    }
+
+    #[test]
+    fn rejected_clears_the_cached_release_transient_keeps_it() {
+        let mut cache = AgentReleaseCache::default();
+        cache.store(Some(json!({"version": "1.2", "expires": "2099-01-01T00:00:00Z"})), 1_000);
+        assert_eq!(cache.poll(1_001).0, Some("1.2".into()));
+        cache.apply(Err(status_err(503)), 1_500);
+        assert_eq!(cache.poll(1_501).0, Some("1.2".into()), "5xx keeps the badge");
+        assert!(matches!(status_err(404), Rejected(_)));
+        let bad = br#"{"version":"1.3","expires":"2099-01-01T00:00:00Z"}"#;
+        cache.apply(check_manifest(bad, b"AAAA", 2_000), 2_000);
+        assert_eq!(cache.poll(2_001).0, None);
+    }
+
+    #[test]
+    fn embedded_agent_key_matches_install_script() {
+        let script = include_str!("../../../agent/install-agent.sh");
+        let line = script.lines().find_map(|l| l.strip_prefix("RELEASE_KEY=\"ssh-ed25519 ")).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let blob = b64.decode(line.trim_end_matches('"')).unwrap();
+        assert_eq!(b64.encode(&blob[blob.len() - 32..]), AGENT_RELEASE_KEY);
     }
 
     #[test]

@@ -22,7 +22,6 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 10 | Premium onboarding: short, Apple HIG style, pick which tabs you want | 15 | First run decides retention; tab picking also cuts memory |
 | 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
 | 12 | Machines parity step 3 part 2: Containers + Docker cleanup UI + Ports on remote machines; then part 3 Sessions over SSH | 12 | Agent data already shipped, UI missing |
-| 12c | Machines: verify agent-manifest.json.sig in the desktop before showing "Update available" (agent already verifies before install) | 6 | Badge could point at an update every agent rejects |
 
 ## Later
 
@@ -41,6 +40,7 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 24 | **Marketplace:** one-click cron and automation recipes, storage cleanup presets, one-click self-hosted apps, one-click k8s clusters from Containers. Works out of the box; modern, distinctive design and layout with subtle animation | ? | One place to start anything DevDock can run |
 
 ## Done recently
+- Desktop verifies agent-manifest.json.sig before "Update available" (12c)
 - Scheduled jobs tab (#6) and Kubernetes mode part 1 (#7) (#99 to #110)
 - Clean run fixes (#79), agent jump in Rex/tmux/herdr (#78), Apple apps in All (#81)
 - WebView memory (#82), keep-alive tabs (#89), perfcheck (#88)

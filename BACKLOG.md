@@ -7,7 +7,7 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 
 | # | Item | Score | Why |
 |---|------|-------|-----|
-| 1b | Clean follow-ups from PR #79 round 4: rescan block lost if a scan overlaps the clean or the request drops; "free after" with remote Docker; legacy Docker history credits; flaky PID wait in fixtures | 10 | Edge accounting only, nothing deleted wrongly |
+| 1b | Clean follow-ups from PR #79 round 4: rescan block lost if a scan overlaps the clean or the request drops; "free after" with remote Docker; legacy Docker history credits | 10 | Edge accounting only, nothing deleted wrongly |
 | 2b | Jump follow-ups from PR #78 round 3: herdr desktop-only panes hide "Show in terminal"; tmux inside an hc terminal not raised; client-scoped tmux active-pane | 8 | Rare setups |
 | 4 | CI that catches critical/high bugs: PR workflows must trigger (they stopped for #76-#78), unit + memgate + a headless UI smoke per tab | 20 | Every bug above reached the user; nothing gated it |
 | 5 | Test every change visually and end to end before shipping (screenshots per screen, fake HOME for cleans) | 20 | Process rule, not a feature; part of 4 |

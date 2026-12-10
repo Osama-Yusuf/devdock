@@ -458,7 +458,8 @@ async fn timeout_allows_cleanup_and_uses_singular_second() {
 
 async fn wait_for_file(name: &str) {
     timeout(Duration::from_secs(3), async {
-        while !home().join(name).exists() {
+        // `>` creates the file before echo writes; wait for the whole line
+        while !fs::read_to_string(home().join(name)).is_ok_and(|s| s.ends_with('\n')) {
             sleep(Duration::from_millis(10)).await;
         }
     })

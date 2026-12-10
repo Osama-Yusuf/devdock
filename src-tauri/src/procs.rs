@@ -307,8 +307,15 @@ mod tests {
         let ours = p.cpu_ns.unwrap() as f64 / 1e9;
         assert!(secs > ours - 0.02 && secs < after + 0.02, "ps {secs}s outside ours {ours}s..{after}s");
         assert!(ours >= 0.25, "300ms of spinning should show, got {ours}s");
-        let rss = p.rss.unwrap() / 1024;
-        assert!((rss as i64 - rss_kb as i64).abs() < 2048, "rss {rss}KB vs ps {rss_kb}KB");
+        // other tests allocate in this process too: compare only a sample where our rss held still around ps's
+        let rss_kb_now = || read(me).unwrap().rss.unwrap() as i64 / 1024;
+        let (mut rss, mut theirs) = (p.rss.unwrap() as i64 / 1024, rss_kb as i64);
+        for _ in 0..50 {
+            let before = rss_kb_now();
+            let ps_kb = ps(me).2 as i64;
+            if (rss_kb_now() - before).abs() < 512 { (rss, theirs) = (before, ps_kb); break; }
+        }
+        assert!((rss - theirs).abs() < 2048, "rss {rss}KB vs ps {theirs}KB");
         assert!(p.footprint.unwrap() > 0);
     }
 

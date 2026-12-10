@@ -101,14 +101,24 @@ mod tests {
         let (_, agent_cert) = keypair(&dir, "agent", true);
         let (key, cert) = keypair(&dir, "master", false);
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        // openssl's test server answers any GET with a status page
-        let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
-            .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        // a free port can be taken before s_server binds it, so wait for s_server itself to listen, else try another
+        let (mut srv, port) = (0..5).find_map(|_| {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            // openssl's test server answers any GET with a status page
+            let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
+                .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let pid = srv.id() as i32;
+            for _ in 0..100 {
+                if srv.try_wait().unwrap().is_some() { return None; }
+                let nfiles = crate::procs::read(pid).map_or(64, |p| p.nfiles as usize);
+                if crate::fds::listening(pid, nfiles).iter().any(|l| l.port == port) { return Some((srv, port)); }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = srv.kill();
+            let _ = srv.wait();
+            None
+        }).expect("s_server never listened");
         let url = format!("https://127.0.0.1:{port}/");
-        let mut up = false;
-        for _ in 0..50 { if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() { up = true; break; } std::thread::sleep(Duration::from_millis(100)); }
-        assert!(up);
         let wrong = client(&master, Some(&"00".repeat(32))).unwrap().get(&url).send().await.unwrap_err();
         assert_eq!(describe(&wrong), KEY_CHANGED);
         let fp = pem_fingerprint(&agent_cert).unwrap();

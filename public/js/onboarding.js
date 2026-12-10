@@ -92,7 +92,9 @@
     <div class="ob-hero">${document.querySelector('.logo svg').outerHTML.replace('width="20" height="20"', 'width="44" height="44"')}</div>
     <h1 id="obTitle">Everything running on your Mac, in one dock.</h1>
     <p class="ob-lead">Here's what DevDock already sees right now.</p>
-    <div class="ob-tiles">${TILES.map(([t, label], i) => `<div class="ob-tile" data-tile="${t}" style="--i:${i}"><i>${icon(t, 18)}</i><b>&nbsp;</b><span>${label}</span></div>`).join('')}</div>`;
+    <div class="ob-tiles">
+      <div class="ob-tile ob-free" data-free style="--i:0"><i>${icon('storage', 22)}</i><div><b>&nbsp;</b><span></span></div></div>
+      ${TILES.map(([t, label], i) => `<div class="ob-tile" data-tile="${t}" style="--i:${i + 1}"><i>${icon(t, 18)}</i><b>&nbsp;</b><span>${label}</span></div>`).join('')}</div>`;
 
   const pick = () => `
     <h1 id="obTitle">Pick your tabs</h1>
@@ -134,20 +136,52 @@
       el.dataset.n = n;
       el.classList.add('ob-ready');
     }
+    const free = root.querySelector('[data-free]');
+    if (free) paintFree(free, DevDock.sourceData.storage);
+  }
+
+  // The Storage tab's own "Safe to clean" total (storage.rs: picked, unblocked findings), so both
+  // always agree. It exists only after a scan; a first run starts one: it only reads, and skips the
+  // folders that would ask for permission. Demo mode never scans.
+  const bytes = b => { // the Storage tab's fmt()
+    if (!b) return '0 KB';
+    const u = b >= 1e12 ? [1e12, 'TB'] : b >= 1e9 ? [1e9, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
+    const n = b / u[0];
+    return `${n >= 100 ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
+  };
+  let scanAsked = false;
+  function paintFree(el, s) {
+    if (!s) return;
+    const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
+    if (sc.at > 0 || s.clean > 0) {
+      if (+el.dataset.n !== s.clean) { countUp(el, +el.dataset.n || 0, s.clean || 0, bytes); el.dataset.n = s.clean || 0; }
+      el.classList.add('ob-ready');
+      k.textContent = s.clean ? (sc.running ? 'you can free · checking again…' : 'you can free safely, in Storage') : 'nothing to clean right now';
+    } else if (sc.running) {
+      b.textContent = 'Measuring…';
+      k.textContent = `${bytes(sc.bytes || 0)} checked so far · read-only`;
+    } else if (s.demo) {
+      b.textContent = '—';
+      k.textContent = 'scan in Storage to see what you can free';
+    } else {
+      b.textContent = 'Measuring…';
+      k.textContent = 'what you can free';
+      if (!scanAsked) { scanAsked = true; sourceAction('storage', 'scan', {}, () => {}); }
+    }
   }
 
   // a tile's number runs up to its count: fast ease-out, staggered on first reveal
-  function countUp(el, from, to) {
+  function countUp(el, from, to, show = Math.round) {
     const b = el.querySelector('b'), first = !el.classList.contains('ob-ready');
-    if (calm()) { b.textContent = to; return; }
+    if (calm()) { b.textContent = show(to); return; }
     const start = performance.now() + (first ? 180 + +el.style.getPropertyValue('--i') * 70 : 0), ms = 600;
     const frame = now => {
       if (!b.isConnected) return;
       const t = Math.min(1, Math.max(0, (now - start) / ms));
-      b.textContent = Math.round(from + (to - from) * (1 - (1 - t) ** 3));
+      b.textContent = show(from + (to - from) * (1 - (1 - t) ** 3));
       if (t < 1) requestAnimationFrame(frame);
     };
-    b.textContent = from;
+    b.textContent = show(from);
     requestAnimationFrame(frame);
   }
 

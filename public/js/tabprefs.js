@@ -4,7 +4,7 @@
   const TABS = [
     { id: 'home', name: 'Home', blurb: 'What needs your attention, at a glance', on: true },
     { id: 'servers', name: 'Ports', blurb: "Dev servers and what's listening", on: true },
-    { id: 'sessions', name: 'Sessions', blurb: 'tmux, Zellij, screen, Herdr and Rex', on: true },
+    { id: 'sessions', name: 'Sessions', blurb: 'tmux, Zellij, screen, Herdr, Rex · in Ghostty, iTerm2 and more', on: true },
     { id: 'containers', name: 'Containers', blurb: 'Docker containers and Kubernetes', on: true },
     { id: 'apps', name: 'Apps', blurb: 'Running apps and what they use', on: true },
     { id: 'coding', name: 'Agents', blurb: 'Claude, Codex and other coding agents', on: true },

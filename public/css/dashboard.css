@@ -3197,11 +3197,16 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .ob-lead { color: var(--text-muted); font-size: .9rem; margin-bottom: 26px; }
     .ob-hero { display: inline-grid; place-items: center; width: 72px; height: 72px; border-radius: 18px; margin: 6px 0 22px;
       background: linear-gradient(160deg, #1f2937, #0b0f15); box-shadow: 0 10px 30px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.06) inset; }
-    .ob-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; }
+    .ob-tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
     .ob-tile { --hue: var(--accent); padding: 14px 8px 12px; border-radius: 14px; display: grid; justify-items: center; gap: 2px;
       background: linear-gradient(180deg, color-mix(in srgb, var(--hue) 12%, var(--bg-group)), var(--bg-group));
       border: 1px solid color-mix(in srgb, var(--hue) 22%, var(--border-row));
       animation: ob-rise .34s var(--ob-spring) both; animation-delay: calc(140ms + var(--i) * 60ms); }
+    .ob-free { --hue: #14b8a6; grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 16px; padding: 16px 20px; text-align: left; }
+    .ob-free i { width: 46px; height: 46px; border-radius: 13px; margin: 0; }
+    .ob-free div { display: grid; }
+    .ob-free b { font-size: 2rem; }
+    .ob-free span { font-size: .78rem; }
     .ob-tile[data-tile="servers"] { --hue: #22c55e; }
     .ob-tile[data-tile="containers"] { --hue: #0ea5e9; }
     .ob-tile[data-tile="sessions"] { --hue: #8b5cf6; }
@@ -3267,7 +3272,12 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
       .ob-stage { min-height: 0; }
       .ob h1 { font-size: 1.3rem; margin-bottom: 4px; }
       .ob-lead { margin-bottom: 14px; font-size: .82rem; }
-      .ob-hero { width: 56px; height: 56px; margin: 0 0 14px; }
+      .ob-hero { display: none; }
+      .ob-tile { padding: 10px 6px 9px; }
+      .ob-tile i { width: 26px; height: 26px; margin-bottom: 2px; }
+      .ob-tile b { font-size: 1.35rem; }
+      .ob-free { padding: 10px 16px; }
+      .ob-free b { font-size: 1.6rem; }
       .ob-grid { gap: 8px; }
       .ob-card { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 0; padding: 9px 30px 9px 10px; align-items: center; }
       .ob-ico { grid-row: span 2; margin: 0; width: 30px; height: 30px; }

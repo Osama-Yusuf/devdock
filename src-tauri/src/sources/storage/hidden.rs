@@ -188,7 +188,7 @@ fn volumes_from(apfs_json: &str) -> Value {
             let role = v["Roles"].as_array().and_then(|r| r.first()).and_then(Value::as_str).unwrap_or("");
             let bytes = v["CapacityInUse"].as_u64().unwrap_or(0);
             // only what macOS itself keeps: user volumes and other installs' Data are not macOS
-            (matches!(role, "System" | "Preboot" | "Recovery" | "Update") && bytes > 0).then(|| json!({ "name": v["Name"], "role": role, "bytes": bytes }))
+            (matches!(role, "System" | "Preboot" | "Recovery" | "Update") && bytes > 0).then(|| json!({ "name": v["Name"], "role": role, "bytes": bytes, "dev": v["DeviceIdentifier"] }))
         }).collect()
 }
 

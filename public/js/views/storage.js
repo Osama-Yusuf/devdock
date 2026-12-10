@@ -569,7 +569,7 @@
     events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
-      if (s?.node?.v === 'hidden' || (s?.node?.v === 'system' || s?.node?.v === 'swap') && hasParts(S())) { toggleHidden(); return; }
+      if (s?.node?.v === 'hidden' || (s?.node?.v === 'system' || s?.node?.v === 'swap') && hasParts(S())) { toggleHidden(s.node.v); return; }
       if (s?.node?.d && s.path && !s.node.closed && !s.node.fold) zoomTo(s.path, s);
     });
     const list = view.querySelector('#stList');
@@ -698,7 +698,7 @@
     }
     else if (act === 'review') review();
     else if (act === 'autoclean') DevDockViews.jobs.create({ tpl: 'clean', cleaner: DevDockViews.jobs.cleanerForStorage(v) });
-    else if (act === 'hidden') toggleHidden();
+    else if (act === 'hidden') toggleHidden(b.dataset.sec);
     else if (act === 'thinSnapshots') thinSnapshots();
     else if (act === 'fda') {
       sourceAction('storage', 'fda'); const at = S().scan?.at;
@@ -720,7 +720,7 @@
   }
 
   let opener = null;
-  function toggleHidden() {
+  function toggleHidden(section) {
     if (!S().hidden && !hasParts(S())) return;
     hiddenOpen = !hiddenOpen;
     // back to whatever opened it; the legend toggle if that was redrawn away
@@ -730,7 +730,7 @@
     if (hiddenOpen) {
       const details = view.querySelector('#stHiddenDetails');
       details.focus({ preventScroll: true });
-      details.scrollIntoView({ block: 'nearest' });
+      (section && details.querySelector(section === 'system' ? '#stPartSystem' : '#stPartSwap') || details).scrollIntoView({ block: 'nearest' });
     } else {
       const back = opener?.isConnected ? opener : view.querySelector('#stLegend [data-act="hidden"]');
       back?.focus?.({ preventScroll: true });
@@ -767,31 +767,30 @@
     const h = s.hidden || {};
     const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
     const row = (title, size, detail, action = '') => `<div class="st-row st-hidden-part"><div class="st-row-main"><div class="st-row-name">${title}</div><div class="st-row-sub">${detail}</div>${action}</div><b class="st-row-size">${size}</b></div>`;
-    // [bytes, html]: largest first, unknown sizes (-1) after, measured zeros dropped
+    // [bytes, html, keep]: largest first, unknown sizes (-1) last, zeros dropped unless kept
     const folder = (key, title, detail, action) => {
       const group = h.folders?.[key];
-      if (group?.count === 0 && !action) return [0, ''];
+      if (group?.count === 0 && !action) return [0, '', false];
       const paths = (group?.paths || []).map(p => `<code>${esc(tilde(p))}</code>`).join(' · ');
       const size = group?.measured ? about(group.measuredBytes, fmt) : 'Unmeasured';
       const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}.${share(group)} ` : '';
-      return [group?.measuredBytes || -1, row(title, size,
-        (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action)];
+      return [group?.measured ? group.measuredBytes || 0 : -1, row(title, size,
+        (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action), group?.count > 0 || !!action];
     };
-    const sorted = rows => rows.filter(r => r[0] !== 0).sort((x, y) => y[0] - x[0]).map(r => r[1]).join('');
+    const sorted = rows => rows.filter(r => r[0] !== 0 || r[2]).sort((x, y) => y[0] - x[0]).map(r => r[1]).join('');
     const close = `<div class="st-hidden-head"><button class="modal-close" data-act="hidden" aria-label="Close" title="Close (Esc)">&times;</button></div>`;
-    const head = t => `<div class="st-list-head"><b>${t}</b></div>`;
+    const head = (t, id) => `<div class="st-list-head" id="${id}"><b>${t}</b></div>`;
     const p = s.parts || {}, sw = p.swap || {};
-    const listed = (p.macos || []).reduce((n, v) => n + (v.bytes || 0), 0);
-    const macos = sorted([...(p.macos || []).map(v => [v.bytes || 0,
+    const macos = p.macos?.length ? sorted([...p.macos.map(v => [v.bytes || 0,
       row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
-      [Math.max(0, (s.disk?.system || 0) - listed), row('Other volumes', fmt(Math.max(0, (s.disk?.system || 0) - listed)), 'Other volumes on the startup disk, such as ones you added.')]]);
+      [p.other || 0, row('Other volumes', fmt(p.other), 'Other volumes on the startup disk, such as ones you added.')]]) : '';
     // the two rows split the VM volume, so they add up to the legend's Swap figure
     const vm = s.disk?.swap || 0, sleep = Math.min(sw.sleepimage || 0, vm);
-    const swap = sorted([
+    const swap = !(sw.used || sw.total || sw.sleepimage) ? '' : sorted([
       ['Swap files', vm - sleep, `Memory macOS moved to disk because RAM was full: ${fmt(sw.used)} in use of ${fmt(sw.total)} allocated. It shrinks after a restart.`],
       ['Sleep image', sleep, 'A copy of memory saved so the Mac can wake from deep sleep.'],
     ].map(([t, b, d]) => [b, row(t, fmt(b), d)]));
-    const parts = (macos ? head('macOS') + macos : '') + (swap ? head('Swap') + swap : '');
+    const parts = (macos ? head('macOS', 'stPartSystem') + macos : '') + (swap ? head('Swap', 'stPartSwap') + swap : '');
     if (!s.hidden) return close + parts;
     const snap = h.snapshots;
     const snapDetail = snap.count == null ? 'The snapshot list was unavailable.' : `${snap.count} local restore point${snap.count === 1 ? '' : 's'}.` +
@@ -802,13 +801,13 @@
       folder('home', 'Protected folders in your home', homeNote,
         s.fda === false && h.folders?.home?.count !== 0 && !s.demo ? '<button class="hbtn" data-act="fda">Grant Full Disk Access</button>' : ''),
       ...systemLines(s, fmt).map(l => l.key === 'snapshots'
-        ? [snap.measuredBytes || (snap.count === 0 ? 0 : -1), row(l.title, l.size, snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
-          snap.count > 0 && !s.demo ? `<button class="hbtn" data-act="thinSnapshots" ${thinning ? 'disabled' : ''}>${thinning ? 'Thinning…' : 'Thin local snapshots'}</button>` : '')]
+        ? [snap.measured ? snap.measuredBytes || 0 : snap.count === 0 ? 0 : -1, row(l.title, l.size, snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
+          snap.count > 0 && !s.demo ? `<button class="hbtn" data-act="thinSnapshots" ${thinning ? 'disabled' : ''}>${thinning ? 'Thinning…' : 'Thin local snapshots'}</button>` : ''), snap.count > 0]
         : [s.disk.purgeable, row(l.title, l.size, 'Reported by macOS: space it frees by itself when needed. It can overlap the snapshots above and files, and is already counted in disk usage.')]),
       folder('users', 'Other users’ home folders', 'Each account controls access to its files.'),
       folder('system', 'System-only folders', 'macOS restricts access to these folders.'),
     ]) + (h.other > 0 ? row('Not explained', about(h.other, fmt), 'Data volume usage nothing above accounts for: unmeasured folders and snapshots, filesystem overhead, and changes since the scan.') : '');
-    return close + head('Hidden by macOS') + hidden + parts;
+    return close + (h.total > 0 || hidden ? head('Hidden by macOS', 'stPartHidden') + hidden : '') + parts;
   }
 
   // the disk as one ring: macOS, your files, swap, purgeable, free
@@ -845,7 +844,7 @@
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {
       const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b>`;
       const opens = n === 'Hidden by macOS' ? s.hidden : !vol && hasParts(s) && (n === 'macOS' || n === 'Swap');
-      return opens ? `<button ${disclosure}>${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
+      return opens ? `<button ${disclosure} data-sec="${n === 'macOS' ? 'system' : n === 'Swap' ? 'swap' : ''}">${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
       + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
       + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} ${needFda === 1 ? 'needs' : 'need'} Full Disk Access<b>Grant</b></button>` : '');
@@ -910,7 +909,7 @@
     view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
-      if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S())) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
+      if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S())) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
         <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">${esc(n.n)}</span><span class="st-row-sub">${sub}</span></span>
         <b class="st-row-size">${fmt(n.s)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;
       const id = 'st-' + i;

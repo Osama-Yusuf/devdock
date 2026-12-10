@@ -184,7 +184,8 @@
     const onButton = !!e.target.closest?.('button'), card = e.target.closest?.('[data-pick]');
     let handled = true;
     if (e.key === 'Escape') finish(initial, false);
-    else if (e.key === 'Enter' && (e.metaKey || !onButton)) next(); // Enter on a card toggles it
+    else if (onButton && !e.metaKey && (e.key === 'Enter' || e.key === ' ')) { e.stopImmediatePropagation(); return; } // the button's own click: toggle, Back, Skip
+    else if (e.key === 'Enter') next(); // focus off a button (or ⌘Enter): next step
     else if (card && e.key.startsWith('Arrow')) {
       const cards = [...root.querySelectorAll('[data-pick]')], i = cards.indexOf(card);
       const cols = getComputedStyle(root.querySelector('.ob-grid')).gridTemplateColumns.split(' ').length;

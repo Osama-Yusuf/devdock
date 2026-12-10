@@ -43,7 +43,7 @@
       if (!(b >= 1e3)) return `${Math.round(b || 0)} B`;
       const u = b >= 1e12 ? [1e12, 'TB'] : b >= 1e9 ? [1e9, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
       const n = b / u[0];
-      return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
+      return `${n >= 100 || short || u[1] === 'KB' ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
     };
 
     // A number that runs up (or down) to its new value: ease-out, after an optional delay. as() formats it;

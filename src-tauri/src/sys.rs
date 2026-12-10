@@ -127,12 +127,14 @@ mod tests {
         let a = cpu_ticks().unwrap();
         let t = std::time::Instant::now();
         // the kernel's tick totals advance in coarse steps, so 300ms can read the same totals
-        // twice; spin, then wait for them to move (None = no ticks yet, not a bad reading)
-        while t.elapsed().as_millis() < 300 {}
+        // twice; spin until they move (None = no ticks yet, not a bad reading)
+        // keep the core busy while waiting, reading ticks at most every 50ms
+        let mut next = 300;
         let p = loop {
+            while t.elapsed().as_millis() < next {}
             if let Some(p) = cpu_percent(a, cpu_ticks().unwrap()) { break p; }
             assert!(t.elapsed().as_secs() < 5, "cpu ticks did not advance in 5s");
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            next += 50;
         };
         assert!(p > 0.0 && p <= 100.0, "{p}");
         // one core of N spinning is at least 1/N of the machine, minus scheduling noise

@@ -118,6 +118,19 @@ TOUR = (Path(__file__).with_name("tour.js").read_text() + r"""return await (asyn
     // Dashboard initialization selects the saved tab after fetching settings.
     if (!await until(() => document.body.dataset.tab, 15000)) throw Error('dashboard never initialized');
     errors('startup');
+    if (window.Onboarding?.isOpen()) problems.push('onboarding: opened in demo mode');
+    // Onboarding: each step renders, then Skip closes it without changing the tabs.
+    try {
+        Onboarding.open({ onboarded: true, hiddenTabs: [] }); // as from Settings: Skip keeps every tab
+        for (const title of ['Everything running', 'Pick your tabs', "You're set"]) {
+            await sleep(400);
+            if (!document.querySelector('#obTitle')?.textContent.startsWith(title)) problems.push(`onboarding: step "${title}" never rendered`);
+            if (!title.startsWith('You')) document.querySelector('.ob-next').click();
+        }
+        document.querySelector('.ob-skip').click();
+        if (!await until(() => !document.getElementById('onboarding'), 3000)) problems.push('onboarding: Skip did not close it');
+    } catch (e) { problems.push(`onboarding: threw: ${smokeText(e)}`); }
+    errors('onboarding');
     for (const tab of dashboardTabs()) {
         if (!READY[tab]) problems.push(`${tab}: no readiness selector in tour.js`);
         await step(tab, tab, () => setTab(tab), READY[tab] && shown(READY[tab]), READY[tab]);

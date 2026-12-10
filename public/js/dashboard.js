@@ -1132,6 +1132,12 @@
         ? editors.map(e => `<option ${e === editorName() ? 'selected' : ''}>${esc(e)}</option>`).join('')
         : '<option value="">None installed</option>';
 
+      $('tabToggles').innerHTML = TabPrefs.TABS.filter(t => t.id !== 'home').map(t => `
+        <div class="settings-row">
+          <div><label for="tabpref-${t.id}">${t.name}</label><div class="sub">${t.blurb}</div></div>
+          <label class="toggle"><input type="checkbox" id="tabpref-${t.id}" data-tabpref="${t.id}" ${(currentSettings.hiddenTabs || []).includes(t.id) ? '' : 'checked'} /><span class="toggle-slider"></span></label>
+        </div>`).join('');
+
       const container = $('runtimeToggles');
       container.innerHTML = '';
       Object.entries(runtimeDefs).sort((a, b) => a[1].name.localeCompare(b[1].name)).forEach(([key, rt]) => {
@@ -1274,6 +1280,7 @@
         agentReadOnly: $('agentAccess').value === 'readonly',
         agentModels: { ...currentSettings.agentModels, [$('agentSelect').value]: $('agentModel').value.trim() },
         agentEffort: { ...currentSettings.agentEffort, [$('agentSelect').value]: $('agentEffort').value },
+        hiddenTabs: [...$('tabToggles').querySelectorAll('input[data-tabpref]')].filter(i => !i.checked).map(i => i.dataset.tabpref),
       };
       // kept now, not after the save: a quick agent switch must spread this, not the old map
       Object.assign(currentSettings, { agentModels: body.agentModels, agentEffort: body.agentEffort });
@@ -1286,6 +1293,7 @@
       if (!ok) return showToast('Could not save settings', 'warn', 'settings');
 
       currentSettings = { ...currentSettings, ...body };
+      DevDock.applyTabs(body.hiddenTabs);
       updateExportVisibility(body.showExport);
       document.documentElement.dataset.tabs = body.tabLabels;
       document.querySelectorAll('.agents-dep').forEach(r => r.classList.toggle('is-off', !body.agentsEnabled));
@@ -1389,8 +1397,20 @@
     }
     setInterval(() => sweep(Date.now()), 60_000); // an idle dashboard still lets go
     let revealTimer;
+    // Tabs turned off (Settings, Tabs; onboarding) leave the nav and never render
+    let hiddenTabs = [];
+    DevDock.portCount = () => portsLoaded ? allPorts.length : undefined;
+    const shownButtons = () => tabButtons.filter(b => !b.hidden);
+    DevDock.applyTabs = hidden => {
+      hiddenTabs = TabPrefs.clean(hidden);
+      currentSettings.hiddenTabs = hiddenTabs;
+      for (const b of tabButtons) b.hidden = hiddenTabs.includes(b.dataset.tab);
+      for (const tab of hiddenTabs) if (tabState[tab].root.childElementCount && tab !== 'servers') releaseTab(tab, tabState[tab]);
+      if (hiddenTabs.includes(DevDock.tab)) setTab('home');
+      positionTabIndicator();
+    };
     function setTab(next, active = document.activeElement, keepTabFocus = false) {
-      if (!TABS.includes(next)) return;
+      if (!TabPrefs.shortcutTab(next, hiddenTabs)) return;
       const button = tabButtons.find(b => b.dataset.tab === next);
       if (selectedTab !== button) {
         // Measure before changing the view or any of the tab styles.
@@ -1514,7 +1534,7 @@
     });
     tabList.addEventListener('keydown', e => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const index = tabButtons.indexOf(e.target);
+      const tabButtons = shownButtons(), index = tabButtons.indexOf(e.target);
       if (index < 0) return;
       let next;
       switch (e.key) {
@@ -1702,6 +1722,8 @@ $('settingsBtn').addEventListener('click', openSettings);
       showToast('History cleared');
     });
 
+    $('showOnboarding').addEventListener('click', () => { closeSettings(); Onboarding.open(currentSettings); });
+
     $('enableAll').addEventListener('click', () => {
       $('runtimeToggles').querySelectorAll('input[data-runtime]').forEach(i => i.checked = true);
       saveSettings('All runtimes on');
@@ -1742,6 +1764,7 @@ $('settingsBtn').addEventListener('click', openSettings);
       switch (cmd) {
         case 'settings': openSettings(); break;
         case 'find': searchInput.focus(); searchInput.select(); break;
+        // a hidden tab's ⌘n does nothing (setTab skips it); the numbers stay as the View menu shows them
         case 'tab-servers': case 'tab-sessions': case 'tab-containers': case 'tab-apps': case 'tab-coding': case 'tab-home': case 'tab-machines': case 'tab-storage': case 'tab-jobs': setTab(cmd.slice(4)); break;
         case 'group-menu': setTab('servers'); setGroupBy(GROUP_MODES[(GROUP_MODES.indexOf(groupBy) + 1) % GROUP_MODES.length]); break;
         case 'history': window.location.href = '/history'; break;
@@ -1767,12 +1790,14 @@ $('settingsBtn').addEventListener('click', openSettings);
       if (currentSettings.notifications) requestNotificationPermission();
       updateExportVisibility(currentSettings.showExport);
       document.documentElement.dataset.tabs = currentSettings.tabLabels || 'both';
+      DevDock.applyTabs(currentSettings.hiddenTabs);
 
       const params = new URLSearchParams(location.search);
       const q = params.get('q'); // ?q= deep-links a search, ?tab= a tab
       let savedTab = null;
       try { savedTab = localStorage.getItem('devdock:tab'); } catch {}
-      const initialTab = TABS.includes(params.get('tab')) ? params.get('tab') : TABS.includes(savedTab) ? savedTab : 'servers';
+      const ok = t => TabPrefs.shortcutTab(t, hiddenTabs);
+      const initialTab = ok(params.get('tab')) ? params.get('tab') : ok(savedTab) ? savedTab : ok('servers') ? 'servers' : 'home';
       if (q) {
         tabState[initialTab].search = q;
         if (initialTab === DevDock.tab) searchInput.value = q;
@@ -1780,4 +1805,5 @@ $('settingsBtn').addEventListener('click', openSettings);
       setTab(initialTab);
       loadPorts();
       connectWebSocket();
+      if (TabPrefs.needsOnboarding(currentSettings)) Onboarding.open(currentSettings);
     });

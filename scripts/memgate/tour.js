@@ -19,7 +19,7 @@ const machineTabs = () => [...document.querySelectorAll('.mtabs [role=tab]')].ma
     if (!key) throw Error('unparsable machine tab handler: ' + b.getAttribute('onclick'));
     return key;
 });
-const dashboardTabs = () => [...document.querySelectorAll('#tabs [data-tab]')].map(b => b.dataset.tab);
+const dashboardTabs = () => [...document.querySelectorAll('#tabs [data-tab]')].filter(b => !b.hidden).map(b => b.dataset.tab);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Polls check every 50ms; resolves false after ms without it passing.
 const until = async (check, ms) => {

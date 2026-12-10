@@ -1,0 +1,203 @@
+// First run: three short steps. Welcome (what's running right now), pick tabs (each card shows
+// its live count), done (the picked tabs settle into the nav). Counts come from the sources the
+// page already receives: read-only, nothing new runs, nothing asks for a permission.
+// Settings → Tabs → "Show onboarding again" opens it later.
+(function () {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const icon = (tab, size) => (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '')
+    .replace(/width="16" height="16"/, `width="${size}" height="${size}"`).replace('<svg', '<svg aria-hidden="true"');
+
+  // Live counts, undefined until a source has reported
+  function counts() {
+    const d = DevDock.sourceData;
+    return {
+      servers: DevDock.portCount?.(),
+      sessions: d.sessions?.sessions?.length,
+      containers: d.containers?.containers?.filter(c => c.state === 'running').length,
+      apps: d.apps?.apps?.length,
+      coding: d.coding?.agents?.length,
+      machines: d.machines?.machines?.length,
+      storage: d.storage?.disk?.free,
+      jobs: d.jobs?.jobs?.length,
+    };
+  }
+  const LABEL = {
+    servers: n => `${n} listening`, sessions: n => `${n} open`, containers: n => `${n} running`, apps: n => `${n} running`,
+    coding: n => `${n} running`, machines: n => `${n} added`, jobs: n => `${n} scheduled`,
+    storage: b => `${b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / 1e9) + ' GB'} free`,
+  };
+  const badge = (tab, c) => c[tab] > 0 ? LABEL[tab](c[tab]) : '';
+  // the welcome's tiles: the biggest wins first
+  const TILES = [['servers', 'ports listening'], ['containers', 'containers running'], ['sessions', 'terminal sessions'], ['coding', 'coding agents'], ['apps', 'apps open']];
+
+  let root, step, picked, initial, fresh, poll;
+  const STEPS = 3;
+
+  function open(settings = {}) {
+    if (root) return;
+    fresh = TabPrefs.needsOnboarding(settings);
+    initial = fresh ? TabPrefs.defaultHidden() : TabPrefs.clean(settings.hiddenTabs);
+    picked = new Set(TabPrefs.visible(initial));
+    root = document.createElement('div');
+    root.className = 'ob';
+    root.id = 'onboarding';
+    root.innerHTML = `<div class="ob-sheet" role="dialog" aria-modal="true" aria-labelledby="obTitle">
+      <div class="ob-stage" aria-live="polite"></div>
+      <footer class="ob-foot">
+        <button type="button" class="ob-skip">Skip</button>
+        <div class="ob-dots" role="img"></div>
+        <div class="ob-actions"><button type="button" class="ob-back">Back</button><button type="button" class="ob-next"></button></div>
+      </footer></div>`;
+    document.body.appendChild(root);
+    root.querySelector('.ob-skip').onclick = () => finish(initial, false);
+    root.querySelector('.ob-back').onclick = () => go(step - 1);
+    root.querySelector('.ob-next').onclick = () => step < STEPS - 1 ? go(step + 1) : finish(TabPrefs.TABS.map(t => t.id).filter(t => !picked.has(t)), true);
+    root.addEventListener('click', e => {
+      const card = e.target.closest('[data-pick]');
+      if (!card || card.dataset.pick === 'home') return;
+      const t = card.dataset.pick;
+      picked.has(t) ? picked.delete(t) : picked.add(t);
+      card.setAttribute('aria-pressed', picked.has(t));
+    });
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('devdock:source', refresh);
+    poll = setInterval(refresh, 1000); // ports arrive on their own channel
+    document.documentElement.classList.add('ob-open');
+    go(0);
+  }
+
+  function go(next) {
+    if (next < 0 || next >= STEPS) return;
+    const dir = next >= (step ?? -1) ? 1 : -1;
+    step = next;
+    const stage = root.querySelector('.ob-stage');
+    stage.innerHTML = [welcome, pick, done][step]();
+    stage.style.setProperty('--dir', dir);
+    stage.classList.remove('ob-in');
+    void stage.offsetWidth; // restart the entrance
+    stage.classList.add('ob-in');
+    root.querySelector('.ob-back').hidden = step === 0;
+    root.querySelector('.ob-next').textContent = ['Get started', 'Continue', 'Open DevDock'][step];
+    const dots = root.querySelector('.ob-dots');
+    dots.setAttribute('aria-label', `Step ${step + 1} of ${STEPS}`);
+    dots.innerHTML = Array.from({ length: STEPS }, (_, i) => `<i class="${i === step ? 'on' : ''}"></i>`).join('');
+    refresh();
+    (root.querySelector('.ob-stage [data-pick="servers"]') || root.querySelector('.ob-next')).focus({ preventScroll: true });
+  }
+
+  const welcome = () => `
+    <div class="ob-hero">${document.querySelector('.logo svg').outerHTML.replace('width="20" height="20"', 'width="44" height="44"')}</div>
+    <h1 id="obTitle">Everything running on your Mac, in one dock.</h1>
+    <p class="ob-lead">Here's what DevDock already sees right now.</p>
+    <div class="ob-tiles">${TILES.map(([t, label]) => `<div class="ob-tile" data-tile="${t}"><b>&nbsp;</b><span>${label}</span></div>`).join('')}</div>`;
+
+  const pick = () => `
+    <h1 id="obTitle">Pick your tabs</h1>
+    <p class="ob-lead">Tabs you leave off don't load or poll. Change this anytime in Settings.</p>
+    <div class="ob-grid" role="group" aria-label="Tabs">${TabPrefs.TABS.map(t => `
+      <button type="button" class="ob-card" data-pick="${t.id}" aria-pressed="${picked.has(t.id)}" ${t.id === 'home' ? 'aria-disabled="true"' : ''}
+        aria-label="${esc(t.name)}: ${esc(t.blurb)}${t.id === 'home' ? ', always on' : ''}">
+        <span class="ob-ico">${icon(t.id, 20)}</span>
+        <span class="ob-name">${esc(t.name)}</span>
+        <span class="ob-blurb">${esc(t.blurb)}</span>
+        <span class="ob-live" data-live="${t.id}">${t.id === 'home' ? 'Always on' : ''}</span>
+        <span class="ob-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7"/></svg></span>
+      </button>`).join('')}</div>`;
+
+  const done = () => {
+    const list = TabPrefs.TABS.filter(t => picked.has(t.id));
+    return `
+    <h1 id="obTitle">You're set</h1>
+    <p class="ob-lead">${list.length} tabs in your dock. <kbd>⌘1</kbd>–<kbd>⌘9</kbd> jump between them.</p>
+    <div class="ob-dock">${list.map(t => `<span class="ob-chip" data-fly="${t.id}" title="${esc(t.name)}">${icon(t.id, 18)}<em>${esc(t.name)}</em></span>`).join('')}</div>
+    ${picked.has('storage') ? `<div class="ob-note">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <div><b>Optional: Full Disk Access</b><span>Storage works without it. With it, it can also size Mail, Safari and other protected folders. System Settings → Privacy &amp; Security → Full Disk Access.</span></div>
+    </div>` : ''}`;
+  };
+
+  function refresh() {
+    if (!root) return;
+    const c = counts();
+    for (const el of root.querySelectorAll('[data-live]')) {
+      if (el.dataset.live === 'home') continue;
+      const text = badge(el.dataset.live, c);
+      if (el.textContent !== text) { el.textContent = text; el.closest('.ob-card').classList.toggle('ob-has', !!text); }
+    }
+    for (const el of root.querySelectorAll('[data-tile]')) {
+      const n = c[el.dataset.tile], b = el.querySelector('b');
+      if (n === undefined || String(n) === b.textContent) continue;
+      b.textContent = n;
+      el.classList.add('ob-ready');
+    }
+  }
+
+  const next = () => root.querySelector('.ob-next').click();
+  function onKey(e) {
+    if (!root) return;
+    const onButton = !!e.target.closest?.('button'), card = e.target.closest?.('[data-pick]');
+    let handled = true;
+    if (e.key === 'Escape') finish(initial, false);
+    else if (e.key === 'Enter' && (e.metaKey || !onButton)) next(); // Enter on a card toggles it
+    else if (card && e.key.startsWith('Arrow')) {
+      const cards = [...root.querySelectorAll('[data-pick]')], i = cards.indexOf(card);
+      const cols = getComputedStyle(root.querySelector('.ob-grid')).gridTemplateColumns.split(' ').length;
+      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - cols, ArrowDown: i + cols }[e.key];
+      cards[Math.max(0, Math.min(cards.length - 1, to))].focus();
+    } else if (e.key === 'ArrowRight') next();
+    else if (e.key === 'ArrowLeft') go(step - 1);
+    else if (e.key === 'Tab') { // focus stays in the sheet
+      const f = [...root.querySelectorAll('button')].filter(b => !b.hidden && b.offsetParent);
+      f[(f.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+    } else if (!(e.metaKey && !/^[rqwh]$/i.test(e.key))) handled = false; // ⌘1–9, ⌘, wait for the dashboard
+    if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }
+
+  async function finish(hidden, fly) {
+    if (!root || root.classList.contains('ob-leaving')) return;
+    hidden = TabPrefs.clean(hidden);
+    fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ onboarded: true, hiddenTabs: hidden }) })
+      .then(r => { if (!r.ok) throw 0; }).catch(() => window.showToast?.('Could not save your tabs', 'warn'));
+    const chips = fly && !calm() ? [...root.querySelectorAll('[data-fly]')].map(el => [el.dataset.fly, el.querySelector('svg').getBoundingClientRect()]) : [];
+    DevDock.applyTabs(hidden);
+    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('devdock:source', refresh);
+    clearInterval(poll);
+    const el = root;
+    root = null;
+    step = undefined;
+    el.classList.add('ob-leaving');
+    document.documentElement.classList.remove('ob-open');
+    const flights = chips.map(([tab, from], i) => flyTo(tab, from, i));
+    await Promise.all([...flights, new Promise(r => setTimeout(r, calm() ? 0 : 260))]);
+    el.remove();
+    document.querySelector('#tabs [aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+
+  // one picked tab's icon arcs from its chip to its nav button, which then gives a small bounce
+  function flyTo(tab, from, i) {
+    const target = document.querySelector(`#tabs [data-tab="${tab}"]`);
+    const to = target?.querySelector('svg')?.getBoundingClientRect();
+    if (!to?.width) return Promise.resolve();
+    const ghost = document.createElement('div');
+    ghost.className = 'ob-ghost';
+    ghost.innerHTML = icon(tab, 18);
+    Object.assign(ghost.style, { left: from.left + 'px', top: from.top + 'px', width: from.width + 'px', height: from.height + 'px' });
+    document.body.appendChild(ghost);
+    const dx = to.left - from.left, dy = to.top - from.top, s = to.width / from.width;
+    const run = ghost.animate([
+      { transform: 'translate(0,0) scale(1)', opacity: 1 },
+      { transform: `translate(${dx * 0.55}px, ${dy * 0.55 - 40}px) scale(${1 + (s - 1) * 0.5 + 0.15})`, opacity: 1, offset: 0.55 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 1 },
+    ], { duration: 520, delay: 60 + i * 40, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'both' });
+    return run.finished.then(() => {
+      ghost.remove();
+      target.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.14)' }, { transform: 'scale(1)' }],
+        { duration: 280, easing: 'cubic-bezier(.34,1.56,.64,1)' });
+    });
+  }
+
+  window.Onboarding = { open, isOpen: () => !!root };
+})();

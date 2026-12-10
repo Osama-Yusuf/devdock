@@ -357,6 +357,7 @@ async fn open_editor(b: Bytes) -> R {
 async fn get_settings() -> Json<Value> {
     let mut s = ctx().settings.get();
     s["home"] = json!(crate::util::home()); // for ~ paths, never persisted
+    if ctx().demo { s["onboarded"] = json!(true); } // the demo tour starts on the dashboard
     Json(s)
 }
 
@@ -365,6 +366,7 @@ async fn put_settings(b: Bytes) -> Json<Value> {
     let updated = c.settings.patch(&body(&b));
     c.poke_ports();
     c.sources.poke("agents"); // turning agents on or off shows right away
+    for id in crate::sources::TAB_GATED { c.sources.poke(id); } // a tab turned back on polls again
     Json(updated)
 }
 

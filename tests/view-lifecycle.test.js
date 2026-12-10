@@ -200,7 +200,7 @@ function dashboard() {
       constructor(entries) { super(entries); if (registering) collections.push(this); }
     };
   }
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'dashboard', 'selection', 'rowmenu', ...[
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });

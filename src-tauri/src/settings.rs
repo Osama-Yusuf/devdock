@@ -81,6 +81,7 @@ pub fn defaults() -> Value {
         "diskLowGB": 15,
         "weeklyClean": false,
         "weeklyCleanAt": 0,
+        "hiddenTabs": [],
     })
 }
 
@@ -102,7 +103,10 @@ pub struct Settings { file: PathBuf, cur: Mutex<Value> }
 impl Settings {
     pub fn load(file: PathBuf) -> Self {
         let saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        Settings { file, cur: Mutex::new(merged(saved)) }
+        let mut cur = merged(saved);
+        // first run shows onboarding; a settings file from before onboarding existed means an upgrade: skip it
+        if cur.get("onboarded").is_none() { cur["onboarded"] = json!(file.exists()); }
+        Settings { file, cur: Mutex::new(cur) }
     }
 
     pub fn get(&self) -> Value { self.cur.lock().unwrap().clone() }
@@ -134,6 +138,11 @@ impl Settings {
                 }
             }
         })
+    }
+
+    /// A tab the user turned off (Settings, Tabs): its source need not poll
+    pub fn tab_hidden(&self, tab: &str) -> bool {
+        self.cur.lock().unwrap()["hiddenTabs"].as_array().is_some_and(|a| a.iter().any(|t| t == tab))
     }
 
     pub fn runtime_enabled(&self, key: &str) -> bool {
@@ -172,6 +181,24 @@ mod tests {
         assert!(again.get("home").is_none());
         std::fs::remove_file(f).unwrap();
         // a missing or broken file is the defaults
-        assert_eq!(Settings::load("/nonexistent/x.json".into()).get(), defaults());
+        let fresh = Settings::load("/nonexistent/x.json".into()).get();
+        assert_eq!(fresh["onboarded"], false);
+        assert_eq!(fresh["idleAfterHours"], 24);
+    }
+
+    #[test]
+    fn first_run_onboards_upgrades_skip_and_hidden_tabs_persist() {
+        let f = std::env::temp_dir().join(format!("dd-onboard-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let s = Settings::load(f.clone());
+        assert_eq!(s.get()["onboarded"], false, "no file: first run");
+        s.patch(&json!({ "onboarded": true, "hiddenTabs": ["jobs"] }));
+        let again = Settings::load(f.clone());
+        assert_eq!(again.get()["onboarded"], true);
+        assert!(again.tab_hidden("jobs") && !again.tab_hidden("home"));
+        // an older install's file has no onboarded key: treated as done
+        std::fs::write(&f, r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(Settings::load(f.clone()).get()["onboarded"], true);
+        std::fs::remove_file(f).unwrap();
     }
 }

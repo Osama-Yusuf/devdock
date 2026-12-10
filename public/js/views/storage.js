@@ -985,7 +985,7 @@
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
         <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}">Clean automatically…</button>` : ''}</div></div>
-      <b class="st-item-size">${i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
+      <b class="st-item-size">${i.shared ? `${fmt(i.size + i.shared)}<em title="Other folders share ${esc(fmt(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmt(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
   }
 
   // Claude if it's installed, else whichever agent is

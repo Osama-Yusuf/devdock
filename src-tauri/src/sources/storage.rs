@@ -138,7 +138,11 @@ pub struct Item {
     pub group: &'static str,
     pub title: String,
     pub path: Option<String>,
+    /// what cleaning it frees
     pub size: u64,
+    /// what it holds on top of that: hard links and clones that other folders share, which stay
+    /// on disk until those go too. Listed by size + shared, so nothing drops off the list.
+    pub shared: u64,
     pub how: How,
     /// what happens afterwards, in plain words
     pub after: String,
@@ -158,7 +162,7 @@ impl Item {
 
     fn json(&self) -> Value {
         let (how, cmd) = match &self.how { How::Delete => ("delete", None), How::Trash => ("trash", None), How::Command(c) => ("command", Some(c.join(" "))) };
-        json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "how": how, "cmd": cmd,
+        json!({ "id": self.id, "group": self.group, "title": self.title, "path": self.path, "size": self.size, "shared": self.shared, "how": how, "cmd": cmd,
                 "after": self.after, "pick": self.pick && self.blocked.is_none(), "age": self.age, "blocked": self.blocked })
     }
 }
@@ -954,7 +958,7 @@ impl Storage {
         items.extend(derived);
         items.extend(sims);
         items.extend(dock);
-        items.retain(|i| i.size >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size > 0);
+        items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
         items.sort_by(|a, b| b.size.cmp(&a.size));
         items
     }
@@ -1002,9 +1006,12 @@ fn kids(t: &Tree, n: &Node, depth: usize, whole: u64) -> Value {
 pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: impl Fn(&str) -> bool) -> Vec<Item> {
     let mut out = vec![];
     let size = |p: &str| t.find(p).map(|i| t.nodes[i as usize].size).unwrap_or(0);
+    let shared = |p: &str| t.find(p).map(|i| t.nodes[i as usize].shared).unwrap_or(0);
+    // what a folder holds, freed or not: what decides whether it's listed
+    let held = |p: &str| size(p) + shared(p);
     let mtime = |p: &str| t.find(p).map(|i| t.nodes[i as usize].mtime * 1000);
     let del = |group, id: String, title: &str, path: String, after: &str, pick: bool| Item {
-        id, group, title: title.into(), size: size(&path), age: mtime(&path).map(|m| now - m), path: Some(path), how: How::Delete,
+        id, group, title: title.into(), size: size(&path), shared: shared(&path), age: mtime(&path).map(|m| now - m), path: Some(path), how: How::Delete,
         after: after.into(), pick, blocked: None,
     };
 
@@ -1029,7 +1036,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let project = root.strip_prefix(&base).unwrap_or(&root).trim_start_matches('/').to_string();
         for k in &n.kids {
             let kn = &t.nodes[*k as usize];
-            if !names.contains(&&*kn.name) || kn.size < MIN_ITEM { continue; }
+            if !names.contains(&&*kn.name) || kn.size + kn.shared < MIN_ITEM { continue; }
             // inside another build folder (vendored projects in node_modules): the outer one covers it
             let mut up = n.parent;
             let mut nested = false;
@@ -1045,7 +1052,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
                 _ => "Comes back on the next build",
             };
             out.push(Item {
-                id: path.clone(), group: "builds", title: format!("{project}/{}", kn.name), size: kn.size, path: Some(path),
+                id: path.clone(), group: "builds", title: format!("{project}/{}", kn.name), size: kn.size, shared: kn.shared, path: Some(path),
                 how: How::Delete, after: after.into(), pick: now - last > STALE, age: Some(now - last), blocked: None,
             });
         }
@@ -1054,7 +1061,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
     // package managers' download caches: their own clean command when it's installed
     for (id, rel, title, cmd, pick, after) in CACHES {
         let path = format!("{h}/{rel}");
-        if size(&path) == 0 { continue; }
+        if held(&path) == 0 { continue; }
         let mut it = del("caches", format!("cache:{id}"), title, path, after, pick);
         if let Some(cmd) = cmd {
             // without its tool the folder isn't what the title says it is (pnpm's store, Go's read-only modules)
@@ -1070,7 +1077,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let claimed: Vec<&str> = CACHES.iter().filter_map(|c| c.1.strip_prefix("Library/Caches/")).collect();
         for k in &t.nodes[ci as usize].kids {
             let kn = &t.nodes[*k as usize];
-            if kn.size < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
+            if kn.size + kn.shared < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
             // offered, not picked: an app's cache is usually just a cache, but DevDock can't know for sure
             let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", false);
             it.blocked = open_app(&kn.name, running);
@@ -1086,7 +1093,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         ("xcdoc", "Xcode/DocumentationCache", "Xcode documentation cache", "Xcode downloads it again", true),
     ] {
         let path = format!("{dev}/{rel}");
-        if size(&path) == 0 { continue; }
+        if held(&path) == 0 { continue; }
         let mut it = del("xcode", format!("xcode:{id}"), title, path, after, pick);
         if id == "xcarchives" { it.how = How::Trash; }
         out.push(it);
@@ -1172,19 +1179,20 @@ const CACHES: [Cache; 13] = [
     ("jetbrains", "Library/Caches/JetBrains", "JetBrains caches", None, true, "IDEs re-index projects on next open"),
 ];
 
-/// DerivedData: one folder per Xcode project, named after it; the project's path is in its info.plist
-async fn workspace(plist: &str) -> String {
-    run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", plist], Duration::from_secs(5)).await.stdout.trim().to_string()
+/// The project path an Xcode DerivedData folder's info.plist names
+async fn workspace(plist: String) -> String {
+    run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", &plist], Duration::from_secs(5)).await.stdout.trim().to_string()
 }
 
+/// DerivedData: one folder per Xcode project, named after it; the project's path is in its info.plist
 async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
     let base = format!("{h}/Library/Developer/Xcode/DerivedData");
     let Some(bi) = t.find(&base) else { return vec![] };
-    let kids: Vec<u32> = t.nodes[bi as usize].kids.iter().copied().filter(|k| t.nodes[*k as usize].size >= MIN_ITEM).collect();
+    let kids: Vec<u32> = t.nodes[bi as usize].kids.iter().copied().filter(|k| t.nodes[*k as usize].size + t.nodes[*k as usize].shared >= MIN_ITEM).collect();
     // each folder's project path from its info.plist, 8 plutil at a time, in folder order
     let plists: Vec<String> = kids.iter().map(|k| format!("{base}/{}/info.plist", t.nodes[*k as usize].name)).collect();
-    let mut spaces = vec![];
-    for chunk in plists.chunks(8) { spaces.extend(futures_util::future::join_all(chunk.iter().map(|p| workspace(p))).await); }
+    use futures_util::StreamExt;
+    let spaces: Vec<String> = futures_util::stream::iter(plists).map(workspace).buffered(8).collect().await;
     let mut out = vec![];
     for (k, ws) in kids.into_iter().zip(spaces) {
         let n = &t.nodes[k as usize];
@@ -1195,7 +1203,7 @@ async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
         let gone = !ws.is_empty() && !asks && std::fs::symlink_metadata(&ws).err().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let name = n.name.rsplit_once('-').map(|x| x.0).unwrap_or(&n.name).to_string();
         out.push(Item {
-            id: format!("derived:{}", n.name), group: "xcode", title: format!("{name} build data"), size: n.size, path: Some(path), how: How::Delete,
+            id: format!("derived:{}", n.name), group: "xcode", title: format!("{name} build data"), size: n.size, shared: n.shared, path: Some(path), how: How::Delete,
             after: if gone { "Its project is gone, so nothing needs it".into() } else { "Xcode rebuilds it on the next build (slower once)".into() },
             pick: gone || now_ms() - n.mtime * 1000 > 14 * DAY, age: Some(now_ms() - n.mtime * 1000), blocked: None,
         });
@@ -1209,10 +1217,11 @@ async fn simulators(t: &Tree, h: &str) -> Vec<Item> {
     let o = run("/usr/bin/xcrun", &["simctl", "list", "devices", "unavailable", "-j"], Duration::from_secs(20)).await;
     let v: Value = serde_json::from_str(&o.stdout).unwrap_or_default();
     let udids: Vec<String> = v["devices"].as_object().map(|m| m.values().flat_map(|a| a.as_array().cloned().unwrap_or_default()).filter_map(|d| d["udid"].as_str().map(String::from)).collect()).unwrap_or_default();
-    let size: u64 = udids.iter().filter_map(|u| t.find(&format!("{h}/Library/Developer/CoreSimulator/Devices/{u}")).map(|i| t.nodes[i as usize].size)).sum();
+    let nodes: Vec<&crate::walk::Node> = udids.iter().filter_map(|u| t.find(&format!("{h}/Library/Developer/CoreSimulator/Devices/{u}")).map(|i| &t.nodes[i as usize])).collect();
+    let (size, shared) = (nodes.iter().map(|n| n.size).sum(), nodes.iter().map(|n| n.shared).sum());
     if udids.is_empty() { return vec![]; }
     vec![Item {
-        id: "xcode:unavailable".into(), group: "xcode", title: format!("{} simulators with no runtime", udids.len()), path: None, size,
+        id: "xcode:unavailable".into(), group: "xcode", title: format!("{} simulators with no runtime", udids.len()), path: None, size, shared,
         how: How::Command(vec!["xcrun".into(), "simctl".into(), "delete".into(), "unavailable".into()]),
         after: "Only simulators Xcode can't run any more are removed".into(), pick: true, age: None, blocked: None,
     }]
@@ -1232,7 +1241,7 @@ async fn docker() -> Vec<Item> {
             "Build Cache" => ("docker:build", "Docker build cache", vec!["docker", "builder", "prune", "-a", "-f"], "The next docker build starts from scratch"),
             _ => continue,
         };
-        out.push(Item { id: id.into(), group: "docker", title: title.into(), path: None, size, how: How::Command(cmd.into_iter().map(String::from).collect()),
+        out.push(Item { id: id.into(), group: "docker", title: title.into(), path: None, size, shared: 0, how: How::Command(cmd.into_iter().map(String::from).collect()),
             after: after.into(), pick: false, age: None, blocked: None });
     }
     out
@@ -1671,6 +1680,36 @@ mod tests {
         assert!(s.st.lock().unwrap().tree.is_some());
     }
 
+    /// pnpm: every project's node_modules hard-links the store. Deleting one frees nothing, but
+    /// each is still listed (as before shared blocks were placed honestly), with what it frees
+    #[test]
+    fn shared_packages_stay_listed_with_what_they_free() {
+        let t = std::env::temp_dir().join(format!("devdock-pnpm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let h = t.join("home");
+        let store = h.join("Library/pnpm/store/v3/files");
+        fs::create_dir_all(&store).unwrap();
+        for i in 0..5 { fs::write(store.join(format!("{i}")), vec![i as u8; 5 << 20]).unwrap(); }
+        let projects = ["code/a", "code/b", "work/c"];
+        for p in projects {
+            let nm = h.join(p).join("node_modules/.pnpm/pkg");
+            fs::create_dir_all(&nm).unwrap();
+            fs::create_dir_all(h.join(p).join(".git")).unwrap();
+            fs::write(h.join(p).join("package.json"), "{}").unwrap();
+            for i in 0..5 { fs::hard_link(store.join(format!("{i}")), nm.join(format!("f{i}"))).unwrap(); }
+        }
+        let tree = walk::walk(&t.to_string_lossy(), &[], &Progress::default());
+        let hs = h.to_string_lossy().into_owned();
+        let mut items = findings(&tree, &hs, now_ms(), &[], |_| true);
+        items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+        let ids: std::collections::BTreeSet<String> = items.iter().map(|i| i.id.clone()).collect();
+        // every item any thread order could have listed before: the store and each node_modules
+        let want: std::collections::BTreeSet<String> = projects.iter().map(|p| format!("{hs}/{p}/node_modules")).chain(["cache:pnpm".to_string()]).collect();
+        assert_eq!(ids, want);
+        for i in &items { assert_eq!((i.size, i.shared), (0, 25 << 20), "{}: held elsewhere too, frees nothing", i.id); }
+        fs::remove_dir_all(&t).unwrap();
+    }
+
     #[test]
     fn clean_list_finds_stale_builds_caches_and_open_apps() {
         let t = std::env::temp_dir().join(format!("devdock-storage-{}", std::process::id()));
@@ -1746,7 +1785,7 @@ mod tests {
 
     #[test]
     fn weekly_takes_picked_download_caches_only() {
-        let it = |id: &str, group, pick, blocked: Option<&str>| Item { id: id.into(), group, title: id.into(), path: None, size: 1, how: How::Delete,
+        let it = |id: &str, group, pick, blocked: Option<&str>| Item { id: id.into(), group, title: id.into(), path: None, size: 1, shared: 0, how: How::Delete,
             after: String::new(), pick, age: None, blocked: blocked.map(String::from) };
         let items = [it("cache:npm", "caches", true, None), it("cache:go", "caches", false, None), it("cache:jetbrains", "caches", true, None), it("cache:brew", "caches", true, None),
             it("appcache:Slack", "apps", true, None), it("x:builds", "builds", true, None), it("cache:yarn", "caches", true, Some("Quit Yarn first"))];

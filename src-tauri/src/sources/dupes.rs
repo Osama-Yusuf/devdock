@@ -1,6 +1,6 @@
 //! Storage → Duplicates: files in your home folder with the same bytes. Candidates come from the
-//! map's scan (walk.rs already counts a hard link or an APFS clone once, so each copy found here
-//! is space you'd get back), then same size → same first 64 KB → same SHA-256 of everything.
+//! map's scan (a hard link or an APFS clone sharing all its blocks is dropped in find(), so each
+//! copy found here is space you'd get back), then same size → same first 64 KB → same SHA-256 of everything.
 use crate::walk::Tree;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -44,8 +44,8 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
             && !format!("{p}/").starts_with(&lib);
         if !ok[i] { continue; }
         // the scan keeps a folder's 24 biggest files: a full folder may have more worth a look
-        // and a folder whose big hard links or clones count higher up isn't listing them
-        let names: Vec<String> = if n.big.len() >= 24 || n.shared { list(&p) } else { n.big.iter().map(|b| b.0.to_string()).collect() };
+        // big hard links and clones counted in a folder above are listed apart, under `linked`
+        let names: Vec<String> = if n.big.len() >= 24 { list(&p) } else { n.big.iter().chain(&n.linked).map(|b| b.0.to_string()).collect() };
         out.extend(names.into_iter().filter(|f| !f.starts_with('.') && !hashed(f)).map(|f| format!("{p}/{f}")));
     }
     out
@@ -115,13 +115,15 @@ pub fn hash(p: &Path, limit: u64) -> Option<[u8; 32]> {
 }
 
 /// Same bytes, biggest waste first. A path that's a second name for a file already seen
-/// (hard link) is dropped: trashing it frees nothing.
+/// (hard link) or an APFS clone sharing all its blocks with one already seen is dropped:
+/// trashing it frees nothing.
 pub fn find(paths: Vec<String>, prog: &Prog) -> Vec<Group> {
     let mut by_size: HashMap<u64, Vec<(String, i64)>> = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
+    let (mut seen, mut clones) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for p in paths {
         let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
         if !m.is_file() || m.len() < MIN || !seen.insert((m.dev(), m.ino())) { continue; }
+        if crate::walk::shared_clone(&p).is_some_and(|c| !clones.insert(c)) { continue; }
         by_size.entry(m.len()).or_default().push((p, m.mtime() * 1000));
     }
     let same: Vec<(u64, Vec<(String, i64)>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
@@ -174,14 +176,17 @@ mod tests {
         fs::write(h.join("Downloads/23c993cc883d900ef1aa"), &a).unwrap(); // a content store's name
         assert!(!hashed("1187365328745226240.jpg") && hashed("23c993cc883d900ef1aa") && !hashed("IMG_1.jpg"));
         fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
+        // an APFS clone of the copy shares its blocks: trashing either frees nothing (skipped off APFS)
+        fs::create_dir_all(h.join("Pictures")).unwrap();
+        let _ = std::process::Command::new("cp").arg("-c").arg(h.join("Movies/old/a copy.mov")).arg(h.join("Pictures/clone.mov")).status();
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());
         assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains("/caches/") && !p.contains("23c993") && !p.contains(".photoslibrary")), "{c:?}");
         let g = find(c, &Prog::default());
         assert_eq!(g.len(), 1, "{g:?}");
         let names: Vec<&str> = g[0].files.iter().map(|f| f.0.rsplit('/').next().unwrap()).collect();
-        assert_eq!(g[0].files.len(), 2, "one of a.mov and its hard link, plus the copy: {names:?}");
-        assert!(names.contains(&"a copy.mov") && !names.contains(&"b.mov"));
+        assert_eq!(g[0].files.len(), 2, "one of a.mov and its hard link, plus one of the copy and its clone: {names:?}");
+        assert!((names.contains(&"a copy.mov") || names.contains(&"clone.mov")) && !names.contains(&"b.mov"));
         assert!(same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/old/a copy.mov")));
         assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/b.mov")), "same size and head, one byte apart");
         assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("code/app/package.json")));

@@ -73,6 +73,7 @@ fn tool(c: &Ctx, name: &str, script: &str) -> PathBuf {
         title: name.into(),
         path: None,
         size: 1234,
+        shared: 0,
         how: How::Command(vec![name.into()]),
         after: String::new(),
         pick: true,

@@ -2423,6 +2423,7 @@
     .st-how-command { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
     .st-how-trash { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
     .st-item-size { font-size: .82rem; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+    .st-item-size em { display: block; font-style: normal; font-weight: 400; font-size: .72rem; color: var(--text-muted); white-space: nowrap; }
     .st-clean-empty { padding: 50px 0; display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--text-dim); font-size: .85rem; }
     .st-clean-empty p { margin: 0; }
     .st-foot { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 18px; padding: 10px 12px 10px 20px; border-radius: 14px;

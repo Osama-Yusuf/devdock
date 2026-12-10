@@ -73,6 +73,7 @@ fn tool(c: &Ctx, name: &str, script: &str) -> PathBuf {
         title: name.into(),
         path: None,
         size: 1234,
+        shared: 0,
         how: How::Command(vec![name.into()]),
         after: String::new(),
         pick: true,
@@ -776,4 +777,32 @@ async fn interrupted_prune_needs_rescan_and_preserves_map() {
     assert_eq!(tree.size(dir.to_str().unwrap()), Some(old_size));
     assert_eq!(tree.nodes[0].size, old_root);
     assert!(tree.find(dir.join("old").to_str().unwrap()).is_some());
+}
+
+/// Cleaning a folder whose blocks other folders share can leave them the only names: what those
+/// free is unknown until a scan, so they say so instead of a stale number
+#[tokio::test]
+async fn cleaning_shared_blocks_marks_partners_for_rescan() {
+    let Some(c) = in_fixture("cleaning_shared_blocks_marks_partners_for_rescan") else { return };
+    let h = home();
+    for d in ["a/node_modules", "b/node_modules", "own"] { fs::create_dir_all(h.join(d)).unwrap(); }
+    fs::write(h.join("a/node_modules/f"), vec![1u8; 30 << 20]).unwrap();
+    fs::hard_link(h.join("a/node_modules/f"), h.join("b/node_modules/f")).unwrap();
+    fs::write(h.join("own/g"), vec![2u8; 30 << 20]).unwrap();
+    let tree = walk::walk(h.to_str().unwrap(), &[], &Progress::default());
+    let p = |s: &str| format!("{}/{s}", h.display());
+    let item = |path: String| { let i = tree.find(&path).unwrap() as usize; Item { id: path.clone(), group: "builds", title: path.clone(), path: Some(path), size: tree.nodes[i].size,
+        shared: tree.nodes[i].shared, how: How::Delete, after: String::new(), pick: false, age: None, blocked: None } };
+    let (a, b, own) = (item(p("a/node_modules")), item(p("b/node_modules")), item(p("own")));
+    assert_eq!((a.size, b.size, own.shared), (0, 0, 0));
+    assert!(a.shared >= 30 << 20 && b.shared >= 30 << 20);
+    let storage = &c.sources.storage;
+    { let mut st = storage.st.lock().unwrap(); (st.tree, st.items, st.at) = (Some(Arc::new(tree)), vec![a.clone(), b, own.clone()], 7); }
+    storage.forget(&p("a/node_modules"), a.size);
+    let st = storage.st.lock().unwrap();
+    let left = |id: &str| st.items.iter().find(|i| i.id == id).unwrap().clone();
+    let b = left(&p("b/node_modules"));
+    assert!(b.blocked.is_some() && (b.size, b.shared) == (0, 0), "b now frees the file, but only a scan can say: {b:?}");
+    assert_eq!(left(&p("own")), own, "not shared: unchanged");
+    assert_eq!(rescan_marks(&c.data).unwrap().get(&p("b/node_modules")), Some(&7));
 }

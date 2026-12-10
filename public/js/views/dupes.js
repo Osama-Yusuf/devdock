@@ -29,7 +29,8 @@
     if (st.at !== lastAt) { lastAt = st.at; choices.clear(); }
     picks.clear();
     for (const g of st.groups) {
-      g.files.forEach((f, i) => { if (choices.get(f.path) ?? i > 0) picks.add(f.path); });
+      // a shared copy (hard link or clone) frees nothing trashed: it's never picked, and listed first
+      g.files.forEach((f, i) => { if (!f.shared && (choices.get(f.path) ?? i > 0)) picks.add(f.path); });
       if (g.files.every(f => picks.has(f.path))) picks.delete(g.files[0].path);
     }
   }
@@ -73,10 +74,10 @@
           <div class="dp-gh"><span class="dp-th">${I.copy}<img loading="lazy" alt="" src="/api/dupe-thumb/${encodeURIComponent(g.id)}" onload="this.parentNode.classList.add('img')" onerror="this.remove()"></span>
             <span class="dp-gt"><b>${esc(base(g.files[0].path))}</b><span>${g.files.length} copies of ${fmt(g.size)} · <i class="dp-ok" title="Same size and the same SHA-256 of every byte. Right before a copy moves, it's compared byte for byte with the one that stays.">${I.check}Same bytes</i></span></span>
             <button class="hbtn dp-look" data-dp="look" data-v="${esc(g.id)}" title="Every copy in Quick Look: flip between them with the arrows">${I.eye}<span>Preview</span></button>
-            <em>${fmt(g.size * (g.files.length - 1))} extra</em></div>
+            <em>${fmt(g.size * (g.files.filter(f => !f.shared).length - (g.files.some(f => f.shared) ? 0 : 1)))} extra</em></div>
           ${g.files.map(f => {
             const on = picks.has(f.path), last = !on && left === 1;
-            return `<label class="dp-f${on ? ' on' : ''}"><input type="checkbox" data-dp-pick="${esc(f.path)}" ${on ? 'checked' : ''} ${last ? 'disabled title="The copy you keep: pick another to keep first"' : ''} aria-label="Trash ${esc(tilde(f.path))}">
+            return `<label class="dp-f${on ? ' on' : ''}"><input type="checkbox" data-dp-pick="${esc(f.path)}" ${on ? 'checked' : ''} ${f.shared ? 'disabled title="Another copy shares its space on disk, so trashing it frees nothing"' : last ? 'disabled title="The copy you keep: pick another to keep first"' : ''} aria-label="Trash ${esc(tilde(f.path))}">
               <span class="dp-p"><b>${esc(base(f.path))}</b><span title="${esc(f.path)}">${esc(dir(f.path))}</span></span>
               <span class="dp-d">${on ? '<em class="dp-out">To the Trash</em>' : '<em class="dp-keep">Keeps</em>'}${date(f.mtime)}</span>
               <button class="dp-eye" data-dp="reveal" data-v="${esc(f.path)}" title="Show in Finder" aria-label="Show in Finder">${I.folder}</button></label>`;

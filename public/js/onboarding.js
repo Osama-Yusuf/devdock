@@ -4,10 +4,8 @@
 // Settings → Tabs → "Show onboarding again" opens it later.
 (function () {
   const $ = id => document.getElementById(id);
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const icon = (tab, size) => (document.querySelector(`#tabs [data-tab="${tab}"] svg`)?.outerHTML || '')
-    .replace(/width="16" height="16"/, `width="${size}" height="${size}"`).replace('<svg', '<svg aria-hidden="true"');
+  const icon = (tab, size) => tabIcon(tab, size).replace('<svg', '<svg aria-hidden="true"');
 
   // Live counts, undefined until a source has reported
   function counts() {
@@ -16,7 +14,7 @@
       servers: DevDock.portCount?.(),
       sessions: d.sessions?.sessions?.length,
       // each the headline its own tab shows (containers.js, apps.js)
-      containers: d.containers?.available ? d.containers.containers.filter(c => ['running', 'paused', 'restarting'].includes(c.state)).length : 0,
+      containers: !d.containers ? undefined : d.containers.available ? d.containers.containers.filter(c => ['running', 'paused', 'restarting'].includes(c.state)).length : 0,
       apps: d.apps?.apps?.filter(a => !a.system && a.kind === 'app').length,
       coding: d.coding?.agents?.length,
       machines: d.machines?.machines?.length,
@@ -27,7 +25,7 @@
   const LABEL = {
     servers: n => `${n} listening`, sessions: n => `${n} open`, containers: n => `${n} running`, apps: n => `${n} running`,
     coding: n => `${n} sessions`, machines: n => `${n} added`, jobs: n => `${n} scheduled`,
-    storage: b => `${b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / 1e9) + ' GB'} free`,
+    storage: b => `${fmtBytes(b, true)} free`,
   };
   const badge = (tab, c) => c[tab] > 0 ? LABEL[tab](c[tab]) : '';
   // the welcome's tiles: the biggest wins first
@@ -61,6 +59,7 @@
       if (!card || card.dataset.pick === 'home') return;
       const t = card.dataset.pick;
       picked.has(t) ? picked.delete(t) : picked.add(t);
+      if (t === 'storage' && !picked.has(t)) stopOurScan();
       card.setAttribute('aria-pressed', picked.has(t));
     });
     document.addEventListener('keydown', onKey, true);
@@ -99,7 +98,7 @@
 
   const pick = () => `
     <h1 id="obTitle">Pick your tabs</h1>
-    <p class="ob-lead">Tabs you leave off don't load or poll. Change this anytime in Settings.</p>
+    <p class="ob-lead">Tabs you leave off are hidden and don't load. Change this anytime in Settings.</p>
     <div class="ob-grid" role="group" aria-label="Tabs">${TabPrefs.TABS.map(t => `
       <button type="button" class="ob-card" data-pick="${t.id}" aria-pressed="${picked.has(t.id)}" ${t.id === 'home' ? 'aria-disabled="true"' : ''}
         aria-label="${esc(t.name)}: ${esc(t.blurb)}${t.id === 'home' ? ', always on' : ''}">
@@ -147,13 +146,14 @@
   // The Storage tab's own "Safe to clean" total (storage.rs: picked, unblocked findings), so both
   // always agree. It exists only after a scan; a first run starts one: it only reads, and skips the
   // folders that would ask for permission. Demo mode never scans.
-  const bytes = b => { // the Storage tab's fmt()
-    if (!b) return '0 KB';
-    const u = b >= 1e12 ? [1e12, 'TB'] : b >= 1e9 ? [1e9, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
-    const n = b / u[0];
-    return `${n >= 100 ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
-  };
-  let scanAsked = false;
+  const bytes = b => fmtBytes(b);
+  // the scan onboarding started, so leaving Storage off stops it (storage.rs "stop")
+  let scanAsked = false, scanOurs = false;
+  function stopOurScan() {
+    if (!scanOurs) return;
+    scanOurs = false;
+    sourceAction('storage', 'stop', {}, () => {});
+  }
   function paintFree(el, s) {
     if (!s) return;
     const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
@@ -164,13 +164,13 @@
     } else if (sc.running) {
       b.textContent = 'Measuring…';
       k.textContent = `${bytes(sc.bytes || 0)} checked so far · read-only`;
-    } else if (s.demo) {
+    } else if (s.demo || !picked.has('storage')) {
       b.textContent = '—';
-      k.textContent = 'scan in Storage to see what you can free';
+      k.textContent = s.demo ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';
     } else {
       b.textContent = 'Measuring…';
       k.textContent = 'what you can free';
-      if (!scanAsked) { scanAsked = true; sourceAction('storage', 'scan', {}, () => {}); }
+      if (!scanAsked) { scanAsked = scanOurs = true; sourceAction('storage', 'scan', {}, () => {}); }
     }
   }
 
@@ -207,8 +207,9 @@
     } else if (e.key === 'ArrowRight') next();
     else if (e.key === 'ArrowLeft') go(step - 1);
     else if (e.key === 'Tab') { // focus stays in the sheet
-      const f = [...root.querySelectorAll('button')].filter(b => !b.hidden && b.offsetParent);
-      f[(f.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+      const f = [...root.querySelectorAll('button')].filter(b => !b.hidden && b.offsetParent), i = f.indexOf(document.activeElement);
+      // from outside the sheet: Tab lands on the first control, Shift+Tab on the last
+      f[i < 0 ? (e.shiftKey ? f.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
     } else if (!(e.metaKey && !/^[rqwh]$/i.test(e.key))) handled = false; // ⌘1–9, ⌘, wait for the dashboard
     if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
   }
@@ -216,6 +217,8 @@
   async function finish(hidden, fly) {
     if (!root || root.classList.contains('ob-leaving')) return;
     hidden = TabPrefs.clean(hidden);
+    if (hidden.includes('storage')) stopOurScan();
+    scanOurs = false; // a scan Storage keeps is the Storage tab's now
     fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ onboarded: true, hiddenTabs: hidden }) })
       .then(r => { if (!r.ok) throw 0; }).catch(() => window.showToast?.('Could not save your tabs', 'warn'));
     const chips = fly && !calm() ? [...root.querySelectorAll('[data-fly]')].map(el => [el.dataset.fly, el.querySelector('svg').getBoundingClientRect()]) : [];

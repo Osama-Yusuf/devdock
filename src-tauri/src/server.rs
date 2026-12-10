@@ -363,10 +363,11 @@ async fn get_settings() -> Json<Value> {
 
 async fn put_settings(b: Bytes) -> Json<Value> {
     let c = ctx();
+    let before = c.settings.get()["hiddenTabs"].clone();
     let updated = c.settings.patch(&body(&b));
     c.poke_ports();
     c.sources.poke("agents"); // turning agents on or off shows right away
-    for id in crate::sources::TAB_GATED { c.sources.poke(id); } // a tab turned back on polls again
+    if updated["hiddenTabs"] != before { for id in crate::sources::TAB_GATED { c.sources.poke(id); } } // a tab turned back on polls again
     Json(updated)
 }
 

@@ -33,3 +33,17 @@ test('shortcuts: ⌘n keeps its number, a hidden tab is skipped', () => {
   assert.equal(TabPrefs.shortcutTab('home', ['home']), 'home');
   assert.equal(TabPrefs.shortcutTab('bogus', []), null);
 });
+
+// One tab order everywhere: TabPrefs (dashboard TABS), the nav, ⌘1–9 in shortcuts.js and the View menu.
+test('tab order: nav, shortcuts and the View menu follow TabPrefs.TABS', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const ids = TabPrefs.TABS.map(t => t.id);
+  const nav = [...read('public/index.html').matchAll(/role="tab" data-kbd="⌘(\d)" data-tab="(\w+)"/g)];
+  assert.deepEqual(nav.map(m => m[2]), ids);
+  assert.deepEqual(nav.map(m => +m[1]), ids.map((_, i) => i + 1));
+  const keys = Object.fromEntries([...read('public/js/shortcuts.js').matchAll(/key: '(\d)', cmd: 'tab-(\w+)'/g)].map(m => [m[2], +m[1]]));
+  assert.deepEqual(ids.map(t => keys[t]), ids.map((_, i) => i + 1));
+  const menu = Object.fromEntries([...read('src-tauri/src/app.rs').matchAll(/item\("tab-(\w+)", "[^"]+", Some\("Cmd\+(\d)"\)\)/g)].map(m => [m[1], +m[2]]));
+  assert.deepEqual(ids.map(t => menu[t]), ids.map((_, i) => i + 1));
+});

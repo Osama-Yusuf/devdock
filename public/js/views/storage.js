@@ -138,12 +138,7 @@
 
   let hiddenOpen = false, thinning = false, mapHidden;
   const GB = 1e9;
-  function fmt(b, short) {
-    if (!b) return '0 KB';
-    const u = b >= 1e12 ? [1e12, 'TB'] : b >= GB ? [GB, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
-    const n = b / u[0];
-    return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
-  }
+  function fmt(b, short) { return fmtBytes(b, short); } // dashboard.js
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
   const tail = (s, n = 46) => s.length > n ? '…' + s.slice(-n + 1) : s;

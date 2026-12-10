@@ -215,15 +215,8 @@ mod tests {
         }
         // not this process: other tests open and close listeners in it while this runs (its own test covers it)
         let me = std::process::id() as i32;
+        ours.retain(|x| x.0 != me); theirs.retain(|x| x.0 != me);
         ours.sort(); ours.dedup(); theirs.sort(); theirs.dedup();
-        // nor its descendants (pin's openssl s_server listens while it runs)
-        let ppid = |pid: i32| snap.get(&pid).map(|p| p.ppid).or_else(|| crate::procs::read(pid).map(|p| p.ppid));
-        let other = |x: &(i32, u16)| {
-            let mut pid = x.0;
-            while pid > 1 { if pid == me { return false; } match ppid(pid) { Some(p) => pid = p, None => break } }
-            true
-        };
-        ours.retain(other); theirs.retain(other);
         // a listener may open or close between the two reads
         let diff: Vec<_> = theirs.iter().filter(|x| !ours.contains(x)).chain(ours.iter().filter(|x| !theirs.contains(x))).collect();
         assert!(diff.len() <= 2, "differs from lsof: {diff:?}\nours {ours:?}\nlsof {theirs:?}");

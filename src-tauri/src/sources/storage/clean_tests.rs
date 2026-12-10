@@ -280,6 +280,7 @@ async fn stop_reaps_hanging_tool_and_its_child() {
         .split_whitespace()
         .map(|s| s.parse().unwrap())
         .collect();
+    assert_eq!(pids.len(), 2);
     assert_eq!(
         storage
             .action(c, "stopClean", &json!({"step":"other"}))

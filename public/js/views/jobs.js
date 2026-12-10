@@ -863,7 +863,7 @@
       if (!ok) { busy = false; return; }
       // a job you just made or saved shows, even if one like it was hidden
       if (sch === 'cron') Object.keys(hidden.map('jobs')).filter(k => k.startsWith('cron:') && k.endsWith(` ${command}`)).forEach(k => hidden.set('jobs', k, null));
-      else hidden.set('jobs', j ? j.label : body.label, null);
+      else hidden.set('jobs', j ? hideKey(j) : body.label, null);
       flash = sch === 'cron' ? command : (j ? j.label : body.label);
       f.classList.add('done');
       setTimeout(() => { busy = false; close(); showToast(ok.message || (j ? 'Job saved' : 'Job created')); }, reduced() ? 0 : 650);
@@ -960,13 +960,33 @@
   // the row's ⋯, the same markup as every other tab's
   function menuHTML(j, n) {
     const items = actionsOf(j).map(x => (x[2] === 'danger' ? '<div class="actions-divider"></div>' : '') + actBtn(x)).join('');
-    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', hideKey(j), j.name || j.label))}</td>`;
+    return `<td class="actions-cell" style="text-align:right;">${rowMenu(`job-${n}`, items + hidden.item('jobs', ...hideEntry(j)))}</td>`;
   }
 
   // what create answers with and the row flashes for: the command for cron, else the label
   const made = j => j.kind === 'cron' ? j.program : j.label;
   // Hide's key, stable across reloads: a cron line's id is its position, so the line itself (schedule and command)
-  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.label;
+  // user jobs keep the bare label (keys hidden before scopes stay hidden); others carry the scope, so
+  // hiding a daemon doesn't hide a user agent of the same label
+  const hideKey = j => j.kind === 'cron' ? `cron:${j.schedule?.cron} ${j.program}` : j.scope === 'user' ? j.label : `${j.scope}:${j.label}`;
+  // [key, label] Hide stores: the row ⋯ and the bulk bar both use it
+  const hideEntry = j => [hideKey(j), j.name || j.label];
+  // Hide keys before scopes were the bare label, and hid every job with it. Once: a bare key that a
+  // non-user job carries becomes that job's scoped key; the bare key stays only while a user job has it
+  // a marker in the same store (its own entry, so no "N hidden" list shows it): it runs once, and a later Show sticks
+  function migrateHides(jobs) {
+    if (hidden.has('jobs:meta', 'scopes')) return;
+    hidden.rewrite('jobs:meta', { scopes: '1' });
+    const m = hidden.map('jobs');
+    for (const k of Object.keys(m)) {
+      const same = jobs.filter(j => j.kind === 'launchd' && j.label === k);
+      const others = same.filter(j => j.scope !== 'user');
+      if (!others.length) continue;
+      others.forEach(j => { m[hideKey(j)] = m[k]; });
+      if (!same.some(j => j.scope === 'user')) delete m[k];
+    }
+    hidden.rewrite('jobs', m);
+  }
 
   function rowHTML(j, n) {
     const hi = flash && made(j) === flash, main = j.name || j.label;
@@ -983,6 +1003,7 @@
   function render() {
     if (DevDock.tab !== 'jobs') return;
     const raw = DevDock.sourceData.jobs?.jobs;
+    if (raw) migrateHides(raw);
     const inScope = raw && scoped(raw, showSystem), all = raw && hidden.drop('jobs', inScope, hideKey);
     if (!showSystem && SYSTEM.includes(filter)) filter = 'all';
     const q = searchInput.value.trim().toLowerCase();
@@ -1039,27 +1060,40 @@
   }
   // the same enable / disable / delete a row offers, for your own jobs only, one confirm and one request
   // (crontab ids are line positions: the server rewrites all of them in one go)
-  function bulk(items) {
-    // app jobs join a bulk action only when nothing but app jobs is picked
-    const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
+  // shown: the keys on screen (js/selection.js). Every action takes those only: a pick the search or the
+  // system toggle hides is left as it is, and stays selected
+  function bulk(items, shown) {
+    const vis = shown ? items.filter(i => shown.has(i.raw.id)) : items, visIds = new Set(vis.map(i => i.raw.id));
+    const off = items.filter(i => !visIds.has(i.raw.id)).map(i => i.raw.id);
+    // app jobs join enable / disable / delete only when nothing but app jobs is picked
+    const sel = vis.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
     const mine = own.length ? own : sel, skipped = sel.length - mine.length;
     const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
-    if (!mine.length) return [];
+    const keep = ids => { if (ids.length) { window.DevDockSelection?.set(ids); return false; } };
+    // Hide is view-only (localStorage), so it takes any job, app and system ones too
+    const hide = vis.length && { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => {
+      hidden.hideAll('jobs', Object.fromEntries(vis.map(i => hideEntry(i.raw))));
+      showToast(`Hid ${plural(vis.length, 'job')}${off.length ? ` · ${off.length} not on screen left as is` : ''}`);
+      return keep(off);
+    } };
     const run = (op, verb) => async () => {
       if (!await confirmAct(op, mine, note)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
       if (!r) return false;
       const failed = r.failed || [];
       showToast(`${verb}d ${r.done}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}`, failed.length ? 'warn' : undefined);
-      // the ones that failed stay selected, to retry or look at
-      if (failed.length) { window.DevDockSelection?.set(failed.map(f => f.id)); return false; }
+      // the ones that failed stay selected, to retry or look at, and so do the ones not on screen
+      return keep([...failed.map(f => f.id), ...off]);
     };
-    const acts = [
+    const ops = mine.length ? [
       mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },
       mine.some(j => j.loaded !== false) && { label: 'Disable', run: run('disable', 'Disable') },
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
-    ].filter(Boolean);
-    acts.note = `Applies to ${mine.length} of your jobs`;
+    ].filter(Boolean) : [];
+    const acts = [...ops.slice(0, -1), hide, ...ops.slice(-1)].filter(Boolean);
+    // say who the actions skip; nothing when it's every pick
+    acts.note = [off.length && acts.length && `Only the ${vis.length} on screen`,
+      ops.length && mine.length < vis.length && `${ops.map(a => a.label).join(', ')}: ${mine.length} of your jobs`].filter(Boolean).join(' · ');
     return acts;
   }
 

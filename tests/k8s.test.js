@@ -198,9 +198,9 @@ test('Jobs rows register for drag-select', () => {
   const j = c.DevDockViews.jobs;
   assert.equal(j.pick('u:a').name, 'com.me.a');
   const acts = j.bulk([j.pick('u:a'), j.pick('d:b')]);
-  assert.deepEqual([...acts.map(a => a.label)], ['Disable', 'Delete']);
-  assert.equal(acts.note, 'Applies to 1 of your jobs');
-  assert.equal(j.bulk([j.pick('d:b')]).length, 0, 'system jobs get no bulk actions');
+  assert.deepEqual([...acts.map(a => a.label)], ['Disable', 'Hide', 'Delete']);
+  assert.equal(acts.note, 'Disable, Delete: 1 of your jobs');
+  assert.deepEqual([...j.bulk([j.pick('d:b')]).map(a => a.label)], ['Hide'], 'system jobs get only Hide');
 });
 
 

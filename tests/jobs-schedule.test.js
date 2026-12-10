@@ -394,3 +394,121 @@ test('hiding a selected job drops it: select 3, hide 1, bulk acts on 2', async (
     assert.deepEqual(asked.ids, ['a', 'c']);
   } finally { for (const k of ['localStorage', 'DevDock', 'confirmDialog', 'sourceAction', 'showToast']) delete globalThis[k]; }
 });
+
+test('bulk Hide hides any picked job, app ones too, and never calls the server', async () => {
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
+  globalThis.DevDock = { tab: 'other', sourceData: { jobs: { jobs: [
+    { id: 'a', kind: 'launchd', scope: 'user', label: 'com.me.a', name: 'A', loaded: true, program: '/bin/a', path: '/Users/x/Library/LaunchAgents/com.me.a.plist' },
+    { id: 's', kind: 'launchd', scope: 'user', label: 'com.app.s', name: 'S', app: true, loaded: true, program: '/bin/s', path: '/Users/x/Library/LaunchAgents/com.app.s.plist' },
+  ] } } };
+  let called = false, toast;
+  globalThis.sourceAction = async () => { called = true; };
+  globalThis.showToast = m => { toast = m; };
+  const { pick, bulk } = require('../public/js/views/jobs.js');
+  const { hidden } = require('../public/js/rowmenu.js');
+  try {
+    hidden.showAll('jobs');
+    assert.deepEqual(bulk([pick('s')]).map(a => a.label), ['Disable', 'Hide', 'Delete'], 'app-only pick: app jobs join');
+    const mixed = bulk(['a', 's'].map(pick));
+    assert.deepEqual(mixed.map(a => a.label), ['Disable', 'Hide', 'Delete']);
+    assert.equal(mixed.note, 'Disable, Delete: 1 of your jobs', 'the app job is skipped by those, not by Hide');
+    await mixed.find(a => a.label === 'Hide').run();
+    assert.equal(called, false);
+    assert.equal(toast, 'Hid 2 jobs');
+    assert.ok(hidden.has('jobs', 'com.me.a') && hidden.has('jobs', 'com.app.s'));
+    assert.equal(pick('a'), false);
+    // only rows on screen (js/selection.js shown()): the search leaves 's' visible, 'a' filtered out
+    hidden.showAll('jobs');
+    let kept;
+    globalThis.window = { DevDockSelection: { set: ids => { kept = ids; } } };
+    const part = bulk(['a', 's'].map(pick), new Set(['s']));
+    assert.equal(part.note, 'Only the 1 on screen');
+    assert.equal(await part.find(a => a.label === 'Hide').run(), false, 'selection not cleared');
+    assert.deepEqual(kept, ['a'], 'the skipped one stays selected');
+    assert.equal(toast, 'Hid 1 job · 1 not on screen left as is');
+    assert.ok(hidden.has('jobs', 'com.app.s') && !hidden.has('jobs', 'com.me.a'));
+    // none on screen: nothing offered
+    hidden.showAll('jobs');
+    assert.equal(bulk(['a', 's'].map(pick), new Set()).length, 0);
+    // destructive actions take the on-screen picks only, and keep the rest selected
+    let asked; globalThis.confirmDialog = async () => true;
+    globalThis.sourceAction = async (src, a, body) => { asked = body; return { done: body.ids.length }; };
+    kept = null;
+    const del = bulk(['a', 's'].map(pick), new Set(['a']));
+    assert.equal(del.note, 'Only the 1 on screen');
+    assert.equal(await del.find(a => a.label === 'Delete').run(), false);
+    assert.deepEqual(asked.ids, ['a']);
+    assert.deepEqual(kept, ['s']);
+  } finally {
+    hidden.showAll('jobs');
+    for (const k of ['localStorage', 'DevDock', 'sourceAction', 'showToast', 'window', 'confirmDialog']) delete globalThis[k];
+  }
+});
+
+test('Hide keys: a daemon is scoped, so a user job of the same label stays; user keys unchanged', () => {
+  globalThis.DevDock = { tab: 'other', sourceData: { jobs: { jobs: [
+    { id: 'u', kind: 'launchd', scope: 'user', label: 'com.x.same' },
+    { id: 'd', kind: 'launchd', scope: 'daemon', label: 'com.x.same' },
+  ] } } };
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+  const { pick, menuHTML } = require('../public/js/views/jobs.js');
+  const { hidden } = require('../public/js/rowmenu.js');
+  try {
+    hidden.showAll('jobs');
+    assert.match(menuHTML(DevDock.sourceData.jobs.jobs[1], 0), /data-k="daemon:com.x.same"/);
+    hidden.set('jobs', 'daemon:com.x.same', 'd');
+    assert.equal(pick('d'), false);
+    assert.ok(pick('u'), 'same label, user scope: still shown');
+    hidden.set('jobs', 'com.x.same', 'u'); // a key saved before scopes
+    assert.equal(pick('u'), false);
+  } finally { hidden.showAll('jobs'); for (const k of ['localStorage', 'DevDock']) delete globalThis[k]; }
+});
+
+test('old bare Hide keys move to scoped keys once: nothing reappears, no collision after', () => {
+  const jobs = [
+    { id: 'u', kind: 'launchd', scope: 'user', label: 'com.x.both' },
+    { id: 'd', kind: 'launchd', scope: 'daemon', label: 'com.x.both' },
+    { id: 'a', kind: 'launchd', scope: 'agent', label: 'com.x.sys' },
+    { id: 'n', kind: 'launchd', scope: 'daemon', label: 'com.x.new' },
+  ];
+  globalThis.DevDock = { tab: 'jobs', sourceData: { jobs: { jobs } } };
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+  const { pick, render } = require('../public/js/views/jobs.js');
+  const { hidden } = require('../public/js/rowmenu.js');
+  globalThis.document = { getElementById: () => null, querySelector: () => null };
+  try {
+    hidden.showAll('jobs'); hidden.showAll('jobs:meta');
+    hidden.rewrite('jobs', { 'com.x.both': 'both', 'com.x.sys': 'sys' }); // saved before scopes
+    try { render(); } catch {} // migration runs first; the DOM part may not exist here
+    assert.deepEqual(Object.keys(hidden.map('jobs')).sort(), ['agent:com.x.sys', 'com.x.both', 'daemon:com.x.both']);
+    for (const id of ['u', 'd', 'a']) assert.equal(pick(id), false, `${id} still hidden`);
+    hidden.set('jobs', 'com.x.both', null); // show the user one: the daemon stays hidden
+    assert.ok(pick('u')); assert.equal(pick('d'), false);
+    hidden.set('jobs', 'daemon:com.x.new', 'n'); try { render(); } catch {}
+    assert.ok(pick('u'), 'a new scoped hide touches no user job');
+    // once: showing the daemon sticks across renders, and a render writes nothing
+    hidden.set('jobs', 'daemon:com.x.both', null); hidden.set('jobs', 'com.x.both', 'both');
+    const before = store['devdock:hidden']; try { render(); } catch {}
+    assert.equal(store['devdock:hidden'], before, 'no write per render');
+    assert.ok(pick('d'), 'the shown daemon stays shown');
+  } finally { hidden.showAll('jobs'); hidden.showAll('jobs:meta'); for (const k of ['localStorage', 'DevDock', 'document']) delete globalThis[k]; }
+});
+
+test('the selection bar runs the clicked action by label: a shifted list never turns Hide into Delete', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../public/js/selection.js'), 'utf8');
+  const click = src.slice(src.indexOf("dock.addEventListener('click'"), src.indexOf('// ── composer'));
+  // resolve the way the handler does, on a list that shifted between draw and click
+  const label = click.match(/const label = (.+);/)[1], find = click.match(/const act = (actions\.find\([^)]*\))/)[1];
+  assert.doesNotMatch(click, /actions\[\+a\]\.run|const act = actions\[/);
+  const resolve = new Function('actions', 'a', 'shifted', `const label = ${label}; actions = shifted; return ${find};`);
+  let ran = null;
+  const A = l => ({ label: l, run: () => { ran = l; } });
+  const before = [A('Disable'), A('Hide'), A('Delete')];
+  assert.equal(resolve(before, 1, [A('Hide'), A('Delete')]).label, 'Hide');
+  assert.equal(resolve(before, 1, [A('Disable'), A('Delete')]), undefined, 'Hide gone: nothing runs');
+  resolve(before, 1, [A('Delete')])?.run();
+  assert.equal(ran, null, 'Delete never runs');
+});

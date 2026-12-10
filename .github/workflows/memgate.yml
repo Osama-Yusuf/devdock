@@ -63,8 +63,11 @@ jobs:
           key: ${{ steps.binary.outputs.cache-primary-key }}
       - name: Build head release
         run: sh scripts/memgate/build.sh release .
+      - name: Build WebKit probe
+        run: swiftc -O scripts/memgate/probe.swift -o scripts/memgate/probe
+      - name: UI smoke
+        run: python3 -E -s -B scripts/memgate/smoke.py --bin src-tauri/target/release/devdock --res .
       - name: Measure memory
         run: |
-          swiftc -O scripts/memgate/probe.swift -o scripts/memgate/probe
           python3 -I scripts/memgate/memgate.py --self-test
           python3 -I scripts/memgate/memgate.py --base-bin base-bin/devdock --base-res base --head-bin src-tauri/target/release/devdock --head-res .

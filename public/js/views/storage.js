@@ -308,9 +308,10 @@
   function size() {
     // the content box: the border box (padding included) made the canvas wider than its card,
     // and every resize grew the grid column by the padding again
+    // clientWidth leaves out the border; the padding comes off here
     const box = canvas.parentElement, cs = window.getComputedStyle?.(box), dpr = devicePixelRatio || 1;
     const pad = (parseFloat(cs?.paddingLeft) || 0) + (parseFloat(cs?.paddingRight) || 0);
-    W = Math.max(200, box.getBoundingClientRect().width - pad); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
+    W = Math.max(200, (box.clientWidth ?? box.getBoundingClientRect().width) - pad); H = ui.mode === 'sun' ? Math.min(W, 440) : Math.min(Math.max(320, W * 0.62), 480);
     if (canvas.width !== Math.floor(W * dpr)) canvas.width = Math.floor(W * dpr);
     if (canvas.height !== Math.floor(H * dpr)) canvas.height = Math.floor(H * dpr);
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
@@ -545,7 +546,7 @@
       if (!e.buttons) dragSrc = null; // held down: a drag may be about to start from it
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       const h = s === 'center' ? null : s;
-      canvas.style.cursor = s === 'center' && tree && !atRoot(tree.path) || h?.node?.v === 'hidden' && S().hidden?.total || (h?.node?.v === 'system' || h?.node?.v === 'swap') && S().parts || h?.node?.d && h.path ? 'pointer' : 'default';
+      canvas.style.cursor = s === 'center' && tree && !atRoot(tree.path) || h?.node?.v === 'hidden' && S().hidden?.total || (h?.node?.v === 'system' || h?.node?.v === 'swap') && hasParts(S()) || h?.node?.d && h.path ? 'pointer' : 'default';
       if (h !== hot) { hot = h; draw(); highlight(); }
       const tip = view.querySelector('#stTip');
       if (h && ui.mode === 'tree') {
@@ -568,7 +569,7 @@
     events.on(canvas, 'click', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
       if (s === 'center') { const p = parentOf(tree.path); if (p) zoomTo(p); return; }
-      if (['hidden', 'system', 'swap'].includes(s?.node?.v)) { toggleHidden(); return; }
+      if (s?.node?.v === 'hidden' || (s?.node?.v === 'system' || s?.node?.v === 'swap') && hasParts(S())) { toggleHidden(); return; }
       if (s?.node?.d && s.path && !s.node.closed && !s.node.fold) zoomTo(s.path, s);
     });
     const list = view.querySelector('#stList');
@@ -719,7 +720,7 @@
   }
 
   function toggleHidden() {
-    if (!S().hidden && !S().parts) return;
+    if (!S().hidden && !hasParts(S())) return;
     hiddenOpen = !hiddenOpen;
     paintHero();
     renderList();
@@ -753,6 +754,8 @@
     Recovery: 'macOS Recovery, used to reinstall or repair the system.',
     Update: 'Staging area for macOS software updates.',
   };
+  // a breakdown worth opening: at least one volume or some swap
+  const hasParts = s => !!(s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
   function hiddenRows(s) {
     const h = s.hidden || {};
     const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
@@ -760,11 +763,11 @@
     // [bytes, html]: largest first, unknown sizes (-1) after, measured zeros dropped
     const folder = (key, title, detail, action) => {
       const group = h.folders?.[key];
-      if (group?.count === 0) return [0, ''];
+      if (group?.count === 0 && !action) return [0, ''];
       const paths = (group?.paths || []).map(p => `<code>${esc(tilde(p))}</code>`).join(' · ');
       const size = group?.measured ? about(group.measuredBytes, fmt) : 'Unmeasured';
       const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}.${share(group)} ` : '';
-      return [group?.measured ? group.measuredBytes || 0 : -1, row(title, size,
+      return [group?.measuredBytes || -1, row(title, size,
         (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action)];
     };
     const sorted = rows => rows.filter(r => r[0] !== 0).sort((x, y) => y[0] - x[0]).map(r => r[1]).join('');
@@ -789,7 +792,7 @@
       folder('home', 'Protected folders in your home', homeNote,
         s.fda === false && h.folders?.home?.count !== 0 && !s.demo ? '<button class="hbtn" data-act="fda">Grant Full Disk Access</button>' : ''),
       ...systemLines(s, fmt).map(l => l.key === 'snapshots'
-        ? [snap.measured ? snap.measuredBytes || 0 : snap.count === 0 ? 0 : -1, row(l.title, l.size, snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
+        ? [snap.measuredBytes || (snap.count === 0 ? 0 : -1), row(l.title, l.size, snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
           snap.count > 0 && !s.demo ? `<button class="hbtn" data-act="thinSnapshots" ${thinning ? 'disabled' : ''}>${thinning ? 'Thinning…' : 'Thin local snapshots'}</button>` : '')]
         : [s.disk.purgeable, row(l.title, l.size, 'Reported by macOS: space it frees by itself when needed. It can overlap the snapshots above and files, and is already counted in disk usage.')]),
       folder('users', 'Other users’ home folders', 'Each account controls access to its files.'),
@@ -831,13 +834,13 @@
     const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
     view.querySelector('#stLegend').html = parts.filter(p => p[1] > 0 && p[0] !== 'Free').map(([n, v, c]) => {
       const content = `<i style="background:${c === 'url(#stGrad)' ? 'linear-gradient(135deg, var(--accent), #a78bfa)' : c}"></i>${n}<b>${fmt(v)}</b>`;
-      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && s.parts && (n === 'macOS' || n === 'Swap');
+      const opens = n === 'Hidden by macOS' ? s.hidden : !vol && hasParts(s) && (n === 'macOS' || n === 'Swap');
       return opens ? `<button ${disclosure}>${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
       + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
       + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} ${needFda === 1 ? 'needs' : 'need'} Full Disk Access<b>Grant</b></button>` : '');
     const details = view.querySelector('#stHiddenDetails');
-    details.hidden = !hiddenOpen || !(s.hidden && (hidden || snapshotNote) || !vol && s.parts);
+    details.hidden = !hiddenOpen || !(s.hidden && (hidden || snapshotNote) || !vol && hasParts(s));
     details.html = details.hidden ? '' : hiddenRows(s);
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');

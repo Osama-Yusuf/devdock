@@ -180,8 +180,10 @@ impl Storage {
         }
         self.since.get_or_init(now_ms);
         self.restore();
-        let disk = self.disk().await;
-        let parts = self.parts().await;
+        let (mut disk, parts) = tokio::join!(self.disk(), self.parts());
+        // the legend's macOS figure and its breakdown count the same volumes (Recovery is unmounted)
+        let sys: u64 = parts["macos"].as_array().into_iter().flatten().filter_map(|v| v["bytes"].as_u64()).sum();
+        if sys > 0 { disk["system"] = sys.into(); }
         self.vol_let_go(now_ms() - 5 * 60_000);
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
@@ -910,12 +912,17 @@ impl Storage {
         d
     }
 
+    /// The container's volumes once per scan (retried while empty), swap fresh on every poll
     async fn parts(&self) -> Value {
         let at = self.st.lock().unwrap().at;
-        if let Some((a, v)) = self.st.lock().unwrap().parts.clone() { if a == at { return v; } }
-        let v = hidden::parts().await;
-        self.st.lock().unwrap().parts = Some((at, v.clone()));
-        v
+        let cached = self.st.lock().unwrap().parts.clone().filter(|(a, v)| *a == at && v.as_array().is_some_and(|v| !v.is_empty()));
+        let (macos, swap) = match cached {
+            Some((_, v)) => (v, hidden::swap().await),
+            None => tokio::join!(hidden::volumes(), hidden::swap()),
+        };
+        if macos.is_null() && swap.is_null() { return Value::Null; }
+        self.st.lock().unwrap().parts = Some((at, macos.clone()));
+        json!({ "macos": macos, "swap": swap })
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say
@@ -1326,18 +1333,22 @@ async fn run_thinning(c: &Ctx, command: impl Future<Output = crate::util::Out>, 
     Ok(json!({ "freed": freed }))
 }
 
+/// /dev/disk3s1s1 -> "3": every volume in that APFS container shares its space
+fn container_of(dev: &str) -> String {
+    dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string()
+}
+
 /// The disk as macOS splits it: the volumes sharing the startup disk, and what's purgeable
 fn disk_now() -> Value {
     let mounts = mounts();
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     // /dev/disk3s1s1 → disk3: every volume in that APFS container shares its space
-    let base = |dev: &str| dev.trim_start_matches("/dev/disk").split('s').next().unwrap_or("").to_string();
     let root = mounts.iter().find(|m| cstr(&m.f_mntonname) == "/");
     let Some(root) = root else { return Value::Null };
-    let rb = base(&cstr(&root.f_mntfromname));
+    let rb = container_of(&cstr(&root.f_mntfromname));
     let (mut data, mut system, mut swap) = (0u64, 0u64, 0u64);
     for m in &mounts {
-        if cstr(&m.f_fstypename) != "apfs" || base(&cstr(&m.f_mntfromname)) != rb { continue; }
+        if cstr(&m.f_fstypename) != "apfs" || container_of(&cstr(&m.f_mntfromname)) != rb { continue; }
         let used = volume_used(&cstr(&m.f_mntonname));
         match cstr(&m.f_mntonname).as_str() { DATA => data += used, "/System/Volumes/VM" => swap += used, _ => system += used }
     }

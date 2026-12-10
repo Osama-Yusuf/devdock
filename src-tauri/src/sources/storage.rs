@@ -183,7 +183,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let (mut disk, mut parts) = (self.disk().await, self.parts());
-        if disk.is_object() && parts.is_object() {
+        if disk.is_object() && parts["macos"].is_array() {
             let devs: Vec<String> = mounts().iter().map(|m| unsafe { std::ffi::CStr::from_ptr(m.f_mntfromname.as_ptr()) }.to_string_lossy().into_owned()).collect();
             let (system, other) = macos_total(disk["system"].as_u64().unwrap_or(0), &parts["macos"], &devs);
             disk["system"] = system.into();
@@ -920,13 +920,13 @@ impl Storage {
     /// The container's volumes, refreshed in the background at most every 30s (a failure is
     /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
     fn parts(&self) -> Value {
-        static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         let now = now_ms();
-        let start = *START.get_or_init(|| now);
-        let cache = self.st.lock().unwrap().parts.clone();
+        let start = *self.since.get_or_init(|| now);
         let live = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none();
-        let (macos, stale) = cached_parts(&cache, now);
-        let pending = parts_pending(&cache, live, now - start);
+        let ((macos, stale), pending) = {
+            let st = self.st.lock().unwrap();
+            (cached_parts(&st.parts, now), parts_pending(&st.parts, live, now - start))
+        };
         if stale && live && !self.parts_busy.swap(true, Ordering::Relaxed) {
             let c = crate::state::ctx();
             tokio::spawn(async move {
@@ -936,8 +936,9 @@ impl Storage {
                 let me = &c.sources.storage;
                 let _busy = Busy(&me.parts_busy);
                 let v = hidden::volumes().await;
-                me.st.lock().unwrap().parts = Some((now_ms(), v));
-                c.sources.poke("storage");
+                let first = me.st.lock().unwrap().parts.replace((now_ms(), v)).is_none();
+                // the first fill ends "Measuring…"; later refreshes ride the normal poll
+                if first { c.sources.poke("storage"); }
             });
         }
         let swap = hidden::swap();
@@ -1364,12 +1365,12 @@ fn macos_total(mounted_sum: u64, vols: &Value, devs: &[String]) -> (u64, u64) {
     (system, system.saturating_sub(vols.iter().map(bytes).sum()))
 }
 
-/// A cached value and whether it's due a refresh; reading never moves the timestamp
-/// Still waiting on the first diskutil read (a failed read caches `[]`), for at most 20s
+/// Still waiting on the first diskutil read (a failed read caches Null or `[]`), for at most 20s
 fn parts_pending(cache: &Option<(i64, Value)>, live: bool, since_launch: i64) -> bool {
     live && cache.is_none() && since_launch < 20_000
 }
 
+/// A cached value and whether it's due a refresh; reading never moves the timestamp
 fn cached_parts(cache: &Option<(i64, Value)>, now: i64) -> (Value, bool) {
     match cache { Some((t, v)) => (v.clone(), now - t >= 30_000), None => (Value::Null, true) }
 }

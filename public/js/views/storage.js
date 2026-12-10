@@ -762,7 +762,9 @@
     Update: 'Staging area for macOS software updates.',
   };
   // a breakdown worth opening: at least one volume or some swap
-  const hasParts = (s, sec) => !!(sec !== 'swap' && s.parts?.pending || s.parts?.macos?.length || s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
+  const hasMacos = s => !!(s.parts?.pending || s.parts?.macos?.length);
+  const hasSwap = s => !!(s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
+  const hasParts = (s, sec) => sec === 'system' ? hasMacos(s) : sec === 'swap' ? hasSwap(s) : hasMacos(s) || hasSwap(s);
   function hiddenRows(s) {
     const h = s.hidden || {};
     const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';

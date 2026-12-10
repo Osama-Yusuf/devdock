@@ -785,12 +785,12 @@
     const macos = sorted([...(p.macos || []).map(v => [v.bytes || 0,
       row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
       [Math.max(0, (s.disk?.system || 0) - listed), row('Other volumes', fmt(Math.max(0, (s.disk?.system || 0) - listed)), 'Other volumes on the startup disk, such as ones you added.')]]);
+    // the two rows split the VM volume, so they add up to the legend's Swap figure
+    const vm = s.disk?.swap || 0, sleep = Math.min(sw.sleepimage || 0, vm);
     const swap = sorted([
-      ['Swap in use', sw.used, 'Memory macOS moved to disk because RAM was full. It shrinks after a restart.'],
-      ['Reserved swap', Math.max(0, (sw.total || 0) - (sw.used || 0)), 'Swap space macOS set aside but is not using right now.'],
-      ['Sleep image', sw.sleepimage, 'A copy of memory saved so the Mac can wake from deep sleep.'],
-      ['Other swap volume usage', Math.max(0, (s.disk?.swap || 0) - Math.max(sw.total || 0, sw.used || 0) - (sw.sleepimage || 0)), 'The rest of the VM volume: files macOS keeps there besides the rows above.'],
-    ].map(([t, b, d]) => [b || 0, row(t, fmt(b), d)]));
+      ['Swap files', vm - sleep, `Memory macOS moved to disk because RAM was full: ${fmt(sw.used)} in use of ${fmt(sw.total)} allocated. It shrinks after a restart.`],
+      ['Sleep image', sleep, 'A copy of memory saved so the Mac can wake from deep sleep.'],
+    ].map(([t, b, d]) => [b, row(t, fmt(b), d)]));
     const parts = (macos ? head('macOS') + macos : '') + (swap ? head('Swap') + swap : '');
     if (!s.hidden) return close + parts;
     const snap = h.snapshots;

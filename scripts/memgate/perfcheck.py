@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-from memgate import demo_server, growth_rate, start_probe, wait_log
+from memgate import build_probe, demo_server, growth_rate, start_probe, wait_log
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -87,8 +87,7 @@ def builds(ref):
                     print("Using cached base release", flush=True)
                 prepare(ROOT)
                 head_bin = release_binary(ROOT, ROOT / "src-tauri/target")
-                probe = CACHE / "probe"
-                subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
+                probe = build_probe(CACHE / "probe")
                 yield {"base": (cache_bin, base), "head": (head_bin, ROOT)}, probe
             finally:
                 # The checkout is ours. npm and cargo generated ignored build resources in it.
@@ -360,8 +359,7 @@ def test_release_settings():
 
 def live_self_test(binary):
     with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "probe"
-        subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
+        probe = build_probe(Path(tmp) / "probe")
         present = available(ROOT)
         tabs = [tab for tab in TABS if tab in present]
         for scenario in [[tab] for tab in tabs] + [tabs]:

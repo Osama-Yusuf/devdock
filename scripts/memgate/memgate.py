@@ -1,5 +1,6 @@
 """Measure two releases under the same WKWebView workload."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import json
@@ -17,6 +18,21 @@ import threading
 import time
 
 PROBE = Path(__file__).with_name("probe").resolve()
+
+
+def build_probe(path=PROBE):
+    """Compile probe.swift to path, reusing a build stamped with the current source hash."""
+    source = Path(__file__).with_name("probe.swift")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    stamp = path.with_name(path.name + ".sha256")
+    if path.is_file() and stamp.is_file() and stamp.read_text() == digest:
+        return path
+    result = subprocess.run(["swiftc", "-O", source, "-o", path], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError("probe build failed:\n" + result.stderr.strip())
+    stamp.write_text(digest)
+    return path
+
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
 TOUR = Path(__file__).with_name("tour.js").read_text() + r"""await (async () => {
@@ -193,6 +209,7 @@ def self_test():
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--build-probe", action="store_true")
     for side in ("base", "head"):
         for arg in ("bin", "res"):
             p.add_argument(f"--{side}-{arg}", type=Path)
@@ -201,6 +218,9 @@ def main():
     a = p.parse_args()
     if a.self_test:
         self_test()
+        return 0
+    build_probe()
+    if a.build_probe:
         return 0
     if not all((a.base_bin, a.base_res, a.head_bin, a.head_res)) or a.runs < 1 or not math.isfinite(a.budget):
         p.error("supply both binaries and resource directories, positive runs and a finite budget")

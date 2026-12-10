@@ -1321,9 +1321,9 @@ test('worktree removal off-tab invalidates the cached listing', async () => {
 
 test('perfcheck readiness waits for visible demo content before sampling each scenario', async () => {
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json')));
-  // perfcheck prepends the shared tour helpers to profile.js.
+  // Same concatenation as perfcheck.py's measure(): tour.js + profile.js.
   const profile = ['tour.js', 'profile.js']
-    .map(file => fs.readFileSync(path.join(__dirname, '../scripts/memgate', file), 'utf8')).join('\n');
+    .map(file => fs.readFileSync(path.join(__dirname, '../scripts/memgate', file), 'utf8')).join('');
   const tabs = ['home', 'servers', 'apps', 'storage', 'coding', 'machines', 'sessions', 'containers'];
   for (const scenario of [...tabs.map(tab => [tab]), tabs]) {
     const { context, document, replies, run } = dashboard();

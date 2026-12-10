@@ -63,6 +63,7 @@ devdock-settings.json
 # Built from native/*.swift
 native/devdock-key
 /scripts/memgate/probe
+/scripts/memgate/probe.sha256
 
 # Written by npm run build:info
 build.json

@@ -36,7 +36,7 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let algs = provider.signature_verification_algorithms;
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(master.cert.as_bytes()).collect::<Result<_, _>>().map_err(|e| format!("DevDock's certificate: {e}"))?;
-    let key = PrivateKeyDer::from_pem_slice(master.key.as_bytes()).map_err(|e| format!("DevDock's key: {e}"))?;
+    let key = PrivateKeyDer::from_pem_slice(normalize_key(&master.key).as_bytes()).map_err(|e| format!("DevDock's key: {e}"))?;
     // DevDock's certificate is X.509 v1 (LibreSSL's `req -x509` makes those), which rustls's
     // key-matches-certificate check won't parse; the agent only hashes it, so skip that check
     let signer = provider.key_provider.load_private_key(key).map_err(|e| format!("DevDock's key: {e}"))?;
@@ -52,40 +52,52 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
 
 /// DevDock's key as ring can load it: LibreSSL drops a leading zero byte from the P-256
 /// scalar (1 key in 256), and ring only takes the fixed 32 bytes. Same key, padded back in
-/// memory; the file is left alone. Anything else comes back unchanged.
-pub fn normalize_key(pem: &str) -> String {
+/// memory; the file is left alone. PKCS#8 or SEC1; anything else comes back unchanged.
+fn normalize_key(pem: &str) -> String {
     match PrivateKeyDer::from_pem_slice(pem.as_bytes()) {
-        Ok(PrivateKeyDer::Pkcs8(k)) => pad_p256(k.secret_pkcs8_der()).map(|d| pem_block("PRIVATE KEY", &d)).unwrap_or_else(|| pem.into()),
+        Ok(PrivateKeyDer::Pkcs8(k)) => pad_pkcs8(k.secret_pkcs8_der()).map(|d| pem_block("PRIVATE KEY", &d)).unwrap_or_else(|| pem.into()),
+        Ok(PrivateKeyDer::Sec1(k)) => pad_sec1(k.secret_sec1_der(), true).map(|d| pem_block("EC PRIVATE KEY", &d)).unwrap_or_else(|| pem.into()),
         _ => pem.into(),
     }
 }
 
-fn pad_p256(der: &[u8]) -> Option<Vec<u8>> {
-    fn tlv(b: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-        let (&t, b) = b.split_first()?;
-        let (&l, b) = b.split_first()?;
-        let (n, b) = match l { 0..=0x7f => (l as usize, b), 0x81 => (*b.first()? as usize, &b[1..]), 0x82 => (u16::from_be_bytes([*b.first()?, *b.get(1)?]) as usize, &b[2..]), _ => return None };
-        (t == tag && b.len() >= n).then(|| b.split_at(n))
-    }
-    fn enc(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
-        let c = parts.concat();
-        let mut v = vec![tag];
-        match c.len() { n if n < 0x80 => v.push(n as u8), n if n < 0x100 => v.extend([0x81, n as u8]), n => v.extend([0x82, (n >> 8) as u8, n as u8]) }
-        v.extend(c);
-        v
-    }
-    const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+fn tlv(b: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&t, b) = b.split_first()?;
+    let (&l, b) = b.split_first()?;
+    let (n, b) = match l { 0..=0x7f => (l as usize, b), 0x81 => (*b.first()? as usize, &b[1..]), 0x82 => (u16::from_be_bytes([*b.first()?, *b.get(1)?]) as usize, &b[2..]), _ => return None };
+    (t == tag && b.len() >= n).then(|| b.split_at(n))
+}
+
+fn enc(tag: u8, parts: &[&[u8]]) -> Option<Vec<u8>> {
+    let c = parts.concat();
+    let mut v = vec![tag];
+    match c.len() { n if n < 0x80 => v.push(n as u8), n if n < 0x100 => v.extend([0x81, n as u8]), n if n <= 0xffff => v.extend([0x82, (n >> 8) as u8, n as u8]), _ => return None }
+    v.extend(c);
+    Some(v)
+}
+
+const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+/// SEC1 ECPrivateKey with its scalar padded to 32 bytes; standalone it must name P-256 itself
+fn pad_sec1(der: &[u8], standalone: bool) -> Option<Vec<u8>> {
+    let (ec, _) = tlv(der, 0x30)?;
+    let (ver, r) = tlv(ec, 0x02)?;
+    let (d, rest) = tlv(r, 0x04)?;
+    if d.len() >= 32 || (standalone && tlv(rest, 0xa0)?.0 != P256) { return None; }
+    let d = [vec![0; 32 - d.len()], d.to_vec()].concat();
+    enc(0x30, &[&enc(0x02, &[ver])?, &enc(0x04, &[&d])?, rest])
+}
+
+/// PKCS#8 for P-256 whose inner SEC1 key has a short scalar, padded
+fn pad_pkcs8(der: &[u8]) -> Option<Vec<u8>> {
+    let alg_p256: &[u8] = &[[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01].as_slice(), P256].concat();
     let (outer, _) = tlv(der, 0x30)?;
     let (ver, r) = tlv(outer, 0x02)?;
     let (alg, r) = tlv(r, 0x30)?;
     let (inner, tail) = tlv(r, 0x04)?;
-    let (ec, _) = tlv(inner, 0x30)?;
-    let (ecver, r) = tlv(ec, 0x02)?;
-    let (d, rest) = tlv(r, 0x04)?;
-    if !alg.ends_with(P256) || d.len() >= 32 { return None; }
-    let d = [vec![0; 32 - d.len()], d.to_vec()].concat();
-    let ec = enc(0x30, &[&enc(0x02, &[ecver]), &enc(0x04, &[&d]), rest]);
-    Some(enc(0x30, &[&enc(0x02, &[ver]), &enc(0x30, &[alg]), &enc(0x04, &[&ec]), tail]))
+    if alg != alg_p256 { return None; }
+    let ec = pad_sec1(inner, false)?;
+    enc(0x30, &[&enc(0x02, &[ver])?, &enc(0x30, &[alg])?, &enc(0x04, &[&ec])?, tail])
 }
 
 /// What went wrong, in words: the pin, a refused connection, a timeout, or the innermost cause
@@ -139,6 +151,18 @@ mod tests {
     // throwaway key with a full 32-byte scalar
     const FULL_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/aFvXgwEJp86ZaXR\nY64FghBYcocng6f6ID9H187xbFWhRANCAAScKGvfuGX9Pc5pk8LtI/RWimRfTmqx\nJtT2VUeSisLc8yQYu/aoqCElyT7486sMcFMcjvoCh6nSXN7+KQAWLF6W\n-----END PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
 
+    // the same short key as SEC1 (`openssl ec`), which keeps the 31 bytes too
+    const SHORT_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----\nMHYCAQEEH2YZiwNlWYpetl7neAOKVGUTC2/sfG5Nav1q4kGeq0GgCgYIKoZIzj0D\nAQehRANCAAQq2Dz2sPwCNITofq89NrpG9DbV2BmIrJ+b1ZlhUIms/GbPejfcoHx8\nD06lCdAhj3uOA/uTkwr5ojyuNnfSwM18\n-----END EC PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
+
+    #[test]
+    fn short_sec1_keys_get_padded() {
+        let fixed = normalize_key(SHORT_SEC1);
+        assert!(fixed.starts_with("-----BEGIN EC PRIVATE KEY-----"));
+        let ring = rustls::crypto::ring::default_provider().key_provider;
+        assert!(ring.load_private_key(PrivateKeyDer::from_pem_slice(SHORT_SEC1.as_bytes()).unwrap()).is_err());
+        assert!(ring.load_private_key(PrivateKeyDer::from_pem_slice(fixed.as_bytes()).unwrap()).is_ok());
+    }
+
     #[test]
     fn only_short_scalars_get_padded() {
         assert_eq!(normalize_key(FULL_KEY), FULL_KEY);
@@ -156,7 +180,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pinshort-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (_, agent_cert) = keypair(&dir, "agent", true);
-        let master = Master { fp: pem_fingerprint(SHORT_CERT).unwrap(), key: normalize_key(SHORT_KEY), cert: SHORT_CERT.into(), action_key: None };
+        let master = Master { fp: pem_fingerprint(SHORT_CERT).unwrap(), key: SHORT_KEY.into(), cert: SHORT_CERT.into(), action_key: None };
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         std::fs::write(dir.join("short.pem"), SHORT_CERT).unwrap();
         let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-Verify", "1", "-verify_return_error", "-CAfile"]).arg(dir.join("short.pem"))
@@ -179,7 +203,6 @@ mod tests {
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // openssl's test server answers any GET with a status page
-        std::fs::write(dir.join("short.pem"), SHORT_CERT).unwrap();
         let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
             .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let url = format!("https://127.0.0.1:{port}/");

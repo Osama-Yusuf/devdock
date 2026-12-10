@@ -11,7 +11,7 @@
 //!       launch time =  2026/10/02 03:57:09 ( ... )
 //! type: Foreground (Dock icon), UIElement (menu bar or agent), BackgroundOnly.
 //! The coalition is what groups an app's processes, and only lsappinfo shows it, so it stays
-//! (one 40ms spawn per scan while the page is open). Info.plist may be binary: plutil reads it,
+//! (one 40ms spawn per scan while the page is open). Info.plist is read with uninstall::plist_json,
 //! once per bundle. Quit is the Apple Event an app gets from the Dock, so it can ask to save;
 //! macOS asks once per app whether DevDock may send it. Force quit is SIGKILL.
 use crate::state::Ctx;
@@ -152,9 +152,9 @@ impl Apps {
     async fn bundle_info(&self, p: Option<&str>) -> Info {
         let Some(p) = p.filter(|p| p.ends_with(".app")) else { return Info::default() };
         if let Some(i) = self.plist.lock().unwrap().get(p) { return i.clone(); }
-        let plist = format!("{p}/Contents/Info.plist");
-        let r = run("/usr/bin/plutil", &["-convert", "json", "-o", "-", &plist], secs(10)).await;
-        let d: Value = serde_json::from_str(&r.stdout).unwrap_or(json!({}));
+        let plist = PathBuf::from(format!("{p}/Contents/Info.plist"));
+        let d = tokio::task::spawn_blocking(move || super::uninstall::plist_json(&plist, &["CFBundleShortVersionString", "CFBundleIconFile"]))
+            .await.unwrap_or(Value::Null);
         let icon = d["CFBundleIconFile"].as_str().filter(|x| !x.is_empty()).map(|f| {
             format!("{p}/Contents/Resources/{}", if f.ends_with(".icns") { f.to_string() } else { format!("{f}.icns") })
         }).filter(|f| Path::new(f).exists());

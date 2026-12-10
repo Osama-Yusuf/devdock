@@ -132,7 +132,7 @@ pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (O
     let mut schedule = json!({});
     if !d["StartCalendarInterval"].is_null() { schedule["calendar"] = d["StartCalendarInterval"].clone(); }
     if let Some(n) = d["StartInterval"].as_i64().or_else(|| d["StartInterval"].as_str().and_then(|s| s.parse().ok())) { schedule["interval"] = json!(n); }
-    // plutil's raw fallback gives scalars as strings
+    // plutil's per-key raw fallback (plists the crate rejects) gives scalars as strings
     let flag = |v: &Value| match v { Value::String(s) => Some(json!(s == "true")), Value::Null => None, v => Some(v.clone()) };
     if flag(&d["RunAtLoad"]) == Some(json!(true)) { schedule["runAtLoad"] = json!(true); }
     if let Some(k) = flag(&d["KeepAlive"]).filter(|k| *k != json!(false)) { schedule["keepAlive"] = k; }
@@ -329,7 +329,7 @@ pub fn launchd_jobs(home: &Path, list: &HashMap<String, (Option<i64>, Option<i64
         paths.sort();
         for p in paths {
             let (key, mtime) = (p.to_string_lossy().into_owned(), std::fs::metadata(&p).and_then(|m| m.modified()).ok());
-            if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p);
+            if cache.get(&key).is_none_or(|c| c.0 != mtime) { let d = plist_json(&p, &KEYS);
                 cache.insert(key.clone(), (mtime, KEYS.iter().filter(|k| !d[**k].is_null()).map(|k| (k.to_string(), d[*k].clone())).collect())); }
             let mut row = launchd_job(&cache[&key].1, &key, scope, list);
             if scope == "user" { row["app"] = json!(is_app(&cache[&key].1, home, ids)); }

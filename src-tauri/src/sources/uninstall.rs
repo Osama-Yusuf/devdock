@@ -73,15 +73,27 @@ pub fn short_hash(s: &str) -> String {
     sha2::Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A plist (XML or binary) as JSON, Null if unreadable. Parsed in process: plutil's json conversion
-/// refuses files holding a date or data, and its per-key fallback lost dicts on macOS 15.
-pub fn plist_json(plist: &Path) -> Value {
-    plist::Value::from_file(plist).ok().and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null)
+/// A plist as JSON. The plist crate reads XML, binary and ASCII plists in process, dates included
+/// (plutil's json conversion refuses dates, and its per-key extract lost dicts on macOS 15).
+/// Anything the crate rejects goes to plutil: whole file, else the `keys` one by one.
+pub fn plist_json(plist: &Path, keys: &[&str]) -> Value {
+    if let Some(d) = plist::Value::from_file(plist).ok().and_then(|v| serde_json::to_value(v).ok()) { return d; }
+    let d = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(plist).output().ok()
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
+    if !d.is_null() { return d; }
+    // `-extract k json` refuses scalars in a file holding a date or data, but gets arrays and dicts that don't;
+    // `raw` gets scalars, as strings. Try json, then raw
+    let out = |k: &str, f: &str| Command::new("/usr/bin/plutil").args(["-extract", k, f, "-o", "-"]).arg(plist).output().ok().filter(|o| o.status.success());
+    let key = |k: &str| out(k, "json").and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .or_else(|| out(k, "raw").map(|o| json!(String::from_utf8_lossy(&o.stdout).trim())));
+    let mut d = json!({});
+    for k in keys { if let Some(v) = key(k) { d[*k] = v; } }
+    d
 }
 
 /// Name, bundle id, version and icon from Info.plist
 pub fn info(p: &Path) -> Option<App> {
-    let d = plist_json(&p.join("Contents/Info.plist"));
+    let d = plist_json(&p.join("Contents/Info.plist"), &["CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName", "CFBundleShortVersionString", "CFBundleIconFile"]);
     let s = |k: &str| d[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
     let bid = s("CFBundleIdentifier")?;
     let stem = p.file_stem()?.to_string_lossy().into_owned();
@@ -268,7 +280,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("Info.plist");
         std::fs::write(&p, r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.t</string><key>Built</key><date>2020-01-01T00:00:00Z</date><key>Cal</key><dict><key>Hour</key><integer>3</integer></dict></dict></plist>"#).unwrap();
-        let d = plist_json(&p);
+        let d = plist_json(&p, &["CFBundleIdentifier", "Cal"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(d["CFBundleIdentifier"], "com.t");
+        assert_eq!(d["Cal"]["Hour"], 3);
+    }
+
+    #[test]
+    fn plist_json_falls_back_to_plutil_for_files_the_crate_rejects() {
+        // plutil also reads JSON-format plists; the plist crate does not.
+        let dir = std::env::temp_dir().join(format!("plist-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Info.plist");
+        std::fs::write(&p, r#"{"CFBundleIdentifier":"com.t","Cal":{"Hour":3}}"#).unwrap();
+        assert!(plist::Value::from_file(&p).is_err());
+        let d = plist_json(&p, &["CFBundleIdentifier", "Cal"]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(d["CFBundleIdentifier"], "com.t");
         assert_eq!(d["Cal"]["Hour"], 3);

@@ -22,8 +22,11 @@ PROBE_DIR = None
 
 
 def build_probe():
-    """Compile probe.swift once per process into a temp dir that lives until exit."""
+    """DEVDOCK_PROBE if set (a prebuilt probe, so CI compiles once per job), else compile probe.swift
+    once per process into a temp dir that lives until exit."""
     global PROBE_DIR
+    if os.environ.get("DEVDOCK_PROBE"):
+        return Path(os.environ["DEVDOCK_PROBE"]).resolve()
     if PROBE_DIR is None:
         tmp = tempfile.TemporaryDirectory(prefix="devdock-probe-")
         result = subprocess.run(["swiftc", "-O", Path(__file__).with_name("probe.swift"),

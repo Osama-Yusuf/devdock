@@ -332,13 +332,17 @@ mod tests {
     #[test]
     fn git_branch_and_github_of_a_real_repo() {
         // A repo of our own with a known branch and remote, so CI's detached checkout can't skew it.
-        let d = std::env::temp_dir().join(format!("dd-git-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let dir = d.to_str().unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let d = Cleanup(std::env::temp_dir().join(format!("dd-git-real-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&d.0);
+        std::fs::create_dir_all(&d.0).unwrap();
+        let dir = d.0.to_str().unwrap();
         let git = |args: &[&str]| {
             // No global or system config: hooks, signing and templates there are the developer's, not ours.
+            // GIT_DIR and friends (set when tests run under a git hook) would point at another repo.
             let o = std::process::Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
                 .args(["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
             assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap().trim().to_string()
@@ -352,7 +356,6 @@ mod tests {
         let sha = git(&["rev-parse", "HEAD"]);
         git(&["checkout", "-q", "--detach"]);
         assert_eq!(git_branch(dir), Some(sha[..7].to_string()));
-        std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(git_branch("/"), None);
     }
 

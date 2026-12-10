@@ -62,12 +62,13 @@ jobs:
           path: base-bin/devdock
           key: ${{ steps.binary.outputs.cache-primary-key }}
       - name: Build head release
-        id: head
         run: sh scripts/memgate/build.sh release .
       - name: Build WebKit probe
         id: probe
-        # Compile check only; each script builds its own copy, so a compile error shows once here.
-        run: swiftc -O scripts/memgate/probe.swift -o "$RUNNER_TEMP/probe"
+        # Built once; smoke and memgate pick it up through DEVDOCK_PROBE.
+        run: |
+          swiftc -O scripts/memgate/probe.swift -o "$RUNNER_TEMP/probe"
+          echo "DEVDOCK_PROBE=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
       - name: UI smoke
         run: python3 -E -s -B scripts/memgate/smoke.py --bin src-tauri/target/release/devdock --res .
       - name: Measure memory

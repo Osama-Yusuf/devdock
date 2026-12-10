@@ -394,3 +394,26 @@ test('hiding a selected job drops it: select 3, hide 1, bulk acts on 2', async (
     assert.deepEqual(asked.ids, ['a', 'c']);
   } finally { for (const k of ['localStorage', 'DevDock', 'confirmDialog', 'sourceAction', 'showToast']) delete globalThis[k]; }
 });
+
+test('bulk Hide hides any picked job, app ones too, and never calls the server', async () => {
+  const store = {};
+  globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
+  globalThis.DevDock = { tab: 'other', sourceData: { jobs: { jobs: [
+    { id: 'a', kind: 'launchd', label: 'com.me.a', name: 'A', path: '/Users/x/Library/LaunchAgents/com.me.a.plist' },
+    { id: 's', kind: 'launchd', label: 'com.apple.s', name: 'S', app: true, path: '/System/Library/LaunchAgents/com.apple.s.plist' },
+  ] } } };
+  let called = false;
+  globalThis.sourceAction = async () => { called = true; };
+  try {
+    const { pick, bulk } = require('../public/js/views/jobs.js');
+    const { hidden } = require('../public/js/rowmenu.js');
+    hidden.showAll('jobs');
+    const only = bulk([pick('s')]);
+    assert.deepEqual(only.map(a => a.label), ['Hide']);
+    await bulk(['a', 's'].map(pick)).find(a => a.label === 'Hide').run();
+    assert.equal(called, false);
+    assert.ok(hidden.has('jobs', 'com.me.a') && hidden.has('jobs', 'com.apple.s'));
+    assert.equal(pick('a'), false);
+    hidden.showAll('jobs');
+  } finally { for (const k of ['localStorage', 'DevDock', 'sourceAction']) delete globalThis[k]; }
+});

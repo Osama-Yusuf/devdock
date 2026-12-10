@@ -42,6 +42,8 @@
       write(tab, m);
       redraw();
     },
+    // many at once: { key: label }, one write, one render
+    hideAll(tab, add) { write(tab, { ...hidden.map(tab), ...add }); redraw(); },
     // one write, one render
     showAll(tab, prefix = '') {
       write(tab, Object.fromEntries(Object.entries(hidden.map(tab)).filter(([k]) => !k.startsWith(prefix))));

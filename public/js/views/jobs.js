@@ -1044,7 +1044,9 @@
     const sel = items.map(i => i.raw).filter(editable), own = sel.filter(j => !j.app);
     const mine = own.length ? own : sel, skipped = sel.length - mine.length;
     const note = skipped ? ` Applies to ${mine.length} of your jobs · ${plural(skipped, 'app job')} skipped.` : '';
-    if (!mine.length) return [];
+    // Hide is view-only (localStorage), so it takes any job, app and system ones too
+    const hide = { label: 'Hide', title: 'Hide from this list. Nothing changes in launchd or cron', run: () => hidden.hideAll('jobs', Object.fromEntries(items.map(i => [hideKey(i.raw), i.raw.name || i.raw.label]))) };
+    if (!mine.length) return [hide];
     const run = (op, verb) => async () => {
       if (!await confirmAct(op, mine, note)) return false;
       const r = await sourceAction('jobs', 'bulk', { op, ids: mine.map(j => j.id) });
@@ -1057,6 +1059,7 @@
     const acts = [
       mine.some(j => j.loaded === false) && { label: 'Enable', run: run('enable', 'Enable') },
       mine.some(j => j.loaded !== false) && { label: 'Disable', run: run('disable', 'Disable') },
+      hide,
       { label: 'Delete', danger: true, run: run('delete', 'Delete') },
     ].filter(Boolean);
     acts.note = `Applies to ${mine.length} of your jobs`;

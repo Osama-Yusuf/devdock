@@ -235,9 +235,15 @@ struct Live {
 
 // Public half of the agent release key (agent/install-agent.sh RELEASE_KEY, raw Ed25519).
 const AGENT_RELEASE_KEY: &str = "8OsF35ZXs2TgwqZ/YYrV+qP9IsJgQrTOUc6DjwwpSBs=";
-static BAD_SIG_LOGGED: std::sync::Once = std::sync::Once::new();
+static MANIFEST_LOGGED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Same check as the agent's verifyManifest: base64 Ed25519 over the exact manifest bytes.
+// Logs each distinct reason (network, or bad signature per manifest hash) once.
+fn log_manifest_once(key: String, msg: &str) {
+    if MANIFEST_LOGGED.lock().unwrap().get_or_insert_with(HashSet::new).insert(key) { eprintln!("{msg}: hiding agent updates"); }
+}
+
+/// Signature check only (expiry is checked in AgentReleaseCache::store), same as the
+/// agent's verifyManifest: base64 Ed25519 over the exact manifest bytes.
 fn verified_manifest(body: &[u8], sig: &[u8], key_b64: &str) -> Option<Value> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let key = b64.decode(key_b64).ok()?;
@@ -505,17 +511,26 @@ impl Machines {
             let http = c.http.clone();
             tokio::spawn(async move {
                 const URL: &str = "https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json";
-                let get = |url: String| { let http = http.clone(); async move {
-                    http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()
+                // Caps match the agent's fetch limits.
+                let get = |url: String, cap: usize| { let http = http.clone(); async move {
+                    let b = http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+                    (b.len() <= cap).then_some(b)
                 } };
-                let manifest = match get(URL.into()).await {
-                    None => None,
-                    Some(body) => {
-                        let m = get(format!("{URL}.sig")).await.and_then(|sig| verified_manifest(&body, &sig, AGENT_RELEASE_KEY));
-                        if m.is_none() { BAD_SIG_LOGGED.call_once(|| eprintln!("agent-manifest.json signature missing or invalid: hiding agent updates")); }
-                        m
+                let fetch = || async { tokio::join!(get(URL.into(), 1 << 20), get(format!("{URL}.sig"), 4096)) };
+                let mut manifest = None;
+                for attempt in 0..2 {
+                    match fetch().await {
+                        (Some(body), Some(sig)) => {
+                            manifest = verified_manifest(&body, &sig, AGENT_RELEASE_KEY);
+                            if manifest.is_some() { break; }
+                            // A release mid-upload can serve a new manifest with an old sig: retry once.
+                            if attempt == 0 { tokio::time::sleep(Duration::from_secs(10)).await; continue; }
+                            log_manifest_once(format!("sig {:x}", Sha256::digest(&body)), "agent-manifest.json signature is invalid");
+                        }
+                        _ => log_manifest_once("network".into(), "agent-manifest.json or its .sig could not be fetched"),
                     }
-                };
+                    break;
+                }
                 cache.lock().unwrap().store(manifest, now_ms());
             });
         }
@@ -1207,6 +1222,15 @@ mod tests {
         assert!(verified_manifest(tampered, sig.as_bytes(), &key).is_none());
         assert!(verified_manifest(body, b"", &key).is_none());
         assert!(verified_manifest(body, sig.as_bytes(), AGENT_RELEASE_KEY).is_none());
+    }
+
+    #[test]
+    fn embedded_agent_key_matches_install_script() {
+        let script = include_str!("../../../agent/install-agent.sh");
+        let line = script.lines().find_map(|l| l.strip_prefix("RELEASE_KEY=\"ssh-ed25519 ")).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let blob = b64.decode(line.trim_end_matches('"')).unwrap();
+        assert_eq!(b64.encode(&blob[blob.len() - 32..]), AGENT_RELEASE_KEY);
     }
 
     #[test]

@@ -234,7 +234,7 @@
   function tone(node, hue, depth) {
     const dk = dark();
     if (node.v === 'hidden') return dk ? [216, 14, 22] : [214, 16, 82];
-    if (node.v === 'system' || node.v === 'swap') return dk ? [216, 16, 30] : [214, 16, 72];
+    if (node.v === 'system' || node.v === 'swap' || node.v === 'pooled') return dk ? [216, 16, 30] : [214, 16, 72];
     if (node.rest != null) return dk ? [216, 12, 19] : [214, 14, 88];
     if (!node.d) return dk ? [hue, 24, 33 - depth * 2] : [hue, 22, 76]; // files: their folder's hue, quietened
     return dk ? [hue, 74 - depth * 9, 58 - depth * 5] : [hue, 70 - depth * 8, 56 + depth * 6];
@@ -917,7 +917,7 @@
     const max = Math.max(1, ...top.map(s => s.node.s));
     view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
-      const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
+      const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.v === 'pooled' ? 'Hard links and clones that folders in here share: counted once, here' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S(), n.v)) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
         <i class="st-sw" style="background:${s.fill}"></i><span class="st-row-main"><span class="st-row-name">${esc(n.n)}</span><span class="st-row-sub">${sub}</span></span>
         <b class="st-row-size">${approx(n.s, n.v)}</b><span>${hiddenOpen ? '▴' : '▾'}</span></button>`;

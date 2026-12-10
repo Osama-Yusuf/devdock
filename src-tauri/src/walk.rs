@@ -39,8 +39,13 @@ pub struct Node {
     /// (they have names elsewhere too): `size` is what deleting this folder frees, and
     /// `size + shared` is what it holds
     pub shared: u64,
-    /// big hard links and clones in this folder that count in a folder above, so not in `big`
+    /// every big hard link and clone in this folder (also in `big` when it counts here)
     pub linked: Vec<(Box<str>, u64)>,
+    /// bytes counted here that no file directly in here accounts for: hard links and clones
+    /// whose names are in several folders under this one. On the top folder, also those with
+    /// names outside the walk, which `shared` then repeats: the top's `size` holds them, but
+    /// deleting everything walked wouldn't free them
+    pub pooled: u64,
 }
 
 #[derive(Default)]
@@ -65,11 +70,14 @@ impl Tree {
         if p.is_empty() { p.push('/'); }
         p
     }
-    /// A folder's size, or a big file's (files are kept only under their folder)
+    /// What deleting a folder or a big file frees (files are kept only under their folder)
     pub fn size(&self, path: &str) -> Option<u64> {
         if let Some(i) = self.find(path) { return Some(self.nodes[i as usize].size); }
         let (dir, name) = path.rsplit_once('/')?;
-        self.nodes[self.find(dir)? as usize].big.iter().find(|(n, _)| &**n == name).map(|b| b.1)
+        let n = &self.nodes[self.find(dir)? as usize];
+        // a hard link or clone: another name keeps its blocks, so trashing it frees nothing
+        if n.linked.iter().any(|(l, _)| &**l == name) { return Some(0); }
+        n.big.iter().find(|(l, _)| &**l == name).map(|b| b.1)
     }
     /// The node at a path, by walking names
     pub fn find(&self, path: &str) -> Option<u32> {
@@ -84,21 +92,21 @@ impl Tree {
 }
 
 /// A saved scan, so a restart doesn't mean a rescan. Plain little-endian fields, no new dependency.
-/// 3 and 4 (with skipped folders) added shared bytes: an older map is scanned again
-const MAGIC: &[u8; 6] = b"DDMAP3";
+/// 5 and 6 (with skipped folders) added shared bytes: an older map is scanned again
+const MAGIC: &[u8; 6] = b"DDMAP5";
 impl Tree {
     pub fn save(&self, path: &std::path::Path, meta: [i64; 3]) -> std::io::Result<()> {
         use std::io::Write;
         let tmp = path.with_extension("tmp");
         let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         let s = |w: &mut std::io::BufWriter<std::fs::File>, t: &str| -> std::io::Result<()> { w.write_all(&(t.len() as u32).to_le_bytes())?; w.write_all(t.as_bytes()) };
-        w.write_all(if self.denied.is_some() { b"DDMAP4" } else { MAGIC })?;
+        w.write_all(if self.denied.is_some() { b"DDMAP6" } else { MAGIC })?;
         for m in meta { w.write_all(&m.to_le_bytes())?; }
         s(&mut w, &self.show)?;
         w.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
         for n in &self.nodes {
             s(&mut w, &n.name)?;
-            for v in [n.parent as u64, n.size, n.files, n.markers as u64, n.mtime as u64, n.newest as u64, n.closed as u64 | (n.folded as u64) << 1, n.shared] { w.write_all(&v.to_le_bytes())?; }
+            for v in [n.parent as u64, n.size, n.files, n.markers as u64, n.mtime as u64, n.newest as u64, n.closed as u64 | (n.folded as u64) << 1, n.shared, n.pooled] { w.write_all(&v.to_le_bytes())?; }
             w.write_all(&(n.kids.len() as u32).to_le_bytes())?;
             for k in &n.kids { w.write_all(&k.to_le_bytes())?; }
             for list in [&n.big, &n.linked] {
@@ -119,18 +127,18 @@ impl Tree {
         let f = std::fs::File::open(path).ok()?;
         let file_len = f.metadata().ok()?.len() as usize;
         let mut r = Rd { f, left: file_len, b: Vec::new(), at: 0 };
-        let has_denied = match r.take(6)? { b"DDMAP4" => true, b"DDMAP3" => false, _ => return None };
+        let has_denied = match r.take(6)? { b"DDMAP6" => true, b"DDMAP5" => false, _ => return None };
         let meta = [r.u64()? as i64, r.u64()? as i64, r.u64()? as i64];
         let show = r.str()?;
         let len = r.u32()? as usize;
         let mut nodes = Vec::with_capacity(len.min(file_len / 60));
         for _ in 0..len {
             let name = r.str()?.into();
-            let v: Vec<u64> = (0..8).map(|_| r.u64()).collect::<Option<_>>()?;
+            let v: Vec<u64> = (0..9).map(|_| r.u64()).collect::<Option<_>>()?;
             let kids = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
             let mut list = || (0..r.u32()?).map(|_| Some((r.str()?.into(), r.u64()?))).collect::<Option<Vec<_>>>();
             let (big, linked) = (list()?, list()?);
-            nodes.push(Node { name, parent: v[0] as u32, size: v[1], files: v[2], markers: v[3] as u16, mtime: v[4] as i64, newest: v[5] as i64, closed: v[6] & 1 != 0, folded: v[6] & 2 != 0, shared: v[7], kids, big, linked });
+            nodes.push(Node { name, parent: v[0] as u32, size: v[1], files: v[2], markers: v[3] as u16, mtime: v[4] as i64, newest: v[5] as i64, closed: v[6] & 1 != 0, folded: v[6] & 2 != 0, shared: v[7], pooled: v[8], kids, big, linked });
         }
         // a walk adds every folder after its parent, so parents point back and kids forward:
         // a damaged file can't send find() off the end or path() round a loop
@@ -261,46 +269,67 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
     }
 }
 
-/// A folder's hard links and clones, noted for place_shared. Progress counts each file's first
-/// name, as it always has.
+/// A folder's hard links and clones, noted for place_shared. Progress counts each file once, at
+/// the first name met; a hard link that's also a clone counts its blocks once with the clone.
 fn add_shared(sh: &Shared, id: u32, shared: Vec<Pending>, prog: &Progress) {
     if shared.is_empty() { return; }
     let mut s = sh.shared.lock().unwrap();
     let s = &mut *s;
-    for (link, clone, nlink, name, alloc) in shared {
+    for Pending { link, clone, nlink, big, alloc } in shared {
         let (map, key) = match link { Some(k) => (&mut s.links, k), None => (&mut s.clones, clone) };
         let next = s.info.len() as u32;
-        let i = *map.entry(key).or_insert(next);
-        if i != next {
+        let file = *map.entry(key).or_insert(next);
+        if file != next {
             // names seen, and a folder noted once however many of its names it has in a row
-            let x = &mut s.info[i as usize];
-            x.2 += 1;
-            if x.3 != id { x.3 = id; s.note(i, id); }
+            let x = &mut s.info[file as usize];
+            x.seen += 1;
+            if x.last != id { x.last = id; s.note(file, id); }
         } else {
-            s.info.push((alloc, if link.is_some() { nlink } else { 0 }, 1, id));
-            s.note(i, id);
+            s.info.push(Info { alloc, nlink: if link.is_some() { nlink } else { 0 }, seen: 1, last: id });
+            s.note(file, id);
             prog.files.fetch_add(link.is_some() as u64, Ordering::Relaxed);
-            prog.bytes.fetch_add(alloc, Ordering::Relaxed);
-            if link.is_some() && clone != 0 { s.link_clones.push((i, clone)); }
+            let counted = match link {
+                Some(_) if clone != 0 => { s.link_clones.push((file, clone)); s.clones.contains_key(&clone) || !s.link_clone_ids.insert(clone) }
+                Some(_) => false,
+                None => s.link_clone_ids.contains(&clone),
+            };
+            if !counted { prog.bytes.fetch_add(alloc, Ordering::Relaxed); }
         }
-        if let Some(name) = name { s.big.push((i, id, name)); }
+        if let Some(name) = big { s.big.push(BigName { file, folder: id, name }); }
     }
 }
+
+/// One name met in a folder, before place_shared knows where it counts
+struct Pending {
+    /// its hard link's inode (a walk stays on one volume, so inodes don't repeat)
+    link: Option<u64>,
+    /// its clone id when it shares all its blocks, else 0
+    clone: u64,
+    nlink: u32,
+    /// its name, when it's big enough to list
+    big: Option<Box<str>>,
+    alloc: u64,
+}
+
+/// A hard link or clone: size on disk, link count (0 for a clone), names seen, the folder of the last one
+struct Info { alloc: u64, nlink: u32, seen: u32, last: u32 }
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct BigName { file: u32, folder: u32, name: Box<str> }
 
 /// Every hard link and clone the walk met, by a dense index into `info`
 #[derive(Default)]
 struct Names {
     links: HashMap<u64, u32>,
     clones: HashMap<u64, u32>,
-    /// size on disk, link count (0 for a clone), names seen, the folder of the last one
-    info: Vec<(u64, u32, u32, u32)>,
+    info: Vec<Info>,
     /// (file, folder) for the folders its names are in (a folder may repeat), in fixed-size
     /// chunks: a disk can have millions, and one growing Vec would briefly hold them twice
     names: Vec<Vec<(u32, u32)>>,
-    /// a hard link whose blocks are also a clone's
+    /// a hard link whose blocks are also a clone's, and those clone ids (for progress)
     link_clones: Vec<(u32, u64)>,
-    /// (file, folder, name) for every big name
-    big: Vec<(u32, u32, Box<str>)>,
+    link_clone_ids: HashSet<u64>,
+    big: Vec<BigName>,
 }
 
 impl Names {
@@ -334,7 +363,7 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
         at[i] = if at[i] == u32::MAX { f } else { common(nodes, at[i], f) };
     }
     for (i, a) in at.iter_mut().enumerate() {
-        let (_, nlink, seen, _) = s.info[i];
+        let Info { nlink, seen, .. } = s.info[i];
         if seen < nlink { *a = 0; }
         // a hard link is one file wherever its names are
         if nlink > 0 { nodes[*a as usize].files += 1; }
@@ -347,7 +376,7 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
         at[g as usize] = common(nodes, at[g as usize], at[i as usize]);
     }
     drop((s.links, s.clones));
-    for (g, a) in at.iter().enumerate() { if group[g] == g as u32 { nodes[*a as usize].size += s.info[g].0; } }
+    for (g, a) in at.iter().enumerate() { if group[g] == g as u32 { nodes[*a as usize].size += s.info[g].alloc; } }
     // folders between a name and where it counts hold the bytes without freeing them
     // each group's folders side by side (a counting sort: 4 bytes a name, then the chunks go)
     let mut start = vec![0u32; s.info.len() + 1];
@@ -361,10 +390,18 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
         fill[g] += 1;
     }
     drop((s.names, fill));
+    // a hard link with names the walk didn't see: held at the top, freed by nothing walked
+    let mut outside = vec![false; s.info.len()];
+    for (i, x) in s.info.iter().enumerate() { if x.seen < x.nlink { outside[group[i] as usize] = true; } }
     let mut stamp = vec![u32::MAX; nodes.len()];
     for g in 0..s.info.len() {
-        let (top, alloc) = (at[g], s.info[g].0);
-        for &f in &folders[start[g] as usize..start[g + 1] as usize] {
+        let (top, alloc) = (at[g], s.info[g].alloc);
+        let mine = &folders[start[g] as usize..start[g + 1] as usize];
+        if mine.is_empty() { continue; } // a hard link counted with its clone's group
+        // counted here, but not as a file of this folder: a slice of its own on the map
+        if mine.iter().any(|f| *f != top) { nodes[top as usize].pooled += alloc; }
+        if outside[g] { nodes[0].shared += alloc; }
+        for &f in mine {
             let mut x = f;
             while x != top && stamp[x as usize] != g as u32 {
                 nodes[x as usize].shared += alloc;
@@ -373,17 +410,19 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
             }
         }
     }
-    // big ones by name: in `big` where they count, in `linked` where they only sit; one name per folder
-    let mut big: Vec<(u32, u32, Box<str>)> = s.big.into_iter().map(|(i, f, n)| (group[i as usize], f, n)).collect();
+    // big ones by name: all in `linked` (the duplicate finder's sign that trashing one may free
+    // nothing), and also in `big` where they count; one name per file and folder
+    let mut big: Vec<BigName> = s.big.into_iter().map(|b| BigName { file: group[b.file as usize], ..b }).collect();
     big.sort_unstable();
-    big.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
+    big.dedup_by(|a, b| (a.file, a.folder) == (b.file, b.folder));
     let mut grew = HashSet::new();
-    for (g, f, name) in big {
-        let n = &mut nodes[f as usize];
+    for BigName { file, folder, name } in big {
+        let n = &mut nodes[folder as usize];
         if n.folded { continue; }
-        let alloc = s.info[g as usize].0;
-        if at[g as usize] == f { n.big.push((name, alloc)); } else { n.linked.push((name, alloc)); }
-        grew.insert(f);
+        let alloc = s.info[file as usize].alloc;
+        if at[file as usize] == folder { n.big.push((name.clone(), alloc)); }
+        n.linked.push((name, alloc));
+        grew.insert(folder);
     }
     for f in grew {
         let n = &mut nodes[f as usize];
@@ -397,10 +436,6 @@ fn fold(name: &str) -> bool {
     matches!(name, "node_modules" | ".git" | ".venv" | "venv" | "__pycache__" | ".next" | ".nuxt" | ".turbo" | ".gradle" | "Pods" | ".build" | "site-packages")
         || [".app", ".framework", ".xcarchive", ".simruntime", ".photoslibrary", ".bundle", ".plugin"].iter().any(|e| name.ends_with(e))
 }
-
-/// one name met in a folder: its hard link's inode (a walk stays on one volume, so inodes don't
-/// repeat), its clone id (0 if none), link count, its name if it's big enough to list, size on disk
-type Pending = (Option<u64>, u64, u32, Option<Box<str>>, u64);
 
 /// Biggest first, then by name, so ties list the same way every run
 fn by_size(a: &(Box<str>, u64), b: &(Box<str>, u64)) -> std::cmp::Ordering { b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)) }
@@ -513,12 +548,12 @@ fn parse(e: &[u8], dev: i32, d: &mut Dir) -> Option<()> {
         VDIR => d.dirs.push((name(), mtime, !mounted && edev == dev && flags & SF_DATALESS == 0)),
         VREG => {
             let clone = if xflags & EF_SHARES_ALL_BLOCKS != 0 { clone } else { 0 };
-            // shared blocks are placed once the folder's node is locked: see add_shared
+            // where shared blocks count is settled after the walk: see add_shared and place_shared
             if links > 1 || clone != 0 {
                 let big = (alloc >= BIG).then(|| name().into());
                 let link = (links > 1).then_some(ino);
                 if link.is_none() { d.files += 1; }
-                d.shared.push((link, clone, links, big, alloc));
+                d.shared.push(Pending { link, clone, nlink: links, big, alloc });
                 return Some(());
             }
             d.files += 1;
@@ -680,7 +715,11 @@ mod links {
         let in_a: u64 = (0..40u64).filter(|i| (i + 1) % 3 != 0).map(|i| if i % 5 == 0 { 2 << 20 } else { 8192 }).sum();
         assert_eq!(n("a").shared, in_a + if cloned { 10 * (2 << 20) } else { 0 });
         assert_eq!((n("solo").shared, n("nest/q").shared, n("nest").shared), (2 * mb, 3 * mb, 0));
-        assert_eq!(first.nodes[0].shared, 0, "the top holds what it counts");
+        assert_eq!(first.nodes[0].shared, 2 * mb, "the top holds solo/s, but its other name is outside: nothing walked frees it");
+        // counted in a folder, but no file directly in it: a slice of its own on the map
+        assert_eq!((n("nest").pooled, n("pair").pooled, n("nest/q").pooled), (3 * mb, 0, 0));
+        assert!(first.nodes[0].pooled >= 2 * mb + 8 * (2 << 20), "{}", first.nodes[0].pooled);
+        assert_eq!((n("pair").big.len(), n("pair").linked.len()), (1, 1), "listed once, and known to be shared");
         // big names are kept where they sit, for the duplicate finder
         assert!(n("a").linked.iter().any(|b| &*b.0 == "f0") && n("solo").linked.len() == 1 && n("nest/q").linked.len() == 1);
         // every file still counted once in the total

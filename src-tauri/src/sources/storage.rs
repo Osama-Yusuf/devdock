@@ -156,7 +156,7 @@ pub enum How { Delete, Trash, Command(Vec<String>) }
 
 impl Item {
     fn require_rescan(&mut self) {
-        self.size = 0;
+        (self.size, self.shared) = (0, 0);
         self.blocked = Some("Scan again to measure what remains".into());
     }
 
@@ -370,7 +370,7 @@ impl Storage {
                 if p["start"] == true { self.tree(c).await; self.find_dupes()?; }
                 let (running, at, groups) = &*self.dupes.lock().unwrap();
                 Ok(json!({ "running": running, "at": at, "done": self.dprog.done.load(Ordering::Relaxed), "total": self.dprog.total.load(Ordering::Relaxed),
-                    "groups": groups.iter().map(|g| json!({ "id": g.id, "size": g.size, "files": g.files.iter().map(|f| json!({ "path": f.0, "mtime": f.1 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
+                    "groups": groups.iter().map(|g| json!({ "id": g.id, "size": g.size, "files": g.files.iter().map(|f| json!({ "path": f.0, "mtime": f.1, "shared": f.2 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
             }
             "dupesReveal" => {
                 let path = p.str_of("path");
@@ -646,7 +646,11 @@ impl Storage {
             for path in &picks {
                 let Some(g) = groups.iter().find(|g| g.files.iter().any(|f| &f.0 == path)) else { failed.push(json!({ "path": path, "error": "Not in the last search" })); continue };
                 let keep = g.files.iter().find(|f| !picks.contains(&f.0) && same(&f.0, g));
-                let r = if keep.is_none() { Err("Its other copies are gone or changed: this is the last one".to_string()) }
+                // another name or clone of it would keep its blocks: trashing it frees nothing
+                let shared = g.files.iter().any(|f| &f.0 == path && f.2) || std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
+                    || crate::walk::shared_clone(path).is_some();
+                let r = if shared { Err("Another copy shares its space on disk, so trashing it frees nothing".to_string()) }
+                    else if keep.is_none() { Err("Its other copies are gone or changed: this is the last one".to_string()) }
                     else if !twin(path, &keep.unwrap().0, g) { Err("Not the same bytes as the copy that stays: it changed since the search".to_string()) }
                     else { safe(path, &c.data).and_then(|p| trash(&p)) };
                 match r {
@@ -739,28 +743,48 @@ impl Storage {
         let mut st = self.st.lock().unwrap();
         st.items.retain(|i| i.path.as_deref().is_none_or(|p| p != path && !p.starts_with(&format!("{path}/"))));
         st.disk = None;
+        let at = st.at;
         let Some(t) = st.tree.as_mut() else { return };
         let t = Arc::make_mut(t);
+        // what it held without freeing: hard links and clones with names elsewhere
+        let mut held = 0;
         if let Some(i) = t.find(path) {
             let mut up = t.nodes[i as usize].parent;
+            held = t.nodes[i as usize].shared;
             let p = up;
             t.nodes[p as usize].kids.retain(|k| *k != i);
             loop {
                 let n = &mut t.nodes[up as usize];
                 n.size = n.size.saturating_sub(size);
+                n.shared = n.shared.saturating_sub(held);
                 if up == 0 { break; }
                 up = n.parent;
             }
         } else if let Some((dir, file)) = path.rsplit_once('/') {
             if let Some(i) = t.find(dir) {
-                t.nodes[i as usize].big.retain(|(n, _)| &**n != file);
+                let n = &mut t.nodes[i as usize];
+                // counted in a folder above (not in `big`): held here, its other names elsewhere
+                let above = !n.big.iter().any(|(l, _)| &**l == file);
+                held = n.linked.iter().find(|(l, _)| &**l == file && above).map(|l| l.1).unwrap_or(0);
+                n.big.retain(|(n, _)| &**n != file);
+                n.linked.retain(|(n, _)| &**n != file);
                 let mut up = i;
                 loop {
                     let n = &mut t.nodes[up as usize];
                     n.size = n.size.saturating_sub(size);
+                    n.shared = n.shared.saturating_sub(held);
                     if up == 0 { break; }
                     up = n.parent;
                 }
+            }
+        }
+        // Its partners elsewhere may now be the only names left, so what any shared item frees may
+        // have grown, and which ones is only known from a scan: until then they say so
+        if held > 0 {
+            let data = crate::state::ctx().data.clone();
+            for item in st.items.iter_mut().filter(|i| i.shared > 0) {
+                item.require_rescan();
+                let _ = save_rescan_mark(&data, &item.id, at);
             }
         }
     }
@@ -958,9 +982,17 @@ impl Storage {
         items.extend(derived);
         items.extend(sims);
         items.extend(dock);
-        items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+        settle(&mut items);
         items.sort_by(|a, b| b.size.cmp(&a.size));
         items
+    }
+}
+
+/// Listed by what an item holds, so shared ones stay; picked only if cleaning it frees enough
+fn settle(items: &mut Vec<Item>) {
+    items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+    for i in items.iter_mut() {
+        if i.size < MIN_ITEM && (i.shared > 0 || !matches!(i.how, How::Command(_))) { i.pick = false; }
     }
 }
 
@@ -989,7 +1021,9 @@ fn kids(t: &Tree, n: &Node, depth: usize, whole: u64) -> Value {
         let mut v = node(c);
         if c.size > tiny && (!c.kids.is_empty() || !c.big.is_empty()) { v["kids"] = kids(t, c, depth - 1, whole); }
         (c.size, v)
-    }).chain(n.big.iter().map(|(name, s)| (*s, json!({ "n": &**name, "s": s })))).collect();
+    }).chain(n.big.iter().map(|(name, s)| (*s, json!({ "n": &**name, "s": s }))))
+        // hard links and clones counted here because their names are in several folders below
+        .chain((n.pooled > 0).then(|| (n.pooled, json!({ "n": "Shared by folders in here", "s": n.pooled, "v": "pooled" })))).collect();
     let listed: u64 = all.iter().map(|x| x.0).sum();
     let own = n.size.saturating_sub(listed);
     all.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1217,14 +1251,29 @@ async fn simulators(t: &Tree, h: &str) -> Vec<Item> {
     let o = run("/usr/bin/xcrun", &["simctl", "list", "devices", "unavailable", "-j"], Duration::from_secs(20)).await;
     let v: Value = serde_json::from_str(&o.stdout).unwrap_or_default();
     let udids: Vec<String> = v["devices"].as_object().map(|m| m.values().flat_map(|a| a.as_array().cloned().unwrap_or_default()).filter_map(|d| d["udid"].as_str().map(String::from)).collect()).unwrap_or_default();
-    let nodes: Vec<&crate::walk::Node> = udids.iter().filter_map(|u| t.find(&format!("{h}/Library/Developer/CoreSimulator/Devices/{u}")).map(|i| &t.nodes[i as usize])).collect();
-    let (size, shared) = (nodes.iter().map(|n| n.size).sum(), nodes.iter().map(|n| n.shared).sum());
     if udids.is_empty() { return vec![]; }
+    let (size, shared) = sims_free(t, h, &udids).await;
     vec![Item {
         id: "xcode:unavailable".into(), group: "xcode", title: format!("{} simulators with no runtime", udids.len()), path: None, size, shared,
         how: How::Command(vec!["xcrun".into(), "simctl".into(), "delete".into(), "unavailable".into()]),
         after: "Only simulators Xcode can't run any more are removed".into(), pick: true, age: None, blocked: None,
     }]
+}
+
+/// What deleting these devices together frees, and what they hold beyond that. One device's
+/// `size` misses blocks shared only with another one going too, and adding up their `shared`
+/// counts a block once per device: so the devices are walked again as one, the rest left out.
+async fn sims_free(t: &Tree, h: &str, udids: &[String]) -> (u64, u64) {
+    let base = format!("{h}/Library/Developer/CoreSimulator/Devices");
+    let Some(bi) = t.find(&base) else { return (0, 0) };
+    let skip: Vec<String> = t.nodes[bi as usize].kids.iter().map(|k| &*t.nodes[*k as usize].name).filter(|n| !udids.iter().any(|u| u == n)).map(|n| format!("{base}/{n}")).collect();
+    let mine: Vec<String> = udids.iter().map(|u| format!("{base}/{u}")).collect();
+    let Ok(w) = tokio::task::spawn_blocking(move || walk::walk(&base, &skip, &Progress::default())).await else { return (0, 0) };
+    // all they hold: each device's own, plus what's shared between them (counted at the top);
+    // of that, hard links with names elsewhere aren't freed (the top's `shared`)
+    let held = mine.iter().filter_map(|p| w.find(p)).map(|i| w.nodes[i as usize].size).sum::<u64>() + w.nodes[0].pooled;
+    let kept = w.nodes[0].shared.min(held);
+    (held - kept, kept)
 }
 
 /// What Docker could give back: images no container uses and the build cache
@@ -1701,12 +1750,38 @@ mod tests {
         let tree = walk::walk(&t.to_string_lossy(), &[], &Progress::default());
         let hs = h.to_string_lossy().into_owned();
         let mut items = findings(&tree, &hs, now_ms(), &[], |_| true);
-        items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+        settle(&mut items);
         let ids: std::collections::BTreeSet<String> = items.iter().map(|i| i.id.clone()).collect();
         // every item any thread order could have listed before: the store and each node_modules
         let want: std::collections::BTreeSet<String> = projects.iter().map(|p| format!("{hs}/{p}/node_modules")).chain(["cache:pnpm".to_string()]).collect();
         assert_eq!(ids, want);
         for i in &items { assert_eq!((i.size, i.shared), (0, 25 << 20), "{}: held elsewhere too, frees nothing", i.id); }
+        // listed, never picked: cleaning them frees nothing
+        assert!(items.iter().all(|i| !i.pick), "{items:?}");
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// Unavailable simulators deleted together free what they share with each other, not what
+    /// they share with a device that stays
+    #[tokio::test]
+    async fn simulators_free_what_they_share_only_with_each_other() {
+        let t = std::env::temp_dir().join(format!("devdock-sims-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let h = t.join("home");
+        let d = h.join("Library/Developer/CoreSimulator/Devices");
+        for u in ["OLD1", "OLD2", "KEEP"] { fs::create_dir_all(d.join(u).join("data")).unwrap(); }
+        let mb = 1u64 << 20;
+        fs::write(d.join("OLD1/data/own"), vec![1u8; 3 << 20]).unwrap();
+        fs::write(d.join("OLD1/data/pair"), vec![2u8; 5 << 20]).unwrap();
+        fs::hard_link(d.join("OLD1/data/pair"), d.join("OLD2/data/pair")).unwrap();
+        fs::write(d.join("OLD2/data/kept"), vec![3u8; 7 << 20]).unwrap();
+        fs::hard_link(d.join("OLD2/data/kept"), d.join("KEEP/data/kept")).unwrap();
+        let tree = walk::walk(&t.to_string_lossy(), &[], &Progress::default());
+        let hs = h.to_string_lossy().into_owned();
+        let (frees, shared) = sims_free(&tree, &hs, &["OLD1".into(), "OLD2".into()]).await;
+        let near = |x: u64, want: u64| (want..want + 64 * 1024).contains(&x);
+        assert!(near(frees, 8 * mb), "own + the pair both hold: {frees}");
+        assert!(near(shared, 7 * mb), "kept by a device that stays: {shared}");
         fs::remove_dir_all(&t).unwrap();
     }
 

@@ -18,14 +18,17 @@ const PACKAGES: [&str; 16] = [".app", ".photoslibrary", ".bundle", ".framework",
     ".band", ".imovielibrary", ".tvlibrary", ".musiclibrary", ".photolibrary", ".pkg", ".lrlibrary"];
 
 #[derive(Debug, Clone)]
-pub struct Group { pub id: String, pub size: u64, pub files: Vec<(String, i64)> }
+/// files: path, modified, shared (a hard link or a clone whose blocks another copy holds:
+/// trashing it frees nothing, so it's only ever the copy kept)
+pub struct Group { pub id: String, pub size: u64, pub files: Vec<(String, i64, bool)> }
 
 #[derive(Default)]
 pub struct Prog { pub done: AtomicU64, pub total: AtomicU64 }
 
 /// Your files only: under home, not in ~/Library, hidden folders, packages or projects (a repo's
 /// files are its own, and git brings them back anyway)
-pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
+/// Each with whether the walk saw it shared (None: read from disk, so not known yet)
+pub fn candidates(t: &Tree, home: &str) -> Vec<(String, Option<bool>)> {
     let lib = format!("{home}/Library/");
     let mut out = vec![];
     // a folder is left out with everything under it, so one pass from the root in index order
@@ -44,9 +47,12 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
             && !format!("{p}/").starts_with(&lib);
         if !ok[i] { continue; }
         // the scan keeps a folder's 24 biggest files: a full folder may have more worth a look
-        // big hard links and clones counted in a folder above are listed apart, under `linked`
-        let names: Vec<String> = if n.big.len() >= 24 { list(&p) } else { n.big.iter().chain(&n.linked).map(|b| b.0.to_string()).collect() };
-        out.extend(names.into_iter().filter(|f| !f.starts_with('.') && !hashed(f)).map(|f| format!("{p}/{f}")));
+        // `linked` names the big hard links and clones, whether or not they count in `big`
+        let names: Vec<(String, Option<bool>)> = if n.big.len() >= 24 || n.linked.len() >= 24 { list(&p).into_iter().map(|f| (f, None)).collect() } else {
+            let shared = |f: &str| n.linked.iter().any(|l| &*l.0 == f);
+            n.big.iter().filter(|b| !shared(&b.0)).map(|b| (b.0.to_string(), Some(false))).chain(n.linked.iter().map(|b| (b.0.to_string(), Some(true)))).collect()
+        };
+        out.extend(names.into_iter().filter(|f| !f.0.starts_with('.') && !hashed(&f.0)).map(|(f, s)| (format!("{p}/{f}"), s)));
     }
     out
 }
@@ -114,40 +120,47 @@ pub fn hash(p: &Path, limit: u64) -> Option<[u8; 32]> {
     Some(h.finalize().into())
 }
 
-/// Same bytes, biggest waste first. A path that's a second name for a file already seen
-/// (hard link) or an APFS clone sharing all its blocks with one already seen is dropped:
-/// trashing it frees nothing.
-pub fn find(paths: Vec<String>, prog: &Prog) -> Vec<Group> {
-    let mut by_size: HashMap<u64, Vec<(String, i64)>> = HashMap::new();
-    let (mut seen, mut clones) = (std::collections::HashSet::new(), std::collections::HashSet::new());
-    for p in paths {
+/// Same bytes, biggest waste first. A second name for a file already seen (hard link) is
+/// dropped. A hard link or a clone sharing all its blocks, wherever its partner is, frees
+/// nothing when trashed: it stays in a group only as the copy kept.
+pub fn find(paths: Vec<(String, Option<bool>)>, prog: &Prog) -> Vec<Group> {
+    let mut by_size: HashMap<u64, Vec<(String, i64, bool)>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for (p, walked) in paths {
         let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
         if !m.is_file() || m.len() < MIN || !seen.insert((m.dev(), m.ino())) { continue; }
-        if crate::walk::shared_clone(&p).is_some_and(|c| !clones.insert(c)) { continue; }
-        by_size.entry(m.len()).or_default().push((p, m.mtime() * 1000));
+        let shared = m.nlink() > 1 || walked.unwrap_or_else(|| crate::walk::shared_clone(&p).is_some());
+        by_size.entry(m.len()).or_default().push((p, m.mtime() * 1000, shared));
     }
-    let same: Vec<(u64, Vec<(String, i64)>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
+    let same: Vec<(u64, Vec<(String, i64, bool)>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
     prog.total.store(same.iter().map(|(s, v)| s * v.len() as u64).sum(), Ordering::Relaxed);
     let mut out = vec![];
     for (size, files) in same {
         // the first 64 KB tells most apart without reading the rest
-        let mut by_head: HashMap<[u8; 32], Vec<(String, i64)>> = HashMap::new();
+        let mut by_head: HashMap<[u8; 32], Vec<(String, i64, bool)>> = HashMap::new();
         for f in files { if let Some(h) = hash(Path::new(&f.0), HEAD) { by_head.entry(h).or_default().push(f); } }
         for (_, files) in by_head.into_iter().filter(|(_, v)| v.len() > 1) {
-            let mut by_all: HashMap<[u8; 32], Vec<(String, i64)>> = HashMap::new();
+            let mut by_all: HashMap<[u8; 32], Vec<(String, i64, bool)>> = HashMap::new();
             for f in files {
                 if let Some(h) = hash(Path::new(&f.0), u64::MAX) { by_all.entry(h).or_default().push(f); }
                 prog.done.fetch_add(size, Ordering::Relaxed);
             }
-            for (h, mut files) in by_all.into_iter().filter(|(_, v)| v.len() > 1) {
-                files.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0))); // oldest first: likely the original
+            for (h, mut files) in by_all.into_iter().filter(|(_, v)| v.len() > 1 && v.iter().any(|f| !f.2)) {
+                // shared ones first (they're kept), then oldest first: likely the original
+                files.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)).then(a.0.cmp(&b.0)));
                 out.push(Group { id: h[..8].iter().map(|b| format!("{b:02x}")).collect(), size, files });
             }
         }
     }
-    out.sort_by(|a, b| (b.size * (b.files.len() as u64 - 1)).cmp(&(a.size * (a.files.len() as u64 - 1))));
+    out.sort_by_key(|g| std::cmp::Reverse(g.size * extra(g)));
     out.truncate(MAX_GROUPS);
     out
+}
+
+/// Copies that could go: every unshared one but the one kept (a shared one is kept instead)
+pub fn extra(g: &Group) -> u64 {
+    let free = g.files.iter().filter(|f| !f.2).count() as u64;
+    if g.files.iter().any(|f| f.2) { free } else { free - 1 }
 }
 
 #[cfg(test)]
@@ -178,15 +191,21 @@ mod tests {
         fs::write(h.join("Downloads/requirements.txt"), "x").unwrap(); // not a project: Downloads is still yours
         // an APFS clone of the copy shares its blocks: trashing either frees nothing (skipped off APFS)
         fs::create_dir_all(h.join("Pictures")).unwrap();
+        fs::write(h.join("Movies/c.mov"), &a).unwrap();
         let _ = std::process::Command::new("cp").arg("-c").arg(h.join("Movies/old/a copy.mov")).arg(h.join("Pictures/clone.mov")).status();
         let tree = crate::walk::walk(t.to_str().unwrap(), &[], &Default::default());
         let c = candidates(&tree, h.to_str().unwrap());
-        assert!(c.iter().all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains("/caches/") && !p.contains("23c993") && !p.contains(".photoslibrary")), "{c:?}");
+        assert!(c.iter().map(|x| &x.0).all(|p| !p.contains("/Library/") && !p.contains("/.hidden/") && !p.contains("/code/") && !p.contains("/myapp/") && !p.contains("/caches/") && !p.contains("23c993") && !p.contains(".photoslibrary")), "{c:?}");
         let g = find(c, &Prog::default());
+        // a.mov has another name, and the copy's clone shares its blocks: trashing any of those
+        // frees nothing, so only plain copies are offered (the copy too where cp -c can't clone)
+        let cloned = crate::walk::shared_clone(h.join("Pictures/clone.mov").to_str().unwrap()).is_some();
         assert_eq!(g.len(), 1, "{g:?}");
-        let names: Vec<&str> = g[0].files.iter().map(|f| f.0.rsplit('/').next().unwrap()).collect();
-        assert_eq!(g[0].files.len(), 2, "one of a.mov and its hard link, plus one of the copy and its clone: {names:?}");
-        assert!((names.contains(&"a copy.mov") || names.contains(&"clone.mov")) && !names.contains(&"b.mov"));
+        let mut free: Vec<&str> = g[0].files.iter().filter(|f| !f.2).map(|f| f.0.rsplit('/').next().unwrap()).collect();
+        free.sort();
+        assert_eq!(free, if cloned { vec!["c.mov"] } else { vec!["a copy.mov", "c.mov"] });
+        assert!(g[0].files[0].2 && extra(&g[0]) == free.len() as u64, "a shared one is the copy kept: {:?}", g[0].files);
+        assert_eq!(g[0].files.len(), free.len() + 1 + 2 * cloned as usize, "a.mov once for both its names: {:?}", g[0].files);
         assert!(same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/old/a copy.mov")));
         assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("Movies/b.mov")), "same size and head, one byte apart");
         assert!(!same_bytes(&h.join("Downloads/a.mov"), &h.join("code/app/package.json")));

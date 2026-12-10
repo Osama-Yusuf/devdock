@@ -126,15 +126,20 @@ mod tests {
         let l6 = std::net::TcpListener::bind("[::1]:0").unwrap();
         let (p4, p6) = (l4.local_addr().unwrap().port(), l6.local_addr().unwrap().port());
         let me = std::process::id() as i32;
-        let ours: Vec<u16> = listening(me, 64).into_iter().map(|l| l.port).collect();
+        let ports = || { let mut v: Vec<u16> = listening(me, 64).into_iter().map(|l| l.port).collect(); v.sort(); v.dedup(); v };
+        let lsof = || {
+            let out = Command::new("lsof").args(["-a", "-p", &me.to_string(), "-iTCP", "-sTCP:LISTEN", "-P", "-n", "-Fn"]).output().unwrap();
+            let mut v: Vec<u16> = String::from_utf8_lossy(&out.stdout).lines()
+                .filter_map(|l| l.strip_prefix('n')?.rsplit(':').next()?.parse().ok()).collect();
+            v.sort(); v.dedup(); v
+        };
+        // other tests open listeners in this process too: lsof must agree with a reading that held still around it
+        let agreed = (0..50).find_map(|_| {
+            let (before, theirs, after) = (ports(), lsof(), ports());
+            (before == after && before == theirs).then_some(before)
+        });
+        let ours = agreed.expect("lsof never agreed with a stable reading of our listeners in 50 tries");
         assert!(ours.contains(&p4) && ours.contains(&p6), "{ours:?} missing {p4} or {p6}");
-        // lsof agrees
-        let out = Command::new("lsof").args(["-a", "-p", &me.to_string(), "-iTCP", "-sTCP:LISTEN", "-P", "-n", "-Fn"]).output().unwrap();
-        let theirs: Vec<u16> = String::from_utf8_lossy(&out.stdout).lines()
-            .filter_map(|l| l.strip_prefix('n')?.rsplit(':').next()?.parse().ok()).collect();
-        let mut a = ours.clone(); a.sort(); a.dedup();
-        let mut b = theirs; b.sort(); b.dedup();
-        assert_eq!(a, b);
     }
 
     #[test]

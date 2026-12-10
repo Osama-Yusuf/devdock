@@ -99,7 +99,10 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("pin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (agent_key, agent_cert) = keypair(&dir, "agent", true);
+        // ring wants a 32-byte P-256 scalar, openssl drops leading zero bytes (about 1 key in 256): draw again
+        let (agent_key, agent_cert) = (0..10).map(|_| keypair(&dir, "agent", true))
+            .find(|(k, _)| rustls::crypto::ring::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(k.as_bytes()).unwrap()).is_ok())
+            .expect("no usable agent key in 10 draws");
         let (key, cert) = keypair(&dir, "master", false);
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
         let fp = pem_fingerprint(&agent_cert).unwrap();

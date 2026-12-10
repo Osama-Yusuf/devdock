@@ -44,7 +44,8 @@ pub fn candidates(t: &Tree, home: &str) -> Vec<String> {
             && !format!("{p}/").starts_with(&lib);
         if !ok[i] { continue; }
         // the scan keeps a folder's 24 biggest files: a full folder may have more worth a look
-        let names: Vec<String> = if n.big.len() >= 24 { list(&p) } else { n.big.iter().map(|b| b.0.to_string()).collect() };
+        // and a folder whose big hard links or clones count higher up isn't listing them
+        let names: Vec<String> = if n.big.len() >= 24 || n.shared { list(&p) } else { n.big.iter().map(|b| b.0.to_string()).collect() };
         out.extend(names.into_iter().filter(|f| !f.starts_with('.') && !hashed(f)).map(|f| format!("{p}/{f}")));
     }
     out

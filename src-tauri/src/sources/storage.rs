@@ -1173,15 +1173,22 @@ const CACHES: [Cache; 13] = [
 ];
 
 /// DerivedData: one folder per Xcode project, named after it; the project's path is in its info.plist
+async fn workspace(plist: &str) -> String {
+    run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", plist], Duration::from_secs(5)).await.stdout.trim().to_string()
+}
+
 async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
     let base = format!("{h}/Library/Developer/Xcode/DerivedData");
     let Some(bi) = t.find(&base) else { return vec![] };
+    let kids: Vec<u32> = t.nodes[bi as usize].kids.iter().copied().filter(|k| t.nodes[*k as usize].size >= MIN_ITEM).collect();
+    // each folder's project path from its info.plist, 8 plutil at a time, in folder order
+    let plists: Vec<String> = kids.iter().map(|k| format!("{base}/{}/info.plist", t.nodes[*k as usize].name)).collect();
+    let mut spaces = vec![];
+    for chunk in plists.chunks(8) { spaces.extend(futures_util::future::join_all(chunk.iter().map(|p| workspace(p))).await); }
     let mut out = vec![];
-    for k in t.nodes[bi as usize].kids.clone() {
+    for (k, ws) in kids.into_iter().zip(spaces) {
         let n = &t.nodes[k as usize];
-        if n.size < MIN_ITEM { continue; }
         let path = format!("{base}/{}", n.name);
-        let ws = run("/usr/bin/plutil", &["-extract", "WorkspacePath", "raw", "-o", "-", &format!("{path}/info.plist")], Duration::from_secs(5)).await.stdout.trim().to_string();
         // only a definite "not there" means gone: a folder macOS won't let DevDock see isn't gone,
         // and looking inside Documents or Desktop without Full Disk Access would ask the user
         let asks = !full_disk_access() && ASKS.iter().any(|a| ws.starts_with(&format!("{h}/{a}/")));

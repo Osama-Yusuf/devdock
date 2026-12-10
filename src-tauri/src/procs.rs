@@ -309,12 +309,14 @@ mod tests {
         assert!(ours >= 0.25, "300ms of spinning should show, got {ours}s");
         // other tests allocate in this process too: compare only a sample where our rss held still around ps's
         let rss_kb_now = || read(me).unwrap().rss.unwrap() as i64 / 1024;
-        let rss = (0..50).find_map(|_| {
+        let mut last = (0, 0);
+        let held = (0..50).any(|_| {
             let before = rss_kb_now();
             let ps_kb = ps(me).2 as i64;
-            ((rss_kb_now() - before).abs() < 512 && (before - ps_kb).abs() < 2048).then_some((before, ps_kb))
+            last = (before, ps_kb);
+            (rss_kb_now() - before).abs() < 512 && (before - ps_kb).abs() < 2048
         });
-        assert!(rss.is_some(), "rss never held still within 2048KB of a ps sample in 50 tries");
+        assert!(held, "rss never held still within 2048KB of a ps sample in 50 tries, last ours/ps KB: {last:?}");
         assert!(p.footprint.unwrap() > 0);
     }
 

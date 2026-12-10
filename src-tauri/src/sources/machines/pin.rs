@@ -111,7 +111,14 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth()
             .with_single_cert(vec![CertificateDer::from_pem_slice(agent_cert.as_bytes()).unwrap()], PrivateKeyDer::from_pem_slice(agent_key.as_bytes()).unwrap()).unwrap());
-        std::thread::spawn(move || for tcp in listener.incoming().flatten() {
+        // stopped and joined on drop, so the listener never outlives the test
+        struct Server(Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Server { fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Relaxed); let _ = self.1.take().unwrap().join(); } }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        listener.set_nonblocking(true).unwrap();
+        let _server = Server(stop.clone(), Some(std::thread::spawn(move || while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((tcp, _)) = listener.accept() else { std::thread::sleep(Duration::from_millis(10)); continue };
+            let _ = tcp.set_nonblocking(false);
             let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
             let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), tcp);
             let mut req = vec![];
@@ -121,7 +128,7 @@ mod tests {
             let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             tls.conn.send_close_notify();
             let _ = tls.flush();
-        });
+        })));
         let send = |r: reqwest::RequestBuilder| async move { tokio::time::timeout(Duration::from_secs(5), r.send()).await.expect("request timed out") };
         let url = format!("https://127.0.0.1:{port}/");
         let wrong = send(client(&master, Some(&"00".repeat(32))).unwrap().get(&url)).await.unwrap_err();

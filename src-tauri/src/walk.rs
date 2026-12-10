@@ -2,7 +2,7 @@
 //! getattrlistbulk (names and sizes of a whole folder in one call) on a thread per core.
 //! Files aren't kept, only each folder's biggest ones and a total for the rest, so a
 //! million-file disk stays a few tens of MB.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -163,29 +163,48 @@ struct Shared {
     nodes: Mutex<Vec<Node>>,
     queue: Mutex<(Vec<(u32, String, bool)>, usize)>, // folders to read (into node, path, folded), workers busy
     wake: Condvar,
-    links: Mutex<HashSet<(i32, u64)>>,
+    /// a hardlinked file per inode: the smallest path naming it, its folder's node, its size, its name
+    links: Mutex<HashMap<(i32, u64), (String, u32, u64, Box<str>)>>,
     clones: Mutex<HashSet<u64>>,
     denied: Mutex<Vec<Denied>>,
 }
 
 /// Walk `root`, staying on its volume and leaving out `skip` (absolute paths)
 pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
+    // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
+    walk_with(root, skip, prog, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12))
+}
+
+fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize) -> Tree {
     let dev = std::fs::metadata(root).map(|m| std::os::unix::fs::MetadataExt::dev(&m) as i32).unwrap_or(0);
     let sh = Shared {
         nodes: Mutex::new(vec![Node::default()]),
         queue: Mutex::new((vec![(0, root.to_string(), false)], 0)),
         wake: Condvar::new(),
-        links: Mutex::new(HashSet::new()),
+        links: Mutex::default(),
         clones: Mutex::new(HashSet::new()),
         denied: Mutex::default(),
     };
     let skip: HashSet<&str> = skip.iter().map(|s| s.as_str()).collect();
-    // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
-    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12);
     std::thread::scope(|s| {
         for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, prog)); }
     });
     let mut nodes = sh.nodes.into_inner().unwrap();
+    // a hardlinked file counts once, in the folder of its smallest path, whatever order threads met it
+    let mut grew = HashSet::new();
+    for (_, id, alloc, name) in sh.links.into_inner().unwrap().into_values() {
+        let me = &mut nodes[id as usize];
+        me.files += 1;
+        me.size += alloc;
+        prog.files.fetch_add(1, Ordering::Relaxed);
+        prog.bytes.fetch_add(alloc, Ordering::Relaxed);
+        if alloc >= BIG && !me.folded { me.big.push((name, alloc)); grew.insert(id); }
+    }
+    for id in grew {
+        let big = &mut nodes[id as usize].big;
+        big.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        big.truncate(KEEP_FILES);
+    }
     // children are always added after their parent, so one backwards pass totals every folder
     for i in (1..nodes.len()).rev() {
         let (size, files, p) = (nodes[i].size, nodes[i].files, nodes[i].parent as usize);
@@ -215,7 +234,7 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
             fn drop(&mut self) { let mut q = self.0.queue.lock().unwrap_or_else(|e| e.into_inner()); q.1 -= 1; self.0.wake.notify_all(); }
         }
         let done = Done(sh);
-        let r = read_dir(&path, dev, &mut buf, sh, prog);
+        let r = read_dir(id, &path, dev, &mut buf, sh, prog);
         let mut nodes = sh.nodes.lock().unwrap();
         let mut more = vec![];
         match r {
@@ -271,7 +290,7 @@ const VDIR: u32 = 2;
 /// an iCloud or File Provider folder whose contents aren't on this Mac: reading it would download them
 const SF_DATALESS: u32 = 0x40000000;
 
-fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) -> Option<Dir> {
+fn read_dir(id: u32, path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) -> Option<Dir> {
     let c = CString::new(path).ok()?;
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     let record_denial = || {
@@ -300,7 +319,7 @@ fn read_dir(path: &str, dev: i32, buf: &mut [u8], sh: &Shared, prog: &Progress) 
         for _ in 0..n {
             let Some(len) = buf.get(at..at + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()) as usize) else { break };
             let Some(e) = buf.get(at..at + len) else { break };
-            parse(e, dev, &mut d, sh);
+            parse(e, dev, &mut d, sh, id, path);
             at += len.max(4);
         }
     }
@@ -320,7 +339,7 @@ impl Cur<'_> {
     fn u64(&mut self) -> Option<u64> { self.take::<8>().map(u64::from_ne_bytes) }
 }
 
-fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared) -> Option<()> {
+fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared, id: u32, folder: &str) -> Option<()> {
     let mut c = Cur { e, at: 4 };
     // what came back: common, volume, directory, file, extended
     let (cm, _vol, dir, file, ext) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?, c.u32()?);
@@ -348,7 +367,14 @@ fn parse(e: &[u8], dev: i32, d: &mut Dir, sh: &Shared) -> Option<()> {
     match kind {
         VDIR => d.dirs.push((name(), mtime, !mounted && edev == dev && flags & SF_DATALESS == 0)),
         VREG => {
-            if links > 1 && !sh.links.lock().unwrap().insert((edev, ino)) { return Some(()); }
+            if links > 1 {
+                // counted after the walk, in one place: see walk_with
+                let path = format!("{}/{}", folder.trim_end_matches('/'), String::from_utf8_lossy(raw));
+                let mut l = sh.links.lock().unwrap();
+                let e = l.entry((edev, ino)).or_insert_with(|| (path.clone(), id, alloc, name().into()));
+                if path < e.0 { *e = (path, id, alloc, name().into()); }
+                return Some(());
+            }
             d.files += 1;
             if xflags & EF_SHARES_ALL_BLOCKS != 0 && clone != 0 && !sh.clones.lock().unwrap().insert(clone) { return Some(()); }
             d.size += alloc;
@@ -443,6 +469,44 @@ mod tests {
         assert!(Tree::load(&f).is_none(), "a parent loop");
         fs::write(&f, b"junk").unwrap();
         assert!(Tree::load(&f).is_none(), "not a map");
+        fs::remove_dir_all(&t).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod links {
+    use super::*;
+    use std::fs;
+
+    /// Per-folder sizes keyed by path, so node order (which differs run to run) doesn't matter
+    fn sizes(t: &Tree) -> Vec<(String, u64, u64, Vec<(Box<str>, u64)>)> {
+        let mut v: Vec<_> = (0..t.nodes.len() as u32).map(|i| { let n = &t.nodes[i as usize]; (t.path(i), n.size, n.files, n.big.clone()) }).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn hard_links_land_in_the_same_folder_every_run() {
+        let t = std::env::temp_dir().join(format!("devdock-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        for d in ["a", "b/deep", "c", "z", "m/node_modules/x"] { fs::create_dir_all(t.join(d)).unwrap(); }
+        for i in 0..40 {
+            let src = t.join(format!("z/f{i}"));
+            fs::write(&src, vec![1u8; if i % 5 == 0 { 2 << 20 } else { 8192 }]).unwrap();
+            for d in ["a", "b/deep", "c", "m/node_modules/x"] { if (i + d.len()) % 3 != 0 { fs::hard_link(&src, t.join(format!("{d}/f{i}"))).unwrap(); } }
+        }
+        let root = t.to_string_lossy().into_owned();
+        let first = walk_with(&root, &[], &Progress::default(), 1);
+        let want = sizes(&first);
+        for n in [1, 2, 8, 12, 1, 12] {
+            assert_eq!(sizes(&walk_with(&root, &[], &Progress::default(), n)), want, "{n} threads");
+        }
+        // each file counted once, in its smallest path's folder; z holds only the ones no other folder names
+        let n = |p: &str| &first.nodes[first.find(&format!("{root}/{p}")).unwrap() as usize];
+        assert_eq!(first.nodes[0].files, 40);
+        let a = (0..40).filter(|i| (i + 1) % 3 != 0).count() as u64;
+        assert_eq!(n("a").files, a);
+        assert!(n("a").big.iter().any(|b| &*b.0 == "f10"), "a kept big file is listed in its folder");
         fs::remove_dir_all(&t).unwrap();
     }
 }

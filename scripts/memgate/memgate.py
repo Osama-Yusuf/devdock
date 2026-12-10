@@ -19,19 +19,18 @@ import time
 PROBE = Path(__file__).with_name("probe").resolve()
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
-TOUR = r"""await (async () => {
+TOUR = Path(__file__).with_name("tour.js").read_text() + r"""await (async () => {
     const pause = () => new Promise(resolve => setTimeout(resolve, 4000));
     for (const tab of ['home','servers','sessions','containers','apps','coding','machines','storage']) {
         setTab(tab);
         await pause();
     }
     setTab('machines');
-    DevDockViews.machines.open('a1b2c3d4e5f6');
+    DevDockViews.machines.open(DEMO_MACHINE);
     await pause();
-    const tabs = [...document.querySelectorAll('.mtabs [role=tab]')];
-    if (!tabs.length) throw Error('missing demo machine tabs');
-    for (const button of tabs) {
-        const key = button.getAttribute('onclick').match(/machines[.]tab\('([a-z]+)'\)/)[1];
+    const keys = machineTabs();
+    if (!keys.length) throw Error('missing demo machine tabs');
+    for (const key of keys) {
         DevDockViews.machines.tab(key);
         await pause();
     }

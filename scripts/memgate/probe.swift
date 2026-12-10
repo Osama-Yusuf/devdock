@@ -153,6 +153,10 @@ final class Navigation: NSObject, WKNavigationDelegate {
                           let data = try? JSONSerialization.data(withJSONObject: metrics)
                     else { fail("missing page metrics") }
                     signalEvent("page " + String(decoding: data, as: UTF8.self))
+                } else if let text = value as? String {
+                    // A tour may report findings as a JSON string; single line for the log reader.
+                    let data = try! JSONSerialization.data(withJSONObject: [text], options: [.fragmentsAllowed])
+                    signalEvent("result " + String(decoding: data, as: UTF8.self))
                 }
             }
             signalEvent("tour complete")

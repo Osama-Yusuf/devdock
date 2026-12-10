@@ -165,7 +165,7 @@ def parse_run(log, warmup, seconds, gc_every):
 def measure(build, probe, tabs, warmup, seconds):
     gc_every = 15 if seconds >= MIN_SLOPE_SECONDS else 2
     call = f"return await profile({json.dumps(tabs)}, {warmup}, {seconds}, {gc_every});"
-    script = (HERE / "profile.js").read_text() + "\n" + call
+    script = (HERE / "tour.js").read_text() + (HERE / "profile.js").read_text() + "\n" + call
     with demo_server(*build) as (stack, server, url, log):
         timeout = warmup + seconds + max(35, seconds // 5)
         child = start_probe(stack, probe, url, script,

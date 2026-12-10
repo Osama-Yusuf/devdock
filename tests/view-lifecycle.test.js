@@ -200,7 +200,7 @@ function dashboard() {
       constructor(entries) { super(entries); if (registering) collections.push(this); }
     };
   }
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'dashboard', 'selection', 'rowmenu', ...[
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
@@ -837,7 +837,7 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   context.DevDockViews.storage.render();
   assert.match(html, /9.0 GB attributed to hidden space/);
   assert.match(html, /about 9.6 GB/);
-  assert.match(html, /0 KB attributed to hidden space/);
+  assert.match(html, /0 B attributed to hidden space/);
   assert.match(html, /about 5.1 GB/);
   // rows with a count or an action stay even when they measured 0 bytes
   const [snapsBefore, homeBefore, fdaBefore] = [hidden.snapshots, hidden.folders.home, storage.fda];

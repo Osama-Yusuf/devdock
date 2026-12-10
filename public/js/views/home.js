@@ -58,10 +58,10 @@
   const snoozeBtn = (it, ms = 3600000, label = 'Snooze 1h') => `<button class="hbtn ghost" title="Hide this for ${label === 'Dismiss' ? 'good' : 'an hour'}" onclick="DevDockViews.home.snooze('${esc(it.id)}', ${ms})">${label === 'Dismiss' ? '' : ICON.snooze}${label}</button>`;
   const jumpBtn = s => DevDockViews.coding?.canJump(s.pid) ? btn('Jump to it', `DevDockViews.coding.jump('${s.pid}')`, ICON.jump, 'primary') : '';
   // an agent's way to its row: a quiet link under Jump, not a second button
-  const agentLink = s => `${DevDockViews.coding?.canOpenHere(s.pid) ? `<button class="link-btn hgo" onclick="DevDockViews.coding.openHere('${s.pid}')">Open here</button>` : ''}<button class="link-btn hgo" data-key="g:${s.pid}" data-name="${esc(s.name || '')}" onclick="revealRow('coding', this.dataset.key, this.dataset.name)">Go to agents</button>`;
+  const agentLink = s => `${DevDockViews.coding?.canOpenHere(s.pid) ? `<button class="link-btn hgo" onclick="DevDockViews.coding.openHere('${s.pid}')">Open here</button>` : ''}${!tabShown('coding') ? '' : `<button class="link-btn hgo" data-key="g:${s.pid}" data-name="${esc(s.name || '')}" onclick="revealRow('coding', this.dataset.key, this.dataset.name)">Go to agents</button>`}`;
   // where the alert comes from, and a way there with the row lit up
   const SRC = { server: ['servers', 'Ports', s => `${s.pid}:`], agent: ['coding', 'Coding agents', s => `g:${s.pid}`], container: ['containers', 'Containers', s => `c:${s.id}`] };
-  const showBtn = s => { const src = SRC[s?.kind]; return src ? `<button class="hbtn" data-tab="${src[0]}" data-key="${esc(src[2](s))}" data-name="${esc(s.name || '')}"
+  const showBtn = s => { const src = SRC[s?.kind]; return src && tabShown(src[0]) ? `<button class="hbtn" data-tab="${src[0]}" data-key="${esc(src[2](s))}" data-name="${esc(s.name || '')}"
     onclick="revealRow(this.dataset.tab, this.dataset.key, this.dataset.name)">${ICON.jump}Show in ${src[1]}</button>` : ''; };
   const stopBtn = (subjects, label = 'Stop', cls = 'danger') => btn(label, `DevDockViews.home.stop('${subjects.map(s => `${s.kind[0]}${s.pid}`).join(',')}')`, ICON.stop, cls);
 
@@ -116,7 +116,7 @@
             ${kicker('Plan limit', '<em></em>')}
             <div class="hcard-title">${agentHTML(it.tool, it.tool)}<b>${esc(it.tool)}</b> has <span class="hnumber"></span>% of its ${esc(it.label.toLowerCase())} limit left</div>
             <div class="hcard-meta">${it.plan ? `<span>${esc(it.plan)} plan</span>` : ''}${it.resetsAt ? `<span>resets ${esc(new Date(it.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</div>
-            <div class="hcard-actions"><button class="link-btn hgo" onclick="setTab('coding')">See all limits</button><button class="hbtn ghost" title="Hide this for good" data-id="${esc(it.id)}" onclick="DevDockViews.home.dismissLimit(this.dataset.id)">Dismiss</button></div>
+            <div class="hcard-actions">${tabShown('coding') ? '<button class="link-btn hgo" onclick="setTab(\'coding\')">See all limits</button>' : ''}<button class="hbtn ghost" title="Hide this for good" data-id="${esc(it.id)}" onclick="DevDockViews.home.dismissLimit(this.dataset.id)">Dismiss</button></div>
           </div>
           <div class="hcard-viz"><div class="hval"><span></span><small>% left</small></div><div class="hmeter"><i></i></div><div class="hcap"></div></div>
         </article>`;
@@ -135,7 +135,7 @@
           <div class="hdone-actions">
             <span class="hdone-quiet">
               ${DevDockViews.coding?.canOpenHere(s.pid) ? ibtn('Open here', `DevDockViews.coding.openHere('${s.pid}')`, ICON.term) : ''}
-              ${ibtn('Go to agents', `revealRow('coding', this.dataset.key, this.dataset.name)`, ICON.list, `data-key="g:${s.pid}" data-name="${esc(s.name || '')}"`)}
+              ${!tabShown('coding') ? '' : ibtn('Go to agents', `revealRow('coding', this.dataset.key, this.dataset.name)`, ICON.list, `data-key="g:${s.pid}" data-name="${esc(s.name || '')}"`)}
               ${ibtn('Dismiss', `DevDockViews.home.snooze('${esc(it.id)}', ${7 * 86400000})`, ICON.x)}
             </span>
             ${DevDockViews.coding?.canJump(s.pid) ? `<button class="hjump" onclick="DevDockViews.coding.jump('${s.pid}')">Jump to it${ICON.jump}</button>` : ''}

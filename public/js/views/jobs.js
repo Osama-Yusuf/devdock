@@ -472,7 +472,6 @@
   const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
   const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const fmtRun = d => d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const fmtBytes = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
 
   // the composer: a template, then one form for command, schedule and options. o: { tpl, cleaner }
   async function form(j, o = {}) {

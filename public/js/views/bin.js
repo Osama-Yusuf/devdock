@@ -4,7 +4,6 @@
 (function () {
   let el = null, items = [], onDone = null, cancelDrag = null, visit = 0;
   const cleanup = Live.delayedCleanup();
-  const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const dir = p => tilde(p.slice(0, p.lastIndexOf('/')) || '/');
   const total = () => items.reduce((s, i) => s + i.size, 0);
@@ -18,7 +17,7 @@
     if (!el) return;
     const n = items.length;
     el.classList.toggle('has', n > 0);
-    el.querySelector('.bin-info').html = n ? `<b>${n} item${n === 1 ? '' : 's'}</b><span>${fmt(total())}</span>` : '<b>Drop to collect</b><span>Nothing moves until you review</span>';
+    el.querySelector('.bin-info').html = n ? `<b>${n} item${n === 1 ? '' : 's'}</b><span>${fmtBytes(total())}</span>` : '<b>Drop to collect</b><span>Nothing moves until you review</span>';
     el.querySelector('.bin-n').textContent = n || '';
     if (changed) window.dispatchEvent(new Event('devdock-bin-change')); // the map leaves out what's in here
   }
@@ -38,7 +37,7 @@
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return; // a click stays a click
         ghost = document.createElement('div');
         ghost.className = 'bin-ghost';
-        ghost.innerHTML = `<i style="background:${item.color || 'var(--accent)'}"></i><b>${esc(item.name)}</b><span>${fmt(item.size)}</span>`;
+        ghost.innerHTML = `<i style="background:${item.color || 'var(--accent)'}"></i><b>${esc(item.name)}</b><span>${fmtBytes(item.size)}</span>`;
         document.body.appendChild(ghost);
         document.body.classList.add('bin-dragging');
         el.classList.add('dragging');
@@ -97,13 +96,13 @@
     const ov = document.createElement('div');
     ov.className = 'st-review-ov';
     const rows = () => items.map(i => `<li data-path="${esc(i.path)}"><i class="bin-sw" style="background:${i.color || 'var(--accent)'}"></i>
-      <span class="bin-rv"><b title="${esc(i.path)}">${esc(i.name)}</b><span title="${esc(i.path)}">${esc(dir(i.path))}</span></span><b class="bin-sz">${fmt(i.size)}</b>
+      <span class="bin-rv"><b title="${esc(i.path)}">${esc(i.name)}</b><span title="${esc(i.path)}">${esc(dir(i.path))}</span></span><b class="bin-sz">${fmtBytes(i.size)}</b>
       <button class="bin-x" data-bin-out="${esc(i.path)}" title="Take it out of the bin" aria-label="Take ${esc(i.name)} out">×</button></li>`).join('');
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Move to the Trash">
-      <div class="un-rv-head"><span class="un-ico un-ico-none">${CAN}</span><div><h3>Move to the Trash</h3><span>What you dropped in the bin. Take out anything you're not sure of</span></div><b class="un-rv-total" id="binTotal">${fmt(total())}</b></div>
+      <div class="un-rv-head"><span class="un-ico un-ico-none">${CAN}</span><div><h3>Move to the Trash</h3><span>What you dropped in the bin. Take out anything you're not sure of</span></div><b class="un-rv-total" id="binTotal">${fmtBytes(total())}</b></div>
       <div class="st-plan bin-plan"><ul>${rows()}</ul></div>
       <p class="st-fine">Everything goes to the Trash: Put Back undoes it, and the space comes back when you empty it.</p>
-      <div class="st-review-btns">${r0 ? `<button class="sel-ask ask-${esc(r0.id)} st-ask" id="binAsk" title="${esc(r0.label)} looks inside each and flags anything that isn't safe to lose. Read-only.">${window.DevDockGlyph?.(r0.id) || ''}<span>Ask ${esc(r0.label)}</span></button>` : ''}<button class="hbtn" id="binCancel">Cancel</button><button class="un-danger" id="binGo">Move to the Trash · ${fmt(total())}</button></div>
+      <div class="st-review-btns">${r0 ? `<button class="sel-ask ask-${esc(r0.id)} st-ask" id="binAsk" title="${esc(r0.label)} looks inside each and flags anything that isn't safe to lose. Read-only.">${window.DevDockGlyph?.(r0.id) || ''}<span>Ask ${esc(r0.label)}</span></button>` : ''}<button class="hbtn" id="binCancel">Cancel</button><button class="un-danger" id="binGo">Move to the Trash · ${fmtBytes(total())}</button></div>
     </div>`;
     document.body.appendChild(ov);
     requestAnimationFrame(() => ov.classList.add('in'));
@@ -119,7 +118,7 @@
       if (!items.length) return close();
       e.target.closest('li').remove();
       const left = plan.filter(p => items.includes(p)).reduce((s, i) => s + i.size, 0);
-      $('#binTotal').textContent = fmt(left); $('#binGo').textContent = `Move to the Trash · ${fmt(left)}`;
+      $('#binTotal').textContent = fmtBytes(left); $('#binGo').textContent = `Move to the Trash · ${fmtBytes(left)}`;
     });
     $('#binCancel').onclick = close;
     if ($('#binAsk')) $('#binAsk').onclick = async () => {
@@ -127,7 +126,7 @@
       const request = `DevDock is about to move ${shown.length === 1 ? 'this' : `these ${shown.length}`} to the Trash. Look inside each and tell me if any isn't safe to lose: work that isn't committed, pushed, synced or backed up, files an app or project still needs, or anything that can't be downloaded or rebuilt. Say plainly which are fine.`;
       $('#binAsk').disabled = true;
       const res = await sourceAction('agents', 'start', { agent: r0.id, request, readOnly: true, cwd: '',
-        items: shown.slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmt(i.size) } })) });
+        items: shown.slice(0, 40).map(i => ({ kind: 'folder', name: tilde(i.path), facts: { path: i.path, size: fmtBytes(i.size) } })) });
       if (!res) { $('#binAsk').disabled = false; return; }
       close();
       window.DevDockAgents?.show(res.id, { agent: r0.id, label: r0.label, request, readOnly: true });
@@ -143,7 +142,7 @@
         const r = await sourceAction('storage', 'trash', { path: i.path });
         if (r) { li.classList.add('done'); moved += r.size || i.size; items = items.filter(x => x !== i); }
         else { li.classList.add('failed'); failed++; }
-        $('#binTotal').textContent = fmt(moved);
+        $('#binTotal').textContent = fmtBytes(moved);
       }
       delete ov.dataset.running;
       $('.un-rv-head h3').textContent = 'In the Trash';

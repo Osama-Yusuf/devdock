@@ -27,6 +27,9 @@ pub mod worktrees;
 
 pub const IDS: [&str; 11] = ["sessions", "containers", "apps", "coding", "agents", "limits", "home", "machines", "storage", "jobs", "k8s"];
 
+/// Sources only their own tab reads: they sleep while that tab is turned off
+pub const TAB_GATED: [&str; 2] = ["machines", "jobs"];
+
 /// A command to run in DevDock's terminal (or Terminal.app)
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TermSpec {
@@ -149,7 +152,7 @@ impl Sources {
         loop {
             // k8s publishes only kubectl and the contexts, when a probe asks: rows go back in each fetch's own answer
             if id == "k8s" { self.pokes[i].notified().await; }
-            else if c.hub.clients() == 0 {
+            else if c.hub.clients() == 0 || TAB_GATED.contains(&id) && c.settings.tab_hidden(id) {
                 tokio::select! { _ = c.hub.joined.notified() => {}, _ = self.pokes[i].notified() => {} }
                 continue;
             }

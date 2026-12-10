@@ -46,14 +46,14 @@
     `<option value="${esc(v.path)}">${esc(v.name)} · ${v.boot && v.encrypted ? 'Encrypted startup disk' : VOL_KIND[volKind(v)] || 'External'}</option>`).join('')
     + (demo ? '' : `<option value="${FOLDER}">Scan a folder…</option>`);
   // free/total sits beside the picker, so a refresh never rewrites an open list
-  const volSpace = (v, fmt) => v?.kind === 'folder' ? `${fmt(v.host.free)} free on ${v.host.name}` : v?.total ? `${fmt(v.free)} free of ${fmt(v.total)}` : '';
-  const about = (n, fmt) => n > 0 ? 'about ' + fmt(n) : fmt(0);
+  const volSpace = (v, fmtBytes) => v?.kind === 'folder' ? `${fmtBytes(v.host.free)} free on ${v.host.name}` : v?.total ? `${fmtBytes(v.free)} free of ${fmtBytes(v.total)}` : '';
+  const about = (n, fmtBytes) => n > 0 ? 'about ' + fmtBytes(n) : fmtBytes(0);
   // snapshots and purgeable space as their own lines; anything estimated says "about"
-  function systemLines(s, fmt) {
+  function systemLines(s, fmtBytes) {
     const snap = s.hidden?.snapshots || {}, lines = [];
     lines.push({ key: 'snapshots', title: 'Time Machine local snapshots' + (snap.count == null ? '' : ` (${snap.count})`),
-      size: snap.measured ? about(snap.measuredBytes, fmt) : snap.count === 0 ? fmt(0) : 'Size unknown' });
-    if (s.disk?.purgeable > 0) lines.push({ key: 'purgeable', title: 'Purgeable space', size: about(s.disk.purgeable, fmt) });
+      size: snap.measured ? about(snap.measuredBytes, fmtBytes) : snap.count === 0 ? fmtBytes(0) : 'Size unknown' });
+    if (s.disk?.purgeable > 0) lines.push({ key: 'purgeable', title: 'Purgeable space', size: about(s.disk.purgeable, fmtBytes) });
     return lines;
   }
   // folders skipped without Full Disk Access: a count, never a silent 0
@@ -138,12 +138,6 @@
 
   let hiddenOpen = false, thinning = false, mapHidden;
   const GB = 1e9;
-  function fmt(b, short) {
-    if (!b) return '0 KB';
-    const u = b >= 1e12 ? [1e12, 'TB'] : b >= GB ? [GB, 'GB'] : b >= 1e6 ? [1e6, 'MB'] : [1e3, 'KB'];
-    const n = b / u[0];
-    return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
-  }
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
   const tail = (s, n = 46) => s.length > n ? '…' + s.slice(-n + 1) : s;
@@ -151,7 +145,7 @@
 
   // ── data ──
   let focus = '/', tree = null, items = null, loadedAt = 0, loadedScanned, loads = 0, loading = false, picked = new Set(), openGroups = new Set(), unpicked = new Set(), chosen = new Set();
-  const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u || ''}</small>`; };
+  const big = b => { const [n, u] = fmtBytes(b).split(' '); return `${n}<small>${u || ''}</small>`; };
   async function load() {
     loadedAt = S().scan?.at;
     loadedScanned = S().scan?.scanned;
@@ -362,7 +356,7 @@
       lens.addColorStop(0, dark() ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.9)'); lens.addColorStop(1, dark() ? 'rgba(255,255,255,.015)' : 'rgba(255,255,255,.4)');
       ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = lens; ctx.fill();
       ctx.lineWidth = 1; ctx.strokeStyle = dark() ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.08)'; ctx.stroke();
-      const [num, unit] = fmt(n.s).split(' ');
+      const [num, unit] = fmtBytes(n.s).split(' ');
       ctx.textBaseline = 'alphabetic'; ctx.fillStyle = css('--text');
       ctx.font = `650 ${Math.round(r * .36)}px ${FONT}`;
       const nw = ctx.measureText(num).width; ctx.font = `600 ${Math.round(r * .17)}px ${FONT}`;
@@ -392,7 +386,7 @@
           const name = s.node.rest != null ? `${s.node.rest} smaller` : s.node.n;
           ctx.save(); ctx.beginPath(); ctx.rect(x, y, w - 6, h); ctx.clip();
           ctx.fillText(name, x + 7, y + 5);
-          ctx.globalAlpha = .7; ctx.font = `500 10px ${FONT}`; ctx.fillText(fmt(s.node.s, true), x + 7 + ctx.measureText(name).width * 1.1 + 6, y + 5.5);
+          ctx.globalAlpha = .7; ctx.font = `500 10px ${FONT}`; ctx.fillText(fmtBytes(s.node.s, true), x + 7 + ctx.measureText(name).width * 1.1 + 6, y + 5.5);
           ctx.restore(); ctx.globalAlpha = 1;
         }
         if (hot === s) { ctx.lineWidth = 2; ctx.strokeStyle = dark() ? 'rgba(255,255,255,.9)' : '#0f172a'; ctx.beginPath(); ctx.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, s.depth === 1 ? 7 : 4); ctx.stroke(); }
@@ -765,19 +759,19 @@
   const hasMacos = s => !!(s.parts?.pending || s.parts?.macos?.length);
   const hasSwap = s => !!(s.parts?.swap?.used || s.parts?.swap?.total || s.parts?.swap?.sleepimage);
   // macOS figure before the volume list is back leaves out unmounted volumes
-  const approx = (v, sec) => (sec === 'system' && S().parts?.pending ? '≈' : '') + fmt(v);
+  const approx = (v, sec) => (sec === 'system' && S().parts?.pending ? '≈' : '') + fmtBytes(v);
   const SEC = { macOS: 'system', Swap: 'swap' };
   const hasParts = (s, sec) => sec === 'system' ? hasMacos(s) : sec === 'swap' ? hasSwap(s) : hasMacos(s) || hasSwap(s);
   function hiddenRows(s) {
     const h = s.hidden || {};
-    const share = part => part.measuredBytes !== part.bytes ? ` ${fmt(part.bytes)} attributed to hidden space.` : '';
+    const share = part => part.measuredBytes !== part.bytes ? ` ${fmtBytes(part.bytes)} attributed to hidden space.` : '';
     const row = (title, size, detail, action = '') => `<div class="st-row st-hidden-part"><div class="st-row-main"><div class="st-row-name">${title}</div><div class="st-row-sub">${detail}</div>${action}</div><b class="st-row-size">${size}</b></div>`;
     // [bytes, html, keep]: largest first, unknown sizes (-1) last, zeros dropped unless kept
     const folder = (key, title, detail, action) => {
       const group = h.folders?.[key];
       if (group?.count === 0 && !action) return [0, '', false];
       const paths = (group?.paths || []).map(p => `<code>${esc(tilde(p))}</code>`).join(' · ');
-      const size = group?.measured ? about(group.measuredBytes, fmt) : 'Unmeasured';
+      const size = group?.measured ? about(group.measuredBytes, fmtBytes) : 'Unmeasured';
       const estimate = group?.measured ? `Earlier scans measured ${group.measured} of ${group.count}.${share(group)} ` : '';
       return [group?.measured ? group.measuredBytes || 0 : -1, row(title, size,
         (group ? `${group.count} skipped folder${group.count === 1 ? '' : 's'}. ` : 'Scan again to list skipped folders. ') + estimate + detail + (paths ? `<br>${paths}` : ''), action), group?.count > 0 || !!action];
@@ -787,15 +781,15 @@
     const head = (t, id) => `<div class="st-list-head" id="${id}"><b>${t}</b></div>`;
     const p = s.parts || {}, sw = p.swap || {};
     const macos = p.macos?.length ? sorted([...p.macos.map(v => [v.bytes || 0,
-      row(esc(v.name), fmt(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
-      [p.other || 0, row('Other volumes', fmt(p.other), 'Other volumes on the startup disk, such as ones you added.')]])
+      row(esc(v.name), fmtBytes(v.bytes), VOLUME_ROLE[v.role] || 'Another volume macOS keeps on the startup disk.')]),
+      [p.other || 0, row('Other volumes', fmtBytes(p.other), 'Other volumes on the startup disk, such as ones you added.')]])
       : p.pending ? row('Measuring…', '', 'Reading the startup disk\'s volumes. This takes a few seconds after launch.') : '';
     // the two rows split the VM volume, so they add up to the legend's Swap figure
     const vm = s.disk?.swap || 0, sleep = Math.min(sw.sleepimage || 0, vm);
     const swap = !(sw.used || sw.total || sw.sleepimage) ? '' : sorted([
-      ['Swap files', vm - sleep, `Memory macOS moved to disk because RAM was full: ${fmt(sw.used)} in use of ${fmt(sw.total)} allocated. It shrinks after a restart.`],
+      ['Swap files', vm - sleep, `Memory macOS moved to disk because RAM was full: ${fmtBytes(sw.used)} in use of ${fmtBytes(sw.total)} allocated. It shrinks after a restart.`],
       ['Sleep image', sleep, 'A copy of memory saved so the Mac can wake from deep sleep.'],
-    ].map(([t, b, d]) => [b, row(t, fmt(b), d)]));
+    ].map(([t, b, d]) => [b, row(t, fmtBytes(b), d)]));
     const parts = (macos ? head('macOS', 'stPartSystem') + macos : '') + (swap ? head('Swap', 'stPartSwap') + swap : '');
     if (!s.hidden) return close + parts;
     const snap = h.snapshots;
@@ -806,13 +800,13 @@
     const hidden = sorted([
       folder('home', 'Protected folders in your home', homeNote,
         s.fda === false && h.folders?.home?.count !== 0 && !s.demo ? '<button class="hbtn" data-act="fda">Grant Full Disk Access</button>' : ''),
-      ...systemLines(s, fmt).map(l => l.key === 'snapshots'
+      ...systemLines(s, fmtBytes).map(l => l.key === 'snapshots'
         ? [snap.measured ? snap.measuredBytes || 0 : snap.count === 0 ? 0 : -1, row(l.title, l.size, snapDetail + (snap.measured ? share(snap) : '') + ' Time Machine removes older snapshots when space runs low.',
           snap.count > 0 && !s.demo ? `<button class="hbtn" data-act="thinSnapshots" ${thinning ? 'disabled' : ''}>${thinning ? 'Thinning…' : 'Thin local snapshots'}</button>` : ''), snap.count > 0]
         : [s.disk.purgeable, row(l.title, l.size, 'Reported by macOS: space it frees by itself when needed. It can overlap the snapshots above and files, and is already counted in disk usage.')]),
       folder('users', 'Other users’ home folders', 'Each account controls access to its files.'),
       folder('system', 'System-only folders', 'macOS restricts access to these folders.'),
-    ]) + (h.other > 0 ? row('Not explained', about(h.other, fmt), 'Data volume usage nothing above accounts for: unmeasured folders and snapshots, filesystem overhead, and changes since the scan.') : '');
+    ]) + (h.other > 0 ? row('Not explained', about(h.other, fmtBytes), 'Data volume usage nothing above accounts for: unmeasured folders and snapshots, filesystem overhead, and changes since the scan.') : '');
     return close + (h.total > 0 || hidden ? head('Hidden by macOS', 'stPartHidden') + hidden : '') + parts;
   }
 
@@ -828,7 +822,7 @@
     if (picker.value !== (vol || '/')) picker.value = vol || '/';
     const cur = roots().find(v => v.path === (vol || '/')) || { boot: true }, icon = volIcon(cur), iconEl = view.querySelector('#stVolIcon');
     if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.html = I[icon]; }
-    view.querySelector('#stVolSpace').textContent = vol ? volSpace(cur, fmt) : ''; // the gauge already shows the startup disk
+    view.querySelector('#stVolSpace').textContent = vol ? volSpace(cur, fmtBytes) : ''; // the gauge already shows the startup disk
     const needFda = accessCount(s, fdaChoice);
     const parts = [
       ['macOS', d.system, 'var(--st-sys)'],
@@ -844,7 +838,7 @@
       off += v / d.total * C; return el;
     }).join('');
     countTo(view.querySelector('#stFree'), d.folder ? d.data : d.free, big);
-    view.querySelector('#stOf').textContent = d.folder ? 'in this folder' : `free of ${fmt(d.total, true)}`;
+    view.querySelector('#stOf').textContent = d.folder ? 'in this folder' : `free of ${fmtBytes(d.total, true)}`;
     const snapshotNote = !hidden && s.hidden?.snapshots.count > 0;
     // nothing to show any more (say the volume read failed): close it rather than leave an empty panel
     if (!(s.hidden && (hidden || snapshotNote) || !vol && hasParts(s))) hiddenOpen = false;
@@ -855,7 +849,7 @@
       const opens = n === 'Hidden by macOS' ? s.hidden : !vol && SEC[n] && hasParts(s, SEC[n]);
       return opens ? `<button ${disclosure} data-sec="${SEC[n] || ''}">${content} ${hiddenOpen ? '▴' : '▾'}</button>` : `<span>${content}</span>`;
     }).join('') + (snapshotNote ? `<button ${disclosure}>Time Machine local snapshots <b>${s.hidden.snapshots.count}</b> ${hiddenOpen ? '▴' : '▾'}</button>` : '')
-      + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmt)}</b></span>` : '')
+      + (d.purgeable > 0 ? `<span title="Space macOS can reclaim from files, snapshots and caches"><i class="st-stripe"></i>Purgeable<b>${about(d.purgeable, fmtBytes)}</b></span>` : '')
       + (needFda ? `<button class="st-fda-line" data-act="fda" ${s.demo ? 'disabled' : ''}>${I.lock}${needFda} folder${needFda === 1 ? '' : 's'} ${needFda === 1 ? 'needs' : 'need'} Full Disk Access<b>Grant</b></button>` : '');
     const details = view.querySelector('#stHiddenDetails');
     details.hidden = !hiddenOpen || !(s.hidden && (hidden || snapshotNote) || !vol && hasParts(s));
@@ -866,7 +860,7 @@
       line.html = `<span>Static preview</span><button class="hbtn" data-act="scan" disabled>${I.scan} Scan</button>`;
     } else if (sc.running) {
       const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
-      line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmt(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
+      line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmtBytes(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
         <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
     } else {
       line.html = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
@@ -875,7 +869,7 @@
     const rc = view.querySelector('#stReclaim');
     rc.hidden = !s.clean;
     countTo(view.querySelector('#stReclaimN'), s.clean || 0, big);
-    view.querySelector('#stCleanN').textContent = s.clean ? fmt(s.clean, true) : '';
+    view.querySelector('#stCleanN').textContent = s.clean ? fmtBytes(s.clean, true) : '';
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     // every scan gets the radar; a rescan shows it over the old map, dimmed
@@ -915,7 +909,7 @@
     const top = shapes.filter(s => s.depth === 1 && (!q || s.node.n.toLowerCase().includes(q)));
     const index = new Map(tree.kids?.map((n, i) => [n, i]));
     const max = Math.max(1, ...top.map(s => s.node.s));
-    view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmt(tree.s)}</b></div>` + top.map((s, i) => {
+    view.querySelector('#stList').html = `<div class="st-list-head"><span>${esc(tree.n === 'Macintosh HD' ? 'Macintosh HD' : tree.n)}</span><b>${fmtBytes(tree.s)}</b></div>` + top.map((s, i) => {
       const n = s.node, can = s.path && !n.v;
       const sub = n.v === 'hidden' ? 'Show what the scan could identify' : n.v === 'system' ? 'The sealed system, its recovery and updates' : n.v === 'swap' ? 'Memory macOS moved to disk' : n.v === 'pooled' ? 'Hard links and clones that folders in here share: counted once, here' : n.rest != null ? `${n.rest} items each too small to draw` : n.fold ? 'Counted as one' : n.closed ? 'macOS keeps this one private' : n.d ? `${(n.f || 0).toLocaleString()} file${n.f === 1 ? '' : 's'}` : 'File';
       if (n.v === 'hidden' && S().hidden || (n.v === 'system' || n.v === 'swap') && hasParts(S(), n.v)) return `<button class="st-row st-hidden-toggle" data-i="${index.get(n)}" data-sec="${n.v === 'hidden' ? '' : n.v}" data-act="hidden" aria-expanded="${hiddenOpen}" aria-controls="stHiddenDetails">
@@ -930,7 +924,7 @@
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
           <div class="st-row-bar"><i style="width:${n.s / max * 100}%;background:${s.fill}"></i></div></div>
-        <b class="st-row-size">${fmt(n.s)}</b>${menu}</div>`;
+        <b class="st-row-size">${fmtBytes(n.s)}</b>${menu}</div>`;
     }).join('');
   }
   function highlight() { view.querySelectorAll('.st-row').forEach(r => r.classList.toggle('hot', !!hot && hot.path != null && r.dataset.path === hot.path)); }
@@ -960,9 +954,9 @@
       return `<section class="st-group${open ? ' open' : ''}" style="--g:var(--st-${g})">
         <header data-act="group" data-v="${g}"><span class="st-gicon">${I[g]}</span>
           <div class="st-gtext"><b>${GROUPS[g][0]}</b><span>${GROUPS[g][1]}</span></div>
-          <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmt(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
+          <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmtBytes(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
           <span class="st-chev">${I.up}</span></header>
-        <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmt(i.size)}"></i>`).join('')}</div>
+        <div class="st-gbar">${list.slice(0, 40).map(i => `<i class="${picked.has(i.id) ? 'on' : ''}" style="flex:${i.size}" title="${esc(i.title)} · ${fmtBytes(i.size)}"></i>`).join('')}</div>
         ${open ? `<div class="st-items${opening === g ? ' enter' : ''}"><div class="st-items-head"><button class="linkish" data-act="allg" data-v="${g}">${all ? 'Pick none' : 'Pick all'}</button></div><div ${regions.list(list.map((i, n) => [i.id, row(i, n)]))}></div></div>` : ''}
       </section>`;
     }).join('') + `</div>`);
@@ -984,8 +978,8 @@
       <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
-        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}">Clean automatically…</button>` : ''}</div></div>
-      <b class="st-item-size">${i.shared ? `${fmt(i.size + i.shared)}<em title="Other folders share ${esc(fmt(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmt(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmt(i.size)}</b></label>`;
+        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}">Clean automatically…</button>` : ''}</div></div>
+      <b class="st-item-size">${i.shared ? `${fmtBytes(i.size + i.shared)}<em title="Other folders share ${esc(fmtBytes(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmtBytes(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmtBytes(i.size)}</b></label>`;
   }
 
   // Claude if it's installed, else whichever agent is
@@ -1005,16 +999,16 @@
     const C = d?.total || 1;
     ov.innerHTML = `<div class="st-review" role="dialog" aria-modal="true">
       <button class="st-min" id="stRvMin" title="Minimize: keeps cleaning in a pill at the bottom" aria-label="Minimize" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
-      <h3>Clean <span id="stRvTotal">${fmt(total)}</span></h3>
+      <h3>Clean <span id="stRvTotal">${fmtBytes(total)}</span></h3>
       <div class="st-diskbar"><i class="used" style="width:${(1 - d.free / C) * 100}%"></i><i class="gain" id="stGain" style="width:0%"></i></div>
-      <div class="st-diskline"><span>${fmt(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter"></b></div>
+      <div class="st-diskline"><span>${fmtBytes(d.free)} free now</span><span class="st-arrow">→</span><b id="stAfter"></b></div>
       <div class="st-plan">${['delete', 'command', 'trash'].map(h => {
         const l = by(h); if (!l.length) return '';
-        return `<div class="st-plan-g"><div class="st-plan-h">${HOW[h][2]}<b>${HOW[h][0]}</b><span>${HOW[h][1]}</span><em>${fmt(l.reduce((a, i) => a + i.size, 0))}</em></div>
-          <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmt(i.size)}</b></li>`).join('')}</ul></div>`;
+        return `<div class="st-plan-g"><div class="st-plan-h">${HOW[h][2]}<b>${HOW[h][0]}</b><span>${HOW[h][1]}</span><em>${fmtBytes(l.reduce((a, i) => a + i.size, 0))}</em></div>
+          <ul>${l.map(i => `<li data-id="${esc(i.id)}"><span class="st-st"></span><span class="st-plan-t">${esc(i.title)}</span><span class="st-plan-p" title="${esc(i.path || i.cmd)}">${esc(tail(i.how === 'command' ? i.cmd : tilde(i.path || '')))}</span><b>${fmtBytes(i.size)}</b></li>`).join('')}</ul></div>`;
       }).join('')}</div>
       <p class="st-fine">Only what's listed here is touched. Each step is logged in DevDock's data folder.</p>
-      <div class="st-review-btns">${reviewer() ? `<button class="sel-ask ask-${esc(reviewer().id)} st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask ${esc(reviewer().label)}</span></button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmt(total)}</button></div>
+      <div class="st-review-btns">${reviewer() ? `<button class="sel-ask ask-${esc(reviewer().id)} st-ask" id="stRvAsk" title="${esc(reviewer().label)} reads each folder and flags anything that isn't safe to lose. Read-only: it can't delete anything.">${window.DevDockGlyph?.(reviewer().id) || ''}<span>Ask ${esc(reviewer().label)}</span></button>` : ''}<button class="hbtn" id="stRvCancel">Cancel</button><button class="st-go" id="stRvGo">Clean ${fmtBytes(total)}</button></div>
     </div>`;
     document.body.appendChild(ov);
     const close = () => { if (ov.dataset.running) return; reviewing = false; if (!canvas) picked.clear(); pill?.remove(); ov.classList.remove('in'); setTimeout(() => ov.remove(), 200); document.removeEventListener('keydown', key); };
@@ -1023,7 +1017,7 @@
     const prog = new CleanProgress(sel.length);
     const paintProjection = () => {
       const { freeAfter, gainPercent } = prog.projection(d.free, C, total);
-      ov.querySelector('#stAfter').textContent = `${fmt(freeAfter)} free after`;
+      ov.querySelector('#stAfter').textContent = `${fmtBytes(freeAfter)} free after`;
       ov.querySelector('#stGain').style.width = `${gainPercent}%`;
     };
     requestAnimationFrame(() => { ov.classList.add('in'); paintProjection(); });
@@ -1039,7 +1033,7 @@
       pill.classList.toggle('done', prog.done);
       pill.querySelector('.st-pill-arc').setAttribute('stroke-dasharray', `${(C2 * k).toFixed(1)} ${C2.toFixed(1)}`);
       pill.querySelector('.st-pill-t em').textContent = prog.label;
-      pill.querySelector('.st-pill-t b').textContent = `${fmt(prog.freed)} freed`;
+      pill.querySelector('.st-pill-t b').textContent = `${fmtBytes(prog.freed)} freed`;
     };
     const minimize = () => {
       ov.classList.add('min'); ov.inert = true; // hidden sheet takes no keys either
@@ -1057,7 +1051,7 @@
       ask.disabled = go.disabled = true;
       const request = `DevDock is about to free disk space by cleaning the ${sel.length === 1 ? "item" : `${sel.length} items`} below${sel.length > top.length ? ` (the ${top.length} biggest shown)` : ''}. Check each one and tell me if any isn't safe to lose: uncommitted or unpushed work, files that can't be rebuilt or downloaded again, something a running app or project still needs. Say plainly which are fine.`;
       const res = await sourceAction('agents', 'start', { agent: a.id, request, readOnly: true, cwd: '',
-        items: top.map(i => ({ kind: 'folder', name: i.title, facts: { path: i.path, size: fmt(i.size), how: HOW[i.how]?.[0], command: i.cmd, after: i.after, untouched: i.age ? ago(i.age) : '' } })) });
+        items: top.map(i => ({ kind: 'folder', name: i.title, facts: { path: i.path, size: fmtBytes(i.size), how: HOW[i.how]?.[0], command: i.cmd, after: i.after, untouched: i.age ? ago(i.age) : '' } })) });
       ask.disabled = go.disabled = false;
       if (!res) return;
       close();
@@ -1067,7 +1061,7 @@
       ov.dataset.running = '1';
       ov.querySelector('#stRvMin').hidden = false;
       ov.querySelector('.st-review h3').firstChild.textContent = 'Freed ';
-      countTo(ov.querySelector('#stRvTotal'), 0);
+      countTo(ov.querySelector('#stRvTotal'), 0, fmtBytes);
       ov.querySelector('.st-review-btns').innerHTML = `<span class="st-running">Cleaning…</span><button class="hbtn st-stop" id="stRvStop">${I.stop} Stop</button>`;
       const stopBtn = ov.querySelector('#stRvStop');
       let activeStep = null;
@@ -1109,7 +1103,7 @@
           detail.textContent = reason;
           li.appendChild(detail);
         }
-        countTo(ov.querySelector('#stRvTotal'), prog.freed);
+        countTo(ov.querySelector('#stRvTotal'), prog.freed, fmtBytes);
         paintPill();
       }
       reviewing = false;
@@ -1138,15 +1132,6 @@
     items = c.items;
     picked = new Set(items.filter(i => !i.blocked && picked.has(i.id)).map(i => i.id));
     renderClean();
-  }
-  function countTo(el, to, as) {
-    if (!el || +el.dataset.v === to && el.dataset.v != null) return;
-    const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now(), put = v => { el.dataset.now = v; if (as) el.html = as(v); else Live.text(el, fmt(v)); };
-    el.dataset.v = to;
-    cancelAnimationFrame(+el.dataset.raf);
-    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
-    const step = now => { const t = Math.min(1, (now - t0) / 700); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); else delete el.dataset.raf; };
-    el.dataset.raf = requestAnimationFrame(step);
   }
   function burst(at) {
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;

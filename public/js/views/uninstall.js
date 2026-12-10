@@ -8,7 +8,6 @@
   let sort = 'size';
   try { sort = localStorage.getItem('devdock:uninstall-sort') || 'size'; } catch {}
   const DAY = 864e5;
-  const fmt = b => b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b >= 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`;
   const tilde = p => window.tildify ? tildify(p) : p;
   const leftSize = a => a.left.filter(l => l.sure).reduce((s, l) => s + l.size, 0);
   // caches, logs and window state: the only thing taken from an app that stays, unless you pick more
@@ -67,7 +66,7 @@
     const max = Math.max(1, ...shown.map(a => a.size + leftSize(a)));
     el.html = `
       <div class="un-head">
-        <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmt(total)}<span> · plus ${fmt(left)} they keep in your Library</span></div>
+        <div class="un-sum"><b>${list.length} app${list.length === 1 ? '' : 's'}</b> take${list.length === 1 ? 's' : ''} ${fmtBytes(total)}<span> · plus ${fmtBytes(left)} they keep in your Library</span></div>
         <div class="tp-periods" role="radiogroup" aria-label="Sort">${SORTS.map(([k, l]) => `<button role="radio" aria-checked="${k === sort}" data-un="sort" data-v="${k}">${l}</button>`).join('')}</div>
         ${list.some(a => !a.protected && cacheSize(a)) ? `<button class="hbtn un-all" data-un="all" title="Every app's caches and logs, in one go: they rebuild themselves. Settings, open windows and data are never in it, and the apps stay.">${I.broom}<span>Clean all caches</span></button>` : ''}
         <button class="hbtn un-refresh" data-un="reload" title="List again"${loading ? ' disabled' : ''}>${loading ? 'Listing…' : 'Refresh'}</button>
@@ -78,9 +77,9 @@
         return `<div class="un-row" data-id="${esc(a.id)}">
           ${icon(a)}
           <div class="un-name"><b>${esc(a.name)}</b><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span>
-            <i class="un-bar" title="${fmt(a.size)} app${ls ? `, ${fmt(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
+            <i class="un-bar" title="${fmtBytes(a.size)} app${ls ? `, ${fmtBytes(ls)} leftovers` : ''}"><i style="width:${(a.size / max * 100).toFixed(2)}%"></i><i class="l" style="width:${(ls / max * 100).toFixed(2)}%"></i></i></div>
           <span class="un-used ${tone}" title="${esc(tip)}">${a.pid != null ? '<em class="un-open">Open now</em>' : esc(u)}</span>
-          <span class="un-size"><b>${fmt(a.size + ls)}</b><span>${ls ? `${fmt(ls)} leftovers` : a.left.length ? 'maybe some leftovers' : 'no leftovers'}</span></span>
+          <span class="un-size"><b>${fmtBytes(a.size + ls)}</b><span>${ls ? `${fmtBytes(ls)} leftovers` : a.left.length ? 'maybe some leftovers' : 'no leftovers'}</span></span>
           <span class="un-acts">${a.left.length && !a.protected ? `<button class="hbtn un-clean" data-un="clean" data-v="${esc(a.id)}" aria-label="Clean what ${esc(a.name)} left" title="Its caches and logs, picked for you; settings and data only if you pick them. The app stays.">Clean</button>` : ''}
           <button class="un-go" data-un="review" data-v="${esc(a.id)}" aria-label="Uninstall ${esc(a.name)}"${a.protected ? ' disabled title="Part of macOS: System Integrity Protection keeps it"' : ''}>${I.trash}<span>Uninstall</span></button></span>
         </div>`;
@@ -116,15 +115,15 @@
     const leftSum = () => a.left.filter(l => picks.has(l.path)).reduce((s, l) => s + l.size, 0);
     const sum = () => (only ? 0 : a.size) + leftSum();
     const li = l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" ${picks.has(l.path) ? 'checked' : ''} aria-label="Include ${esc(tilde(l.path))}">
-      <span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span>${l.sure ? '' : `<em>${esc(l.why)}</em>`}</span><b>${fmt(l.size)}</b></li>`;
+      <span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span>${l.sure ? '' : `<em>${esc(l.why)}</em>`}</span><b>${fmtBytes(l.size)}</b></li>`;
     const maybe = a.left.filter(l => !l.sure);
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="${only ? `Clean what ${esc(a.name)} left` : `Uninstall ${esc(a.name)}`}">
-      <div class="un-rv-head">${icon(a)}<div><h3>${only ? `Clean what ${esc(a.name)} left` : `Uninstall ${esc(a.name)}`}</h3><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span></div><b class="un-rv-total" id="unTotal">${fmt(sum())}</b></div>
+      <div class="un-rv-head">${icon(a)}<div><h3>${only ? `Clean what ${esc(a.name)} left` : `Uninstall ${esc(a.name)}`}</h3><span>${a.version ? `${esc(a.version)} · ` : ''}${esc(a.bid)}</span></div><b class="un-rv-total" id="unTotal">${fmtBytes(sum())}</b></div>
       <div class="un-open-bar" id="unOpen" hidden></div>
       ${a.admin && !only ? `<div class="un-admin">${I.lock}<span>macOS owns this one (installed from the App Store or by the system), so Finder moves it and asks for your password, the same as dragging it to the Trash.</span></div>` : ''}
       <div class="st-plan">
-        ${only ? '' : `<div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmt(a.size)}</em></div>
-          <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmt(a.size)}</b></li></ul></div>`}
+        ${only ? '' : `<div><div class="st-plan-h">${I.trash}<b>The app</b><span>Moved to the Trash</span><em>${fmtBytes(a.size)}</em></div>
+          <ul><li class="un-lock"><span class="un-lk" title="Always included">${I.lock}</span><span class="un-lp"><span class="st-plan-p" title="${esc(a.path)}">${esc(tilde(a.path))}</span></span><b>${fmtBytes(a.size)}</b></li></ul></div>`}
         ${['cache', 'settings', 'data'].map(k => { const l = a.left.filter(x => x.sure && x.kind === k); return l.length ? `<div class="un-k-${k}"><div class="st-plan-h">${k === 'data' ? I.lock : I.trash}<b>${KIND[k][0]}</b><span>${KIND[k][1]}</span><em></em></div>${k === 'data' ? '<p class="un-warn">Not picked. Only include it if you are sure: ask Claude to look inside first.</p>' : ''}<ul>${l.map(li).join('')}</ul></div>` : ''; }).join('')}
         ${maybe.length ? `<div><div class="st-plan-h">${I.trash}<b>Might be its</b><span>Not picked: each says why it might be, check before you include it</span><em></em></div><ul>${maybe.map(li).join('')}</ul></div>` : ''}
         ${a.left.length ? '' : '<p class="st-fine">It left nothing in your Library that DevDock can tie to it.</p>'}
@@ -143,7 +142,7 @@
     $('#unCancel').onclick = close;
     const paintGo = () => {
       if (!$('#unGo')) return; // a run ended: Close/Done replaced the buttons
-      $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `${only ? 'Clean' : 'Uninstall'} · ${fmt(sum())}`;
+      $('#unTotal').textContent = fmtBytes(sum()); $('#unGo').textContent = `${only ? 'Clean' : 'Uninstall'} · ${fmtBytes(sum())}`;
       $('#unGo').disabled = a.pid != null || (only && !picks.size);
     };
     // open right now: macOS can't trash a running app cleanly, so Quit comes first
@@ -184,7 +183,7 @@
       });
       const freed = r.size + r.moved.reduce((s, m) => s + m.size, 0);
       $('.un-rv-head h3').textContent = keep ? `${a.name}'s leftovers are in the Trash` : `${a.name} is in the Trash`;
-      $('#unTotal').textContent = fmt(freed);
+      $('#unTotal').textContent = fmtBytes(freed);
       $('.st-review-btns').innerHTML = `${r.failed.length ? `<span class="st-fail">${r.failed.length} couldn't be moved</span>` : ''}<button class="st-go" id="unDone">Done</button>`;
       $('#unDone').onclick = close; $('#unDone').focus();
       if (keep) a.left = a.left.filter(l => !moved.has(l.path)); else if (list) list = list.filter(x => x.id !== a.id);
@@ -206,7 +205,7 @@
       const request = `DevDock is about to move ${keeps ? 'leftovers apps keep in ~/Library' : `${apps()[0].name} and what it keeps in ~/Library`} to the Trash${keeps ? ' (the apps stay installed)' : ''}${rows.length > top.length ? `; the ${top.length} biggest of ${rows.length} are below` : ''}. Check each and tell me if any isn't safe to lose: settings, licenses, sign-ins, projects or local data that isn't synced or backed up anywhere, or something another app still uses. Say plainly which are fine.`;
       btn.disabled = true;
       const res = await sourceAction('agents', 'start', { agent: r.id, request, readOnly: true, cwd: '',
-        items: top.map(({ a, l }) => ({ kind: 'folder', name: `${a.name}: ${tilde(l.path)}`, facts: { path: l.path, size: fmt(l.size), app: a.name, bundleId: a.bid, why: l.sure ? 'named after its bundle id' : l.why } })) });
+        items: top.map(({ a, l }) => ({ kind: 'folder', name: `${a.name}: ${tilde(l.path)}`, facts: { path: l.path, size: fmtBytes(l.size), app: a.name, bundleId: a.bid, why: l.sure ? 'named after its bundle id' : l.why } })) });
       btn.disabled = false;
       if (!res) return;
       close();
@@ -227,8 +226,8 @@
     ov.innerHTML = `<div class="st-review un-review" role="dialog" aria-modal="true" aria-label="Clean all caches">
       <div class="un-rv-head"><span class="un-ico un-ico-none">${I.broom}</span><div><h3>Clean all app caches</h3><span>${ready.length} app${ready.length === 1 ? '' : 's'} stay installed, with their settings and data</span></div><b class="un-rv-total" id="unTotal"></b></div>
       ${open.length ? `<div class="un-admin">${I.lock}<span>Skipped while open: ${esc(open.map(a => a.name).join(', '))}. Quit ${open.length === 1 ? 'it' : 'them'} to include ${open.length === 1 ? 'it' : 'them'}.</span></div>` : ''}
-      <div class="st-plan">${ready.map(a => `<div data-app="${esc(a.id)}"><div class="st-plan-h">${icon(a)}<b>${esc(a.name)}</b><span>${esc(a.bid)}</span><em>${fmt(cacheSize(a))}</em></div>
-        <ul>${a.left.filter(cache).map(l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" checked aria-label="Include ${esc(tilde(l.path))}"><span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span></span><b>${fmt(l.size)}</b></li>`).join('')}</ul></div>`).join('')}</div>
+      <div class="st-plan">${ready.map(a => `<div data-app="${esc(a.id)}"><div class="st-plan-h">${icon(a)}<b>${esc(a.name)}</b><span>${esc(a.bid)}</span><em>${fmtBytes(cacheSize(a))}</em></div>
+        <ul>${a.left.filter(cache).map(l => `<li data-path="${esc(l.path)}"><input type="checkbox" data-unpick="${esc(l.path)}" checked aria-label="Include ${esc(tilde(l.path))}"><span class="un-lp"><span class="st-plan-p" title="${esc(l.path)}">${esc(tilde(l.path))}</span></span><b>${fmtBytes(l.size)}</b></li>`).join('')}</ul></div>`).join('')}</div>
       <p class="st-fine">Only caches and logs named after each app's bundle id: apps make them again. Settings, sign-ins and data are never in this list; use an app's own Clean for those. Everything goes to the Trash: Put Back undoes it.</p>
       <div class="st-review-btns">${askBtn()}<button class="hbtn" id="unCancel">Cancel</button><button class="st-go" id="unGo"></button></div>
     </div>`;
@@ -240,7 +239,7 @@
     document.addEventListener('keydown', key);
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     $('#unCancel').onclick = close;
-    const paintGo = () => { $('#unTotal').textContent = fmt(sum()); $('#unGo').textContent = `Clean · ${fmt(sum())}`; $('#unGo').disabled = !picks.size; };
+    const paintGo = () => { $('#unTotal').textContent = fmtBytes(sum()); $('#unGo').textContent = `Clean · ${fmtBytes(sum())}`; $('#unGo').disabled = !picks.size; };
     paintGo();
     ov.addEventListener('change', e => { const p = e.target.dataset.unpick; if (p == null) return; e.target.checked ? picks.add(p) : picks.delete(p); paintGo(); });
     ask($('#unAsk'), () => ready, l => picks.has(l.path), 'all', close);
@@ -261,7 +260,7 @@
           else x.classList.add('kept');
         });
         freed += r ? r.moved.reduce((s, m) => s + m.size, 0) : 0;
-        $('#unTotal').textContent = fmt(freed);
+        $('#unTotal').textContent = fmtBytes(freed);
         a.left = a.left.filter(l => !moved.has(l.path));
       }
       delete ov.dataset.running;

@@ -126,11 +126,18 @@ mod tests {
     fn cpu_moves_and_stays_in_range() {
         let a = cpu_ticks().unwrap();
         let t = std::time::Instant::now();
-        let mut x = 0u64;
-        while t.elapsed().as_millis() < 300 { x = x.wrapping_add(1); }
-        assert!(x > 0);
-        let b = cpu_ticks().unwrap();
-        let p = cpu_percent(a, b).unwrap();
+        // the kernel's tick totals advance in coarse steps, so 300ms can read the same totals
+        // twice; spin until they move (None = no ticks yet, not a bad reading)
+        // keep the core busy while waiting, reading ticks at most every 50ms
+        let mut next = 300;
+        let p = loop {
+            while t.elapsed().as_millis() < next {}
+            // at least ~10 ticks per core, so one spinning core is a measurable share
+            let b = cpu_ticks().unwrap();
+            if b.all - a.all >= cores() * 10 { break cpu_percent(a, b).unwrap(); }
+            assert!(t.elapsed().as_secs() < 5, "cpu ticks did not advance in 5s");
+            next += 50;
+        };
         assert!(p > 0.0 && p <= 100.0, "{p}");
         // one core of N spinning is at least 1/N of the machine, minus scheduling noise
         assert!(p >= 100.0 / cores() as f64 * 0.5, "{p}% with {} cores", cores());

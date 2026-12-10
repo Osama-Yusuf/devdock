@@ -183,7 +183,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let (mut disk, mut parts) = (self.disk().await, self.parts());
-        if disk.is_object() && parts.is_object() {
+        if disk.is_object() && parts["macos"].is_array() {
             let devs: Vec<String> = mounts().iter().map(|m| unsafe { std::ffi::CStr::from_ptr(m.f_mntfromname.as_ptr()) }.to_string_lossy().into_owned()).collect();
             let (system, other) = macos_total(disk["system"].as_u64().unwrap_or(0), &parts["macos"], &devs);
             disk["system"] = system.into();
@@ -920,19 +920,29 @@ impl Storage {
     /// The container's volumes, refreshed in the background at most every 30s (a failure is
     /// cached too, so diskutil never runs per poll); the poll never waits. Swap is read fresh.
     fn parts(&self) -> Value {
-        let (macos, stale) = cached_parts(&self.st.lock().unwrap().parts, now_ms());
-        if stale && std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none() && !self.parts_busy.swap(true, Ordering::Relaxed) {
+        let live = std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none();
+        let ((macos, stale), empty) = {
+            let st = self.st.lock().unwrap();
+            (cached_parts(&st.parts, now_ms()), st.parts.is_none())
+        };
+        if stale && live && !self.parts_busy.swap(true, Ordering::Relaxed) {
             let c = crate::state::ctx();
             tokio::spawn(async move {
+                // clears the flag even if the refresh panics, so the next poll retries
+                struct Busy<'a>(&'a AtomicBool);
+                impl Drop for Busy<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Relaxed); } }
                 let me = &c.sources.storage;
+                let _busy = Busy(&me.parts_busy);
                 let v = hidden::volumes().await;
-                me.st.lock().unwrap().parts = Some((now_ms(), v));
-                me.parts_busy.store(false, Ordering::Relaxed);
+                let first = me.st.lock().unwrap().parts.replace((now_ms(), v)).is_none();
+                // the first fill ends "Measuring…"; later refreshes ride the normal poll
+                if first { c.sources.poke("storage"); }
             });
         }
+        let pending = parts_pending(empty, live, self.parts_busy.load(Ordering::Relaxed));
         let swap = hidden::swap();
         if macos.is_null() && swap.is_null() { return Value::Null; }
-        json!({ "macos": macos, "swap": swap })
+        json!({ "macos": macos, "swap": swap, "pending": pending })
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say
@@ -1354,6 +1364,12 @@ fn macos_total(mounted_sum: u64, vols: &Value, devs: &[String]) -> (u64, u64) {
     (system, system.saturating_sub(vols.iter().map(bytes).sum()))
 }
 
+/// Still waiting on the first diskutil read: nothing cached and a read in flight
+/// (a failed read caches Null or `[]`; a panicked one clears busy, so it stops being pending)
+fn parts_pending(empty: bool, live: bool, busy: bool) -> bool {
+    live && empty && busy
+}
+
 /// A cached value and whether it's due a refresh; reading never moves the timestamp
 fn cached_parts(cache: &Option<(i64, Value)>, now: i64) -> (Value, bool) {
     match cache { Some((t, v)) => (v.clone(), now - t >= 30_000), None => (Value::Null, true) }
@@ -1612,6 +1628,10 @@ mod tests {
         assert_eq!(cached_parts(&cache, 29_999).1, false);
         assert_eq!(cached_parts(&cache, 30_000), (json!([1]), true), "earlier hits did not extend it");
         assert_eq!(cached_parts(&None, 0), (Value::Null, true));
+        assert!(parts_pending(true, true, true), "first read in flight");
+        assert!(!parts_pending(true, true, false), "no read running (one panicked)");
+        assert!(!parts_pending(true, false, true), "a test root never reads volumes");
+        assert!(!parts_pending(false, true, true), "a cached read, even a failed one, is not pending");
         let vols = json!([{ "dev": "disk3s1", "bytes": 10 }, { "dev": "disk3s3", "bytes": 4 }, { "dev": "disk3s2", "bytes": 5 }]);
         let devs = ["/dev/disk3s1s1".to_string(), "/dev/disk3s2".into(), "/dev/disk3s10".into()];
         assert_eq!(macos_total(20, &vols, &devs), (24, 5), "only Recovery (disk3s3) was unmounted");

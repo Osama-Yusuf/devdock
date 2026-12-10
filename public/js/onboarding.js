@@ -55,6 +55,7 @@
     root.querySelector('.ob-back').onclick = () => go(step - 1);
     root.querySelector('.ob-next').onclick = () => step < STEPS - 1 ? go(step + 1) : finish(TabPrefs.TABS.map(t => t.id).filter(t => !picked.has(t)), true);
     root.addEventListener('click', e => {
+      if (e.target.closest('[data-fda]')) return sourceAction('storage', 'fda'); // only on click: opens System Settings, asks nothing
       const card = e.target.closest('[data-pick]');
       if (!card || card.dataset.pick === 'home') return;
       const t = card.dataset.pick;
@@ -91,7 +92,7 @@
     <div class="ob-hero">${document.querySelector('.logo svg').outerHTML.replace('width="20" height="20"', 'width="44" height="44"')}</div>
     <h1 id="obTitle">Everything running on your Mac, in one dock.</h1>
     <p class="ob-lead">Here's what DevDock already sees right now.</p>
-    <div class="ob-tiles">${TILES.map(([t, label]) => `<div class="ob-tile" data-tile="${t}"><b>&nbsp;</b><span>${label}</span></div>`).join('')}</div>`;
+    <div class="ob-tiles">${TILES.map(([t, label], i) => `<div class="ob-tile" data-tile="${t}" style="--i:${i}"><i>${icon(t, 18)}</i><b>&nbsp;</b><span>${label}</span></div>`).join('')}</div>`;
 
   const pick = () => `
     <h1 id="obTitle">Pick your tabs</h1>
@@ -110,11 +111,11 @@
     const list = TabPrefs.TABS.filter(t => picked.has(t.id));
     return `
     <h1 id="obTitle">You're set</h1>
-    <p class="ob-lead">${list.length} tabs in your dock. <kbd>⌘1</kbd>–<kbd>⌘9</kbd> jump between them.</p>
-    <div class="ob-dock">${list.map(t => `<span class="ob-chip" data-fly="${t.id}" title="${esc(t.name)}">${icon(t.id, 18)}<em>${esc(t.name)}</em></span>`).join('')}</div>
+    <p class="ob-lead">${list.length} tabs in your dock, each one key away.</p>
+    <div class="ob-dock">${list.map(t => `<span class="ob-chip" data-fly="${t.id}">${icon(t.id, 18)}<em>${esc(t.name)}</em><kbd>⌘${TabPrefs.TABS.indexOf(t) + 1}</kbd></span>`).join('')}</div>
     ${picked.has('storage') ? `<div class="ob-note">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-      <div><b>Optional: Full Disk Access</b><span>Storage works without it. With it, it can also size Mail, Safari and other protected folders. System Settings → Privacy &amp; Security → Full Disk Access.</span></div>
+      <div><b>Optional: Full Disk Access</b><span>Storage works without it. With it, it can also size Mail, Safari and other protected folders. </span><button type="button" class="ob-link" data-fda>Open Privacy Settings</button></div>
     </div>` : ''}`;
   };
 
@@ -127,11 +128,27 @@
       if (el.textContent !== text) { el.textContent = text; el.closest('.ob-card').classList.toggle('ob-has', !!text); }
     }
     for (const el of root.querySelectorAll('[data-tile]')) {
-      const n = c[el.dataset.tile], b = el.querySelector('b');
-      if (n === undefined || String(n) === b.textContent) continue;
-      b.textContent = n;
+      const n = c[el.dataset.tile];
+      if (n === undefined || n === +el.dataset.n) continue;
+      countUp(el, +el.dataset.n || 0, n);
+      el.dataset.n = n;
       el.classList.add('ob-ready');
     }
+  }
+
+  // a tile's number runs up to its count: fast ease-out, staggered on first reveal
+  function countUp(el, from, to) {
+    const b = el.querySelector('b'), first = !el.classList.contains('ob-ready');
+    if (calm()) { b.textContent = to; return; }
+    const start = performance.now() + (first ? 180 + +el.style.getPropertyValue('--i') * 70 : 0), ms = 600;
+    const frame = now => {
+      if (!b.isConnected) return;
+      const t = Math.min(1, Math.max(0, (now - start) / ms));
+      b.textContent = Math.round(from + (to - from) * (1 - (1 - t) ** 3));
+      if (t < 1) requestAnimationFrame(frame);
+    };
+    b.textContent = from;
+    requestAnimationFrame(frame);
   }
 
   const next = () => root.querySelector('.ob-next').click();

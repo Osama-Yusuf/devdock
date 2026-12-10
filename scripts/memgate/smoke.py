@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from memgate import PROBE, demo_server, redact, start_probe, wait_log
+from memgate import build_probe, demo_server, redact, start_probe, wait_log
 
 BUDGET_MS = 150_000  # shared readiness waits; the harness timeout below sits above it
 
@@ -144,9 +144,10 @@ def main():
     p.add_argument("--res", type=Path, default=Path("."))
     a = p.parse_args()
     started = time.monotonic()
+    probe_bin = build_probe()
     with demo_server(a.bin, a.res) as (stack, server, url, log):
         # Budget plus 16 steps of 300ms settle and render-time slack.
-        probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "400"], log, PRE)
+        probe = start_probe(stack, probe_bin, url, TOUR, ["--seconds", "400"], log, PRE)
         line = wait_log(probe, log, r"^result .*\n", BUDGET_MS / 1000 + 120, "UI smoke")
         problems = json.loads(json.loads(line.split(" ", 1)[1])[0])
     elapsed = time.monotonic() - started

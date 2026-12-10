@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { Session } = require('node:inspector');
+const { spawnSync } = require('node:child_process');
 
 const publicDir = path.join(__dirname, '../public');
 const read = file => fs.readFileSync(path.join(publicDir, file), 'utf8');
@@ -1319,13 +1320,16 @@ test('worktree removal off-tab invalidates the cached listing', async () => {
   assert.equal(document.querySelectorAll('#codingView .wt-name').length, 0);
 });
 
-test('perfcheck readiness waits for visible demo content before sampling each scenario', async () => {
+// The exact script perfcheck.py runs before its profile() call, via the same python3 as npm run perfcheck.
+const perfcheckSource = spawnSync('python3',
+  ['-E', '-s', '-B', '-c', 'import sys, perfcheck; sys.stdout.write(perfcheck.profile_source())'],
+  { cwd: path.join(__dirname, '../scripts/memgate'), encoding: 'utf8' });
+
+test('perfcheck readiness waits for visible demo content before sampling each scenario',
+  { skip: perfcheckSource.error ? 'python3 not found, cannot load perfcheck.profile_source()' : false }, async () => {
+  assert.equal(perfcheckSource.status, 0, perfcheckSource.stderr);
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json')));
-  // Same concatenation as perfcheck.py's measure(): tour.js + profile.js.
-  // The exact script perfcheck.py runs, before its profile() call.
-  const profile = require('node:child_process').execFileSync('python3',
-    ['-E', '-s', '-B', '-c', 'import sys, perfcheck; sys.stdout.write(perfcheck.profile_source())'],
-    { cwd: path.join(__dirname, '../scripts/memgate'), encoding: 'utf8' });
+  const profile = perfcheckSource.stdout;
   const tabs = ['home', 'servers', 'apps', 'storage', 'coding', 'machines', 'sessions', 'containers'];
   for (const scenario of [...tabs.map(tab => [tab]), tabs]) {
     const { context, document, replies, run } = dashboard();

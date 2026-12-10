@@ -1,6 +1,5 @@
 """Measure two releases under the same WKWebView workload."""
 import argparse
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import json
@@ -17,45 +16,24 @@ import tempfile
 import threading
 import time
 
-PROBE = Path(__file__).with_name("probe").resolve()
 
 
-BUILT, BUILDING = set(), threading.Lock()
+PROBE_DIR = None
 
 
-def sha256(data):
-    return hashlib.sha256(data).hexdigest()
+def build_probe():
+    """Compile probe.swift once per process into a temp dir that lives until exit."""
+    global PROBE_DIR
+    if PROBE_DIR is None:
+        tmp = tempfile.TemporaryDirectory(prefix="devdock-probe-")
+        result = subprocess.run(["swiftc", "-O", Path(__file__).with_name("probe.swift"),
+                                 "-o", Path(tmp.name) / "probe"], capture_output=True, text=True)
+        if result.returncode:
+            tmp.cleanup()
+            raise RuntimeError("probe build failed:\n" + result.stderr.strip())
+        PROBE_DIR = tmp
+    return Path(PROBE_DIR.name) / "probe"
 
-
-def build_probe(path):
-    """Compile probe.swift to path once per process. The stamp holds the hash of source, compiler
-    and flags plus the hash of the binary, so a stale or altered binary is rebuilt."""
-    path = Path(path)
-    with BUILDING:
-        if path in BUILT:
-            return path
-        source, flags = Path(__file__).with_name("probe.swift"), ["-O"]
-        version = subprocess.run(["swiftc", "--version"], capture_output=True, check=True).stdout
-        key = sha256(source.read_bytes() + version + " ".join(flags).encode())
-        stamp = path.with_name(path.name + ".sha256")
-        try:
-            fresh = stamp.read_text().split() == [key, sha256(path.read_bytes())]
-        except OSError:
-            fresh = False
-        if not fresh:
-            # Build and stamp through temp files in the same directory, so concurrent runs never
-            # see a half-written binary or a stamp for a different one.
-            temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            result = subprocess.run(["swiftc", *flags, source, "-o", temp], capture_output=True, text=True)
-            if result.returncode:
-                temp.unlink(missing_ok=True)
-                raise RuntimeError("probe build failed:\n" + result.stderr.strip())
-            binary = sha256(temp.read_bytes())
-            os.replace(temp, path)
-            temp.write_text(f"{key} {binary}\n")
-            os.replace(temp, stamp)
-        BUILT.add(path)
-        return path
 
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
@@ -164,14 +142,14 @@ def demo_server(binary, resources):
 
 
 def start_probe(stack, binary, url, script, options, log, pre=""):
-    return launch(stack, [build_probe(binary), url, "--pre", "window.__DEVDOCK_APP__=true;" + pre,
+    return launch(stack, [binary, url, "--pre", "window.__DEVDOCK_APP__=true;" + pre,
                           "--js", script, *options], log)
 
 
-def measure(binary, resources):
+def measure(binary, resources, probe):
     with demo_server(binary, resources) as (stack, server, url, log):
         with STARTING:
-            probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "480", "--gc", "60"], log)
+            probe = start_probe(stack, probe, url, TOUR, ["--seconds", "480", "--gc", "60"], log)
             ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
         wait_log(probe, log, "^tour complete$", 120, "demo tour")
         wait_log(probe, log, "^gc complete$", 120, "warm-up")
@@ -244,11 +222,12 @@ def main():
         return 0
     if not all((a.base_bin, a.base_res, a.head_bin, a.head_res)) or a.runs < 1 or not math.isfinite(a.budget):
         p.error("supply both binaries and resource directories, positive runs and a finite budget")
+    probe = build_probe()
     base, head = [], []
     # Each pair runs side by side so runner drift lands on both at once; WebKit processes are per app.
     with ThreadPoolExecutor(2) as pool:
         for _ in range(a.runs):
-            pair = [pool.submit(measure, a.base_bin, a.base_res), pool.submit(measure, a.head_bin, a.head_res)]
+            pair = [pool.submit(measure, a.base_bin, a.base_res, probe), pool.submit(measure, a.head_bin, a.head_res, probe)]
             base.append(pair[0].result())
             head.append(pair[1].result())
     b, h = summarize(base), summarize(head)

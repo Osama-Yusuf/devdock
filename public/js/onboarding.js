@@ -15,8 +15,9 @@
     return {
       servers: DevDock.portCount?.(),
       sessions: d.sessions?.sessions?.length,
-      containers: d.containers?.containers?.filter(c => c.state === 'running').length,
-      apps: d.apps?.apps?.length,
+      // each the headline its own tab shows (containers.js, apps.js)
+      containers: d.containers?.available ? d.containers.containers.filter(c => ['running', 'paused', 'restarting'].includes(c.state)).length : 0,
+      apps: d.apps?.apps?.filter(a => !a.system && a.kind === 'app').length,
       coding: d.coding?.agents?.length,
       machines: d.machines?.machines?.length,
       storage: d.storage?.disk?.free,
@@ -25,7 +26,7 @@
   }
   const LABEL = {
     servers: n => `${n} listening`, sessions: n => `${n} open`, containers: n => `${n} running`, apps: n => `${n} running`,
-    coding: n => `${n} running`, machines: n => `${n} added`, jobs: n => `${n} scheduled`,
+    coding: n => `${n} sessions`, machines: n => `${n} added`, jobs: n => `${n} scheduled`,
     storage: b => `${b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : Math.round(b / 1e9) + ' GB'} free`,
   };
   const badge = (tab, c) => c[tab] > 0 ? LABEL[tab](c[tab]) : '';
@@ -132,10 +133,13 @@
     for (const el of root.querySelectorAll('[data-tile]')) {
       const n = c[el.dataset.tile];
       if (n === undefined || n === +el.dataset.n) continue;
-      countUp(el, +el.dataset.n || 0, n);
+      el.hidden = n === 0; // nothing to show: the rest close up
+      if (n) countUp(el, +el.dataset.n || 0, n);
       el.dataset.n = n;
       el.classList.add('ob-ready');
     }
+    const tiles = root.querySelector('.ob-tiles');
+    tiles?.style.setProperty('--n', Math.max(1, tiles.querySelectorAll('[data-tile]:not([hidden])').length));
     const free = root.querySelector('[data-free]');
     if (free) paintFree(free, DevDock.sourceData.storage);
   }

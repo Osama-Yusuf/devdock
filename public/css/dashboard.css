@@ -3197,7 +3197,8 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .ob-lead { color: var(--text-muted); font-size: .9rem; margin-bottom: 26px; }
     .ob-hero { display: inline-grid; place-items: center; width: 72px; height: 72px; border-radius: 18px; margin: 6px 0 22px;
       background: linear-gradient(160deg, #1f2937, #0b0f15); box-shadow: 0 10px 30px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.06) inset; }
-    .ob-tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+    .ob-tiles { display: grid; grid-template-columns: repeat(var(--n, 5), 1fr); gap: 10px; }
+    .ob-tile[hidden] { display: none; }
     .ob-tile { --hue: var(--accent); padding: 14px 8px 12px; border-radius: 14px; display: grid; justify-items: center; gap: 2px;
       background: linear-gradient(180deg, color-mix(in srgb, var(--hue) 12%, var(--bg-group)), var(--bg-group));
       border: 1px solid color-mix(in srgb, var(--hue) 22%, var(--border-row));

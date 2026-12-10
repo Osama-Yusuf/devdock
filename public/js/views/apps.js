@@ -182,7 +182,7 @@
       <div class="stat"><span class="stat-value"></span><span class="stat-label">menu bar</span></div>
       <div class="stat"><span class="stat-value"></span><span class="stat-label">memory</span></div>`;
     const [apps, menus, memory] = stats.querySelectorAll('.stat-value');
-    Live.text(apps, mine.filter(a => a.kind === 'app').length);
+    Live.text(apps, DevDockViews.apps.count(d));
     Live.text(menus, mine.filter(a => a.kind === 'menu').length);
     Live.text(memory, formatMem(mine.reduce((n, a) => n + a.memMB, 0)));
     const f = FILTERS.some(([k]) => k === state.filter) ? state.filter : 'all';
@@ -271,6 +271,8 @@
   }
 
   DevDockViews.apps = {
+    // the headline: running apps, not helpers or system processes (onboarding shows it too)
+    count: d => d.apps.filter(a => !a.system && a.kind === 'app').length,
     render, act, killPid,
     leave() { order = []; },
     release() { noIcon.clear(); },

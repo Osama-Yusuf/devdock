@@ -14,8 +14,8 @@
       servers: DevDock.portCount?.(),
       sessions: d.sessions?.sessions?.length,
       // each the headline its own tab shows (containers.js, apps.js)
-      containers: !d.containers ? undefined : d.containers.available ? d.containers.containers.filter(c => ['running', 'paused', 'restarting'].includes(c.state)).length : 0,
-      apps: d.apps?.apps?.filter(a => !a.system && a.kind === 'app').length,
+      containers: d.containers && DevDockViews.containers.running(d.containers),
+      apps: d.apps && DevDockViews.apps.count(d.apps),
       coding: d.coding?.agents?.length,
       machines: d.machines?.machines?.length,
       storage: d.storage?.disk?.free,
@@ -65,7 +65,6 @@
     document.addEventListener('keydown', onKey, true);
     document.addEventListener('devdock:source', refresh);
     poll = setInterval(refresh, 1000); // ports arrive on their own channel
-    document.documentElement.classList.add('ob-open');
     go(0);
   }
 
@@ -98,7 +97,7 @@
 
   const pick = () => `
     <h1 id="obTitle">Pick your tabs</h1>
-    <p class="ob-lead">Tabs you leave off are hidden and don't load. Change this anytime in Settings.</p>
+    <p class="ob-lead">Tabs you leave off are hidden from the dock. Change this anytime in Settings.</p>
     <div class="ob-grid" role="group" aria-label="Tabs">${TabPrefs.TABS.map(t => `
       <button type="button" class="ob-card" data-pick="${t.id}" aria-pressed="${picked.has(t.id)}" ${t.id === 'home' ? 'aria-disabled="true"' : ''}
         aria-label="${esc(t.name)}: ${esc(t.blurb)}${t.id === 'home' ? ', always on' : ''}">
@@ -131,10 +130,10 @@
     }
     for (const el of root.querySelectorAll('[data-tile]')) {
       const n = c[el.dataset.tile];
-      if (n === undefined || n === +el.dataset.n) continue;
+      if (n === undefined) continue;
       el.hidden = n === 0; // nothing to show: the rest close up
-      if (n) countUp(el, +el.dataset.n || 0, n);
-      el.dataset.n = n;
+      // staggered on first reveal, after the tiles rise in
+      countTo(el.querySelector('b'), n, null, el.classList.contains('ob-ready') ? 0 : 180 + el.style.getPropertyValue('--i') * 70);
       el.classList.add('ob-ready');
     }
     const tiles = root.querySelector('.ob-tiles');
@@ -146,50 +145,33 @@
   // The Storage tab's own "Safe to clean" total (storage.rs: picked, unblocked findings), so both
   // always agree. It exists only after a scan; a first run starts one: it only reads, and skips the
   // folders that would ask for permission. Demo mode never scans.
-  const bytes = b => fmtBytes(b);
   // the scan onboarding started, so leaving Storage off stops it (storage.rs "stop")
   let scanAsked = false, scanOurs = false;
   function stopOurScan() {
     if (!scanOurs) return;
-    scanOurs = false;
+    scanOurs = scanAsked = false; // turned back on, Storage measures again
     sourceAction('storage', 'stop', {}, () => {});
   }
+  // words instead of a number: the next count starts fresh
+  const say = (b, text) => { delete b.dataset.v; delete b.dataset.now; b.textContent = text; };
   function paintFree(el, s) {
     if (!s) return;
     const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
     if (sc.at > 0 || s.clean > 0) {
-      if (+el.dataset.n !== s.clean) { countUp(el, +el.dataset.n || 0, s.clean || 0, bytes); el.dataset.n = s.clean || 0; }
+      countTo(b, s.clean || 0, fmtBytes);
       el.classList.add('ob-ready');
       k.textContent = s.clean ? (sc.running ? 'you can free · checking again…' : 'you can free safely, in Storage') : 'nothing to clean right now';
     } else if (sc.running) {
-      b.textContent = 'Measuring…';
-      k.textContent = `${bytes(sc.bytes || 0)} checked so far · read-only`;
+      say(b, 'Measuring…');
+      k.textContent = `${fmtBytes(sc.bytes || 0)} checked so far · read-only`;
     } else if (s.demo || !picked.has('storage')) {
-      b.textContent = '—';
+      say(b, '—');
       k.textContent = s.demo ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';
     } else {
-      b.textContent = 'Measuring…';
+      say(b, 'Measuring…');
       k.textContent = 'what you can free';
       if (!scanAsked) { scanAsked = scanOurs = true; sourceAction('storage', 'scan', {}, () => {}); }
     }
-  }
-
-  // a tile's number runs up to its count: fast ease-out, staggered on first reveal
-  function countUp(el, from, to, show = Math.round) {
-    const b = el.querySelector('b'), first = !el.classList.contains('ob-ready');
-    if (calm()) { b.textContent = show(to); return; }
-    const start = performance.now() + (first ? 180 + +el.style.getPropertyValue('--i') * 70 : 0), ms = 600;
-    const run = el.run = {};
-    // rAF stalls in a hidden or occluded window: the final number lands regardless
-    setTimeout(() => { if (el.run === run) b.textContent = show(to); }, start - performance.now() + ms + 50);
-    const frame = now => {
-      if (!b.isConnected || el.run !== run) return;
-      const t = Math.min(1, Math.max(0, (now - start) / ms));
-      b.textContent = show(from + (to - from) * (1 - (1 - t) ** 3));
-      if (t < 1) requestAnimationFrame(frame);
-    };
-    b.textContent = show(from);
-    requestAnimationFrame(frame);
   }
 
   const next = () => root.querySelector('.ob-next').click();
@@ -204,9 +186,7 @@
       const cols = getComputedStyle(root.querySelector('.ob-grid')).gridTemplateColumns.split(' ').length;
       const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - cols, ArrowDown: i + cols }[e.key];
       cards[Math.max(0, Math.min(cards.length - 1, to))].focus();
-    } else if (e.key === 'ArrowRight') next();
-    else if (e.key === 'ArrowLeft') go(step - 1);
-    else if (e.key === 'Tab') { // focus stays in the sheet
+    } else if (e.key === 'Tab') { // focus stays in the sheet
       const f = [...root.querySelectorAll('button')].filter(b => !b.hidden && b.offsetParent), i = f.indexOf(document.activeElement);
       // from outside the sheet: Tab lands on the first control, Shift+Tab on the last
       f[i < 0 ? (e.shiftKey ? f.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
@@ -230,7 +210,6 @@
     root = null;
     step = undefined;
     el.classList.add('ob-leaving');
-    document.documentElement.classList.remove('ob-open');
     const flights = chips.map(([tab, from], i) => flyTo(tab, from, i));
     await Promise.all([...flights, new Promise(r => setTimeout(r, calm() ? 0 : 260))]);
     el.remove();

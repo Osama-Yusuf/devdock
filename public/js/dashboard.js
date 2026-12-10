@@ -46,6 +46,21 @@
       return `${n >= 100 || short ? Math.round(n) : n.toFixed(1)} ${u[1]}`;
     };
 
+    // A number that runs up (or down) to its new value: ease-out, after an optional delay. as() formats it;
+    // without it the text is the rounded number. Unchanged or unknown values leave it alone.
+    window.countTo = (el, to, as, delay = 0) => {
+      if (!el || to === undefined || +el.dataset.v === to && el.dataset.v != null) return;
+      const from = +(el.dataset.now ?? el.dataset.v ?? 0), t0 = performance.now() + delay;
+      const put = v => { el.dataset.now = v; if (as) el.html = as(v); else Live.text(el, Math.round(v)); };
+      el.dataset.v = to;
+      cancelAnimationFrame(+el.dataset.raf);
+      clearTimeout(+el.dataset.land);
+      if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return put(to);
+      const step = now => { const t = Math.min(1, Math.max(0, (now - t0) / 700)); put(from + (to - from) * (1 - Math.pow(1 - t, 4))); if (t < 1) el.dataset.raf = requestAnimationFrame(step); else delete el.dataset.raf; };
+      el.dataset.raf = requestAnimationFrame(step);
+      el.dataset.land = setTimeout(() => put(to), delay + 750); // frames stall in a hidden window: the value lands anyway
+    };
+
     function esc(s) {
       return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
@@ -1306,8 +1321,9 @@
       }).then(r => r.ok).catch(() => false);
       if (!ok) return showToast('Could not save settings', 'warn', 'settings');
 
+      const tabsChanged = JSON.stringify(TabPrefs.clean(currentSettings.hiddenTabs)) !== JSON.stringify(TabPrefs.clean(body.hiddenTabs));
       currentSettings = { ...currentSettings, ...body };
-      DevDock.applyTabs(body.hiddenTabs);
+      if (tabsChanged) DevDock.applyTabs(body.hiddenTabs);
       updateExportVisibility(body.showExport);
       document.documentElement.dataset.tabs = body.tabLabels;
       document.querySelectorAll('.agents-dep').forEach(r => r.classList.toggle('is-off', !body.agentsEnabled));
@@ -1786,7 +1802,7 @@ $('settingsBtn').addEventListener('click', openSettings);
         case 'find': searchInput.focus(); searchInput.select(); break;
         // a hidden tab's ⌘n does nothing (setTab skips it); the numbers stay as the View menu shows them
         case 'tab-servers': case 'tab-sessions': case 'tab-containers': case 'tab-apps': case 'tab-coding': case 'tab-home': case 'tab-machines': case 'tab-storage': case 'tab-jobs': setTab(cmd.slice(4)); break;
-        case 'group-menu': setTab('servers'); setGroupBy(GROUP_MODES[(GROUP_MODES.indexOf(groupBy) + 1) % GROUP_MODES.length]); break;
+        case 'group-menu': if (!tabShown('servers')) break; setTab('servers'); setGroupBy(GROUP_MODES[(GROUP_MODES.indexOf(groupBy) + 1) % GROUP_MODES.length]); break;
         case 'history': window.location.href = '/history'; break;
         case 'export': if ($('exportBtn').offsetParent) $('exportBtn').click(); else showToast('Turn on the export button in Settings', 'info'); break;
         case 'theme': $('themeToggle').click(); break;
@@ -1810,12 +1826,13 @@ $('settingsBtn').addEventListener('click', openSettings);
       if (currentSettings.notifications) requestNotificationPermission();
       updateExportVisibility(currentSettings.showExport);
       document.documentElement.dataset.tabs = currentSettings.tabLabels || 'both';
+      // read before applyTabs: its fallback to Home would overwrite a saved tab that is still on
+      let savedTab = null;
+      try { savedTab = localStorage.getItem('devdock:tab'); } catch {}
       DevDock.applyTabs(currentSettings.hiddenTabs);
 
       const params = new URLSearchParams(location.search);
       const q = params.get('q'); // ?q= deep-links a search, ?tab= a tab
-      let savedTab = null;
-      try { savedTab = localStorage.getItem('devdock:tab'); } catch {}
       const ok = t => TabPrefs.shortcutTab(t, hiddenTabs);
       const initialTab = ok(params.get('tab')) ? params.get('tab') : ok(savedTab) ? savedTab : ok('servers') ? 'servers' : 'home';
       if (q) {

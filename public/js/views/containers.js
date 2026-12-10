@@ -541,7 +541,7 @@
         hints: [['OrbStack', 'open -a OrbStack'], ['Docker Desktop', 'open -a Docker'], ['Colima', 'colima start']] }));
       return;
     }
-    const r = d.reclaimable, up = d.containers.filter(c => !stopped(c)).length, n = d.containers.length;
+    const r = d.reclaimable, up = DevDockViews.containers.running(d), n = d.containers.length;
     stats.html = `
       <div class="stat"><span class="stat-value">${up}/${n}</span><span class="stat-label">running</span></div>
       <div class="stat"><span class="stat-value">${bytes(total(['containers', 'images', 'build', 'volumes'], r).size)}</span><span class="stat-label">reclaimable</span></div>`;
@@ -930,6 +930,8 @@
   }
 
   DevDockViews.containers = {
+    // the headline's "running" (onboarding shows it too); 0 while Docker is unavailable
+    running: d => d.available ? d.containers.filter(c => !stopped(c)).length : 0,
     stopK8s, k8sLogs, kMenu, openDetail, closeDetail, detailOpen: () => det,
     leave() { det = null; cleanupOpen = false; probed = false; opened = false; ssClose(); },
     setMode(m) { ssClose(); det = null; state.mode = m; save(); if (m !== 'k8s') opened = false; render(); },

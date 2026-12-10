@@ -3170,13 +3170,13 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     /* ── Onboarding (js/onboarding.js) ───────── */
     .ob {
       --ob-spring: cubic-bezier(.34, 1.4, .64, 1);
-      position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 24px;
+      position: fixed; inset: var(--titlebar-height) 0 0; z-index: 200; display: grid; place-items: center; padding: 24px; /* below the title bar: the window still drags */
       background: color-mix(in srgb, var(--bg-deep) 55%, transparent);
       backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
       animation: ob-fade .3s ease both;
     }
     .ob-sheet {
-      width: min(640px, 100%); max-height: calc(100vh - 48px); overflow: auto;
+      width: min(640px, 100%); max-height: calc(100vh - var(--titlebar-height) - 48px); overflow: auto;
       background: var(--bg-modal); border: 1px solid var(--border); border-radius: 20px;
       box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 30px 80px rgba(0,0,0,.35);
       padding: 40px 40px 20px; display: flex; flex-direction: column;
@@ -3268,7 +3268,7 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     .ob-ghost svg { width: 100%; height: 100%; }
     /* the smallest app window (800x500, app.rs) fits step 2 without scrolling */
     @media (max-height: 700px) {
-      .ob { padding: calc(var(--titlebar-height) + 4px) 16px 12px; }
+      .ob { padding: 8px 16px; }
       .ob-sheet { padding: 22px 26px 14px; max-height: calc(100vh - var(--titlebar-height) - 16px); }
       .ob-stage { min-height: 0; }
       .ob h1 { font-size: 1.3rem; margin-bottom: 4px; }

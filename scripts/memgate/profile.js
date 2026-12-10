@@ -1,24 +1,9 @@
 // Executed in the WKWebView page by callAsyncJavaScript.
 async function profile(tabs, warmup, seconds, gcEvery) {
-    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const ready = {
-        home: '#homeView .hcard',
-        servers: '#tableBody .port-link',
-        apps: '#appsView .app-twisty',
-        // Demo mode reports disk capacity, but does not scan the filesystem.
-        storage: '#storageView #stGauge circle[stroke]',
-        coding: '#codingView tr[data-key]',
-        machines: '#machinesView .mcard',
-        sessions: '#sessionsView tr[data-key]',
-        containers: '#containersView tr[data-key]',
-    };
+    const pause = sleep;
     async function waitFor(check, description) {
-        const deadline = performance.now() + 15000;
-        while (!check()) {
-            if (performance.now() >= deadline) {
-                throw Error(`Timed out waiting for ${description} (tab=${document.body.dataset.tab}, visibility=${document.visibilityState})`);
-            }
-            await pause(50);
+        if (!await until(check, 15000)) {
+            throw Error(`Timed out waiting for ${description} (tab=${document.body.dataset.tab}, visibility=${document.visibilityState})`);
         }
     }
     // Dashboard initialization selects the saved tab after fetching settings.
@@ -30,7 +15,7 @@ async function profile(tabs, warmup, seconds, gcEvery) {
             setTab(next);
             active = next;
         }
-        const selector = ready[active];
+        const selector = READY[active];
         if (!selector) throw Error('Missing readiness selector for ' + active);
         await waitFor(() => {
             if (document.hidden || document.body.dataset.tab !== active) return false;

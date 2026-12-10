@@ -410,7 +410,7 @@ impl Machines {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&p.key, std::fs::Permissions::from_mode(0o600));
         let read = |f: &Path| std::fs::read_to_string(f).map_err(|e| ApiErr::new(500, e.to_string()));
-        let (key, cert) = (read(&p.key)?, read(&p.cert)?);
+        let (key, cert) = (pin::normalize_key(&read(&p.key)?), read(&p.cert)?);
         let fp = pin::pem_fingerprint(&cert).ok_or_else(|| ApiErr::new(500, "DevDock's certificate is unreadable"))?;
         let action_key = keytool(c, &["pubkey", &p.action_key.to_string_lossy()], None).await.ok();
         let m = Arc::new(Master { key, cert, fp, action_key });

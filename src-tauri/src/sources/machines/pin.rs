@@ -37,7 +37,6 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
     let algs = provider.signature_verification_algorithms;
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(master.cert.as_bytes()).collect::<Result<_, _>>().map_err(|e| format!("DevDock's certificate: {e}"))?;
     let key = PrivateKeyDer::from_pem_slice(master.key.as_bytes()).map_err(|e| format!("DevDock's key: {e}"))?;
-    let key = match &key { PrivateKeyDer::Pkcs8(k) => pad_p256(k.secret_pkcs8_der()).map(|d| PrivateKeyDer::Pkcs8(d.into())).unwrap_or(key), _ => key };
     // DevDock's certificate is X.509 v1 (LibreSSL's `req -x509` makes those), which rustls's
     // key-matches-certificate check won't parse; the agent only hashes it, so skip that check
     let signer = provider.key_provider.load_private_key(key).map_err(|e| format!("DevDock's key: {e}"))?;
@@ -51,8 +50,16 @@ pub fn client(master: &Master, fp: Option<&str>) -> Result<reqwest::Client, Stri
     b.build().map_err(|e| e.to_string())
 }
 
-/// LibreSSL drops a leading zero byte from the P-256 scalar (about 1 key in 256), and ring
-/// only takes the fixed 32 bytes. Same key, padded back; None when it needs nothing.
+/// DevDock's key as ring can load it: LibreSSL drops a leading zero byte from the P-256
+/// scalar (1 key in 256), and ring only takes the fixed 32 bytes. Same key, padded back in
+/// memory; the file is left alone. Anything else comes back unchanged.
+pub fn normalize_key(pem: &str) -> String {
+    match PrivateKeyDer::from_pem_slice(pem.as_bytes()) {
+        Ok(PrivateKeyDer::Pkcs8(k)) => pad_p256(k.secret_pkcs8_der()).map(|d| pem_block("PRIVATE KEY", &d)).unwrap_or_else(|| pem.into()),
+        _ => pem.into(),
+    }
+}
+
 fn pad_p256(der: &[u8]) -> Option<Vec<u8>> {
     fn tlv(b: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
         let (&t, b) = b.split_first()?;
@@ -103,10 +110,12 @@ pub fn describe(e: &reqwest::Error) -> String {
 pub fn pem_fingerprint(pem: &str) -> Option<String> { CertificateDer::from_pem_slice(pem.as_bytes()).ok().map(|c| sha256_hex(&c)) }
 
 /// DER to PEM with 64-character lines, as the Node app saved agentCert
-pub fn pem_of(der: &[u8]) -> String {
+pub fn pem_of(der: &[u8]) -> String { pem_block("CERTIFICATE", der) }
+
+fn pem_block(label: &str, der: &[u8]) -> String {
     let b = base64::engine::general_purpose::STANDARD.encode(der);
     let lines: Vec<&str> = b.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
-    format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+    format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -124,19 +133,40 @@ mod tests {
         (std::fs::read_to_string(k).unwrap(), std::fs::read_to_string(c).unwrap())
     }
 
+    // throwaway LibreSSL key whose scalar came out 31 bytes (ring rejects it as is), and its cert
+    const SHORT_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGGAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBGwwagIBAQQfZhmLA2VZil62Xud4\nA4pUZRMLb+x8bk1q/WriQZ6rQaFEA0IABCrYPPaw/AI0hOh+rz02ukb0NtXYGYis\nn5vVmWFQiaz8Zs96N9ygfHwPTqUJ0CGPe44D+5OTCvmiPK42d9LAzXw=\n-----END PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
+    const SHORT_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBEjCBuAIJALvzoAejiLdWMAoGCCqGSM49BAMCMBAxDjAMBgNVBAMMBXNob3J0\nMCAXDTI2MTIxMDE2MzkyN1oYDzIxMjYxMTE2MTYzOTI3WjAQMQ4wDAYDVQQDDAVz\naG9ydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCrYPPaw/AI0hOh+rz02ukb0\nNtXYGYisn5vVmWFQiaz8Zs96N9ygfHwPTqUJ0CGPe44D+5OTCvmiPK42d9LAzXww\nCgYIKoZIzj0EAwIDSQAwRgIhAKLErWAWnu8BBbw23Yr14FnNTKddlgdzyCG8QZVR\nOlnwAiEAjomA8iztmI1XZXKnRseqdph8iiqfFjmhjHF6BCMWuKA=\n-----END CERTIFICATE-----\n";
+    // throwaway key with a full 32-byte scalar
+    const FULL_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/aFvXgwEJp86ZaXR\nY64FghBYcocng6f6ID9H187xbFWhRANCAAScKGvfuGX9Pc5pk8LtI/RWimRfTmqx\nJtT2VUeSisLc8yQYu/aoqCElyT7486sMcFMcjvoCh6nSXN7+KQAWLF6W\n-----END PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
+
     #[test]
-    fn short_scalar_keys_load() {
-        // a throwaway LibreSSL key whose scalar came out 31 bytes; ring rejected it as is
-        let key = "-----BEGIN PRIVATE KEY-----\nMIGGAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBGwwagIBAQQfZhmLA2VZil62Xud4\nA4pUZRMLb+x8bk1q/WriQZ6rQaFEA0IABCrYPPaw/AI0hOh+rz02ukb0NtXYGYis\nn5vVmWFQiaz8Zs96N9ygfHwPTqUJ0CGPe44D+5OTCvmiPK42d9LAzXw=\n-----END PRIVATE KEY-----\n"; // gitleaks:allow throwaway test key
+    fn only_short_scalars_get_padded() {
+        assert_eq!(normalize_key(FULL_KEY), FULL_KEY);
+        let fixed = normalize_key(SHORT_KEY);
+        assert_ne!(fixed, SHORT_KEY);
+        let ring = rustls::crypto::ring::default_provider().key_provider;
+        assert!(ring.load_private_key(PrivateKeyDer::from_pem_slice(SHORT_KEY.as_bytes()).unwrap()).is_err());
+        assert!(ring.load_private_key(PrivateKeyDer::from_pem_slice(fixed.as_bytes()).unwrap()).is_ok());
+    }
+
+    /// the padded key signs a real handshake for a server that demands a client certificate
+    #[tokio::test(flavor = "multi_thread")]
+    async fn padded_short_key_signs_a_handshake() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("pinshort-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (_, cert) = keypair(&dir, "short", false);
-        let full = keypair(&dir, "full", false).0;
+        let (_, agent_cert) = keypair(&dir, "agent", true);
+        let master = Master { fp: pem_fingerprint(SHORT_CERT).unwrap(), key: normalize_key(SHORT_KEY), cert: SHORT_CERT.into(), action_key: None };
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(dir.join("short.pem"), SHORT_CERT).unwrap();
+        let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-Verify", "1", "-verify_return_error", "-CAfile"]).arg(dir.join("short.pem"))
+            .args(["-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem")).arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        for _ in 0..50 { if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() { break; } std::thread::sleep(Duration::from_millis(100)); }
+        let r = client(&master, Some(&pem_fingerprint(&agent_cert).unwrap())).unwrap().get(format!("https://127.0.0.1:{port}/")).send().await;
+        let _ = srv.kill();
+        let _ = srv.wait();
         let _ = std::fs::remove_dir_all(dir);
-        let master = Master { fp: pem_fingerprint(&cert).unwrap(), key: key.into(), cert, action_key: None };
-        client(&master, None).expect("a 31-byte scalar loads once padded");
-        let PrivateKeyDer::Pkcs8(k) = PrivateKeyDer::from_pem_slice(full.as_bytes()).unwrap() else { panic!() };
-        assert_eq!(pad_p256(k.secret_pkcs8_der()), None);
+        assert_eq!(r.unwrap().status(), 200);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -149,6 +179,7 @@ mod tests {
         let master = Master { fp: pem_fingerprint(&cert).unwrap(), key, cert, action_key: None };
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // openssl's test server answers any GET with a status page
+        std::fs::write(dir.join("short.pem"), SHORT_CERT).unwrap();
         let mut srv = Command::new("/usr/bin/openssl").args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"]).arg(dir.join("agentk.pem"))
             .arg("-cert").arg(dir.join("agentc.pem")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let url = format!("https://127.0.0.1:{port}/");

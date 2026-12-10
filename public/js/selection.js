@@ -150,7 +150,7 @@
     toggle(row.dataset.key);
   });
   const typing = () => document.activeElement?.matches('input, textarea, select, [contenteditable]');
-  const overlayOpen = () => [...document.querySelectorAll('.modal-overlay, .confirm-overlay')].some(m => m.style.display && m.style.display !== 'none');
+  const overlayOpen = () => !!document.getElementById('onboarding') || [...document.querySelectorAll('.modal-overlay, .confirm-overlay')].some(m => m.style.display && m.style.display !== 'none');
   document.addEventListener('keydown', e => {
     if (overlayOpen()) return;
     if (e.key === 'Escape' && composerOpen) { e.preventDefault(); return closeComposer(); }

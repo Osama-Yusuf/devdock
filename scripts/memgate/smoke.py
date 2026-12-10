@@ -135,6 +135,10 @@ TOUR = (Path(__file__).with_name("tour.js").read_text() + r"""return await (asyn
         if (!READY[tab]) problems.push(`${tab}: no readiness selector in tour.js`);
         await step(tab, tab, () => setTab(tab), READY[tab] && shown(READY[tab]), READY[tab]);
     }
+    // Turning a tab off must leave the one on screen drawn (it once released it mid-render).
+    await step('storage (Jobs off)', 'storage', () => { setTab('storage'); DevDock.applyTabs(['jobs']); },
+               shown(READY.storage), READY.storage);
+    DevDock.applyTabs([]);
     await step('machines', 'machines', () => { setTab('machines'); DevDockViews.machines.open(DEMO_MACHINE); },
                shown('.mtabs'), '.mtabs');
     let keys = [];

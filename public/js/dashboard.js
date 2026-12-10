@@ -1436,13 +1436,15 @@
       currentSettings.hiddenTabs = hiddenTabs;
       for (const b of tabButtons) b.hidden = hiddenTabs.includes(b.dataset.tab);
       if (hiddenTabs.includes(DevDock.tab)) setTab('home'); // leave it first, then let it go
-      // every view drawn so far may link into a tab that just went: draw them again
-      for (const tab of TABS) if (tab !== 'servers' && tabState[tab].root.childElementCount) releaseTab(tab, tabState[tab]);
+      // cached views may link into a tab that just went: let them go (never the one on screen),
+      // and redraw the one on screen, whose links check tabShown()
+      for (const tab of TABS) if (tab !== 'servers' && tab !== DevDock.tab && tabState[tab].root.childElementCount) releaseTab(tab, tabState[tab]);
       if (DevDock.tab !== 'servers') renderActiveView(true);
       positionTabIndicator();
     };
     // links into a tab (Home's "Show in …", vitals menus) only show while that tab does
     window.tabShown = tab => !!TabPrefs.shortcutTab(tab, hiddenTabs);
+    DevDock.hiddenTabs = () => hiddenTabs;
     function setTab(next, active = document.activeElement, keepTabFocus = false) {
       if (!TabPrefs.shortcutTab(next, hiddenTabs)) return;
       const button = tabButtons.find(b => b.dataset.tab === next);

@@ -330,11 +330,32 @@ mod tests {
     }
 
     #[test]
-    fn git_branch_and_github_of_this_repo() {
-        let here = env!("CARGO_MANIFEST_DIR");
-        let out = std::process::Command::new("git").args(["-C", here, "rev-parse", "--abbrev-ref", "HEAD"]).output().unwrap();
-        assert_eq!(git_branch(here).unwrap(), String::from_utf8(out.stdout).unwrap().trim());
-        assert_eq!(github_url(here).as_deref(), Some("https://github.com/Osama-Yusuf/devdock"));
+    fn git_branch_and_github_of_a_real_repo() {
+        // A repo of our own with a known branch and remote, so CI's detached checkout can't skew it.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let d = Cleanup(std::env::temp_dir().join(format!("dd-git-real-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&d.0);
+        std::fs::create_dir_all(&d.0).unwrap();
+        let dir = d.0.to_str().unwrap();
+        let git = |args: &[&str]| {
+            // No global or system config: hooks, signing and templates there are the developer's, not ours.
+            // GIT_DIR and friends (set when tests run under a git hook) would point at another repo.
+            let o = std::process::Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
+                .args(["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "feature/smoke"]);
+        git(&["remote", "add", "origin", "git@github.com:octo/demo.git"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "test: empty"]);
+        assert_eq!(git_branch(dir).as_deref(), Some("feature/smoke"));
+        assert_eq!(github_url(dir).as_deref(), Some("https://github.com/octo/demo"));
+        // Detached HEAD, as on a CI checkout: the short commit id.
+        let sha = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "--detach"]);
+        assert_eq!(git_branch(dir), Some(sha[..7].to_string()));
         assert_eq!(git_branch("/"), None);
     }
 

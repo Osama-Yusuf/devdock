@@ -132,7 +132,7 @@ pub fn launchd_job(d: &Value, path: &str, scope: &str, list: &HashMap<String, (O
     let mut schedule = json!({});
     if !d["StartCalendarInterval"].is_null() { schedule["calendar"] = d["StartCalendarInterval"].clone(); }
     if let Some(n) = d["StartInterval"].as_i64().or_else(|| d["StartInterval"].as_str().and_then(|s| s.parse().ok())) { schedule["interval"] = json!(n); }
-    // plutil's raw fallback gives scalars as strings
+    // plutil's per-key raw fallback (plists the crate rejects) gives scalars as strings
     let flag = |v: &Value| match v { Value::String(s) => Some(json!(s == "true")), Value::Null => None, v => Some(v.clone()) };
     if flag(&d["RunAtLoad"]) == Some(json!(true)) { schedule["runAtLoad"] = json!(true); }
     if let Some(k) = flag(&d["KeepAlive"]).filter(|k| *k != json!(false)) { schedule["keepAlive"] = k; }

@@ -16,7 +16,28 @@ import tempfile
 import threading
 import time
 
-PROBE = Path(__file__).with_name("probe").resolve()
+
+
+PROBE_DIR = None
+
+
+def build_probe():
+    """DEVDOCK_PROBE if set (a prebuilt probe, so CI compiles once per job), else compile probe.swift
+    once per process into a temp dir that lives until exit."""
+    global PROBE_DIR
+    if os.environ.get("DEVDOCK_PROBE"):
+        return Path(os.environ["DEVDOCK_PROBE"]).resolve()
+    if PROBE_DIR is None:
+        tmp = tempfile.TemporaryDirectory(prefix="devdock-probe-")
+        result = subprocess.run(["swiftc", "-O", Path(__file__).with_name("probe.swift"),
+                                 "-o", Path(tmp.name) / "probe"], capture_output=True, text=True)
+        if result.returncode:
+            tmp.cleanup()
+            raise RuntimeError("probe build failed:\n" + result.stderr.strip())
+        PROBE_DIR = tmp
+    return Path(PROBE_DIR.name) / "probe"
+
+
 # The probe may find its WebKit PIDs by elimination, so only one probe starts at a time.
 STARTING = threading.Lock()
 TOUR = Path(__file__).with_name("tour.js").read_text() + r"""await (async () => {
@@ -128,10 +149,10 @@ def start_probe(stack, binary, url, script, options, log, pre=""):
                           "--js", script, *options], log)
 
 
-def measure(binary, resources):
+def measure(binary, resources, probe):
     with demo_server(binary, resources) as (stack, server, url, log):
         with STARTING:
-            probe = start_probe(stack, PROBE, url, TOUR, ["--seconds", "480", "--gc", "60"], log)
+            probe = start_probe(stack, probe, url, TOUR, ["--seconds", "480", "--gc", "60"], log)
             ids = json.loads(wait_log(probe, log, r"^\{.*\}$", 45, "WebKit PID discovery"))
         wait_log(probe, log, "^tour complete$", 120, "demo tour")
         wait_log(probe, log, "^gc complete$", 120, "warm-up")
@@ -204,11 +225,12 @@ def main():
         return 0
     if not all((a.base_bin, a.base_res, a.head_bin, a.head_res)) or a.runs < 1 or not math.isfinite(a.budget):
         p.error("supply both binaries and resource directories, positive runs and a finite budget")
+    probe = build_probe()
     base, head = [], []
     # Each pair runs side by side so runner drift lands on both at once; WebKit processes are per app.
     with ThreadPoolExecutor(2) as pool:
         for _ in range(a.runs):
-            pair = [pool.submit(measure, a.base_bin, a.base_res), pool.submit(measure, a.head_bin, a.head_res)]
+            pair = [pool.submit(measure, a.base_bin, a.base_res, probe), pool.submit(measure, a.head_bin, a.head_res, probe)]
             base.append(pair[0].result())
             head.append(pair[1].result())
     b, h = summarize(base), summarize(head)

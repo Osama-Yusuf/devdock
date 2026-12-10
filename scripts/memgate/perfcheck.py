@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-from memgate import demo_server, growth_rate, start_probe, wait_log
+from memgate import build_probe, demo_server, growth_rate, start_probe, wait_log
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -87,8 +87,7 @@ def builds(ref):
                     print("Using cached base release", flush=True)
                 prepare(ROOT)
                 head_bin = release_binary(ROOT, ROOT / "src-tauri/target")
-                probe = CACHE / "probe"
-                subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
+                probe = build_probe()
                 yield {"base": (cache_bin, base), "head": (head_bin, ROOT)}, probe
             finally:
                 # The checkout is ours. npm and cargo generated ignored build resources in it.
@@ -162,10 +161,15 @@ def parse_run(log, warmup, seconds, gc_every):
     return metrics
 
 
+def profile_source():
+    """The page helpers and profiler, in load order. tests/view-lifecycle.test.js reads this too."""
+    return (HERE / "tour.js").read_text() + (HERE / "profile.js").read_text()
+
+
 def measure(build, probe, tabs, warmup, seconds):
     gc_every = 15 if seconds >= MIN_SLOPE_SECONDS else 2
     call = f"return await profile({json.dumps(tabs)}, {warmup}, {seconds}, {gc_every});"
-    script = (HERE / "tour.js").read_text() + (HERE / "profile.js").read_text() + "\n" + call
+    script = profile_source() + "\n" + call
     with demo_server(*build) as (stack, server, url, log):
         timeout = warmup + seconds + max(35, seconds // 5)
         child = start_probe(stack, probe, url, script,
@@ -359,15 +363,13 @@ def test_release_settings():
 
 
 def live_self_test(binary):
-    with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "probe"
-        subprocess.run(["swiftc", "-O", HERE / "probe.swift", "-o", probe], check=True)
-        present = available(ROOT)
-        tabs = [tab for tab in TABS if tab in present]
-        for scenario in [[tab] for tab in tabs] + [tabs]:
-            name = scenario[0] if len(scenario) == 1 else "tab-cycle"
-            metrics = measure((binary, ROOT), probe, scenario, 0, max(1, 2 * len(scenario) - 2))
-            print(f"{name}: {metrics['nodes']} DOM nodes", flush=True)
+    probe = build_probe()
+    present = available(ROOT)
+    tabs = [tab for tab in TABS if tab in present]
+    for scenario in [[tab] for tab in tabs] + [tabs]:
+        name = scenario[0] if len(scenario) == 1 else "tab-cycle"
+        metrics = measure((binary, ROOT), probe, scenario, 0, max(1, 2 * len(scenario) - 2))
+        print(f"{name}: {metrics['nodes']} DOM nodes", flush=True)
 
 
 def self_test():

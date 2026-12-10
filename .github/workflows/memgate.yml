@@ -65,7 +65,10 @@ jobs:
         run: sh scripts/memgate/build.sh release .
       - name: Build WebKit probe
         id: probe
-        run: swiftc -O scripts/memgate/probe.swift -o scripts/memgate/probe
+        # Built once; smoke and memgate pick it up through DEVDOCK_PROBE.
+        run: |
+          swiftc -O scripts/memgate/probe.swift -o "$RUNNER_TEMP/probe"
+          echo "DEVDOCK_PROBE=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
       - name: UI smoke
         run: python3 -E -s -B scripts/memgate/smoke.py --bin src-tauri/target/release/devdock --res .
       - name: Measure memory

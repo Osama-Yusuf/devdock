@@ -73,8 +73,11 @@ pub fn short_hash(s: &str) -> String {
     sha2::Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A plist as JSON via plutil. One holding dates or data won't convert: then just the string `keys`, one by one
+/// A plist as JSON. The plist crate reads XML, binary and ASCII plists in process, dates included
+/// (plutil's json conversion refuses dates, and its per-key extract lost dicts on macOS 15).
+/// Anything the crate rejects goes to plutil: whole file, else the `keys` one by one.
 pub fn plist_json(plist: &Path, keys: &[&str]) -> Value {
+    if let Some(d) = plist::Value::from_file(plist).ok().and_then(|v| serde_json::to_value(v).ok()) { return d; }
     let d = Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(plist).output().ok()
         .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
     if !d.is_null() { return d; }
@@ -277,6 +280,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("Info.plist");
         std::fs::write(&p, r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.t</string><key>Built</key><date>2020-01-01T00:00:00Z</date><key>Cal</key><dict><key>Hour</key><integer>3</integer></dict></dict></plist>"#).unwrap();
+        let d = plist_json(&p, &["CFBundleIdentifier", "Cal"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(d["CFBundleIdentifier"], "com.t");
+        assert_eq!(d["Cal"]["Hour"], 3);
+    }
+
+    #[test]
+    fn plist_json_falls_back_to_plutil_for_files_the_crate_rejects() {
+        // plutil also reads JSON-format plists; the plist crate does not.
+        let dir = std::env::temp_dir().join(format!("plist-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Info.plist");
+        std::fs::write(&p, r#"{"CFBundleIdentifier":"com.t","Cal":{"Hour":3}}"#).unwrap();
+        assert!(plist::Value::from_file(&p).is_err());
         let d = plist_json(&p, &["CFBundleIdentifier", "Cal"]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(d["CFBundleIdentifier"], "com.t");

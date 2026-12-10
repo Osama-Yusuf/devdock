@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { Session } = require('node:inspector');
+const { spawnSync } = require('node:child_process');
 
 const publicDir = path.join(__dirname, '../public');
 const read = file => fs.readFileSync(path.join(publicDir, file), 'utf8');
@@ -1319,9 +1320,16 @@ test('worktree removal off-tab invalidates the cached listing', async () => {
   assert.equal(document.querySelectorAll('#codingView .wt-name').length, 0);
 });
 
-test('perfcheck readiness waits for visible demo content before sampling each scenario', async () => {
+test('perfcheck readiness waits for visible demo content before sampling each scenario', async t => {
+  // The exact script perfcheck.py runs before its profile() call, via the same python3 as npm run perfcheck.
+  const py = spawnSync('python3',
+    ['-E', '-s', '-B', '-c', 'import sys, perfcheck; sys.stdout.write(perfcheck.profile_source())'],
+    { cwd: path.join(__dirname, '../scripts/memgate'), encoding: 'utf8' });
+  if (py.error || (py.status && /xcode-select|developer tools/i.test(py.stderr)))
+    return t.skip(`python3 unavailable: ${py.error?.message || py.stderr.trim().split('\n')[0]}`);
+  assert.equal(py.status, 0, py.stderr);
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json')));
-  const profile = fs.readFileSync(path.join(__dirname, '../scripts/memgate/profile.js'), 'utf8');
+  const profile = py.stdout;
   const tabs = ['home', 'servers', 'apps', 'storage', 'coding', 'machines', 'sessions', 'containers'];
   for (const scenario of [...tabs.map(tab => [tab]), tabs]) {
     const { context, document, replies, run } = dashboard();

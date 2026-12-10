@@ -874,6 +874,7 @@ dependencies = [
  "qrcode",
  "regex-lite",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

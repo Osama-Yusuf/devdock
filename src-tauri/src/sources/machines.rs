@@ -233,6 +233,19 @@ struct Live {
     client: Option<reqwest::Client>,
 }
 
+// Public half of the agent release key (agent/install-agent.sh RELEASE_KEY, raw Ed25519).
+const AGENT_RELEASE_KEY: &str = "8OsF35ZXs2TgwqZ/YYrV+qP9IsJgQrTOUc6DjwwpSBs=";
+static BAD_SIG_LOGGED: std::sync::Once = std::sync::Once::new();
+
+/// Same check as the agent's verifyManifest: base64 Ed25519 over the exact manifest bytes.
+fn verified_manifest(body: &[u8], sig: &[u8], key_b64: &str) -> Option<Value> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key = b64.decode(key_b64).ok()?;
+    let sig = b64.decode(String::from_utf8_lossy(sig).trim()).ok()?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(body, &sig).ok()?;
+    serde_json::from_slice(body).ok()
+}
+
 #[derive(Default)]
 struct AgentReleaseCache {
     release: Option<(String, i64)>, // version and manifest expiry in Unix milliseconds
@@ -491,10 +504,18 @@ impl Machines {
             let cache = self.agent_release.clone();
             let http = c.http.clone();
             tokio::spawn(async move {
-                let manifest = async {
-                    http.get("https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json")
-                        .send().await.ok()?.error_for_status().ok()?.json().await.ok()
-                }.await;
+                const URL: &str = "https://github.com/Osama-Yusuf/devdock/releases/latest/download/agent-manifest.json";
+                let get = |url: String| { let http = http.clone(); async move {
+                    http.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()
+                } };
+                let manifest = match get(URL.into()).await {
+                    None => None,
+                    Some(body) => {
+                        let m = get(format!("{URL}.sig")).await.and_then(|sig| verified_manifest(&body, &sig, AGENT_RELEASE_KEY));
+                        if m.is_none() { BAD_SIG_LOGGED.call_once(|| eprintln!("agent-manifest.json signature missing or invalid: hiding agent updates")); }
+                        m
+                    }
+                };
                 cache.lock().unwrap().store(manifest, now_ms());
             });
         }
@@ -1170,6 +1191,22 @@ mod tests {
             assert_eq!(cache.poll(1_501), (None, false));
             assert_eq!(cache.poll(301_500), (None, true));
         }
+    }
+
+    #[test]
+    fn agent_manifest_needs_a_valid_signature() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let key = b64.encode(pair.public_key().as_ref());
+        let body = br#"{"version":"1.2","expires":"2099-01-01T00:00:00Z"}"#;
+        let sig = format!("{}\n", b64.encode(pair.sign(body).as_ref()));
+        assert_eq!(verified_manifest(body, sig.as_bytes(), &key).unwrap()["version"], "1.2");
+        let tampered = br#"{"version":"9.9","expires":"2099-01-01T00:00:00Z"}"#;
+        assert!(verified_manifest(tampered, sig.as_bytes(), &key).is_none());
+        assert!(verified_manifest(body, b"", &key).is_none());
+        assert!(verified_manifest(body, sig.as_bytes(), AGENT_RELEASE_KEY).is_none());
     }
 
     #[test]

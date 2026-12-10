@@ -124,6 +124,8 @@ struct St {
     /// the whole scan's size, kept while the map itself is let go
     scanned: Option<u64>,
     disk: Option<(i64, Value)>,
+    /// what makes up macOS and swap, read once per scan
+    parts: Option<(i64, Value)>,
     restored: bool,
 }
 
@@ -179,6 +181,7 @@ impl Storage {
         self.since.get_or_init(now_ms);
         self.restore();
         let disk = self.disk().await;
+        let parts = self.parts().await;
         self.vol_let_go(now_ms() - 5 * 60_000);
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
@@ -190,6 +193,7 @@ impl Storage {
             "home": home(),
             "scan": { "running": st.running, "files": files, "bytes": bytes, "started": st.started, "took": st.took, "at": st.at, "scanned": scanned },
             "snapshots": st.snapshots.count,
+            "parts": parts,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
             "vol": self.vol_json(),
@@ -904,6 +908,14 @@ impl Storage {
         let d = tokio::task::spawn_blocking(disk_now).await.unwrap_or(Value::Null);
         self.st.lock().unwrap().disk = Some((now_ms(), d.clone()));
         d
+    }
+
+    async fn parts(&self) -> Value {
+        let at = self.st.lock().unwrap().at;
+        if let Some((a, v)) = self.st.lock().unwrap().parts.clone() { if a == at { return v; } }
+        let v = hidden::parts().await;
+        self.st.lock().unwrap().parts = Some((at, v.clone()));
+        v
     }
 
     /// The Clean list: from the map, plus what Docker and Xcode say

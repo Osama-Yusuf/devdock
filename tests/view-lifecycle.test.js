@@ -803,6 +803,8 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   assert.match(html, /25.3 GB/);
   assert.match(html, /Earlier scans measured 2 of 8/);
   assert.match(html, /Purgeable space<\/div>.*about 19.0 GB/);
+  assert.match(html, /Preboot<\/div>.*13.0 GB/);
+  assert.match(html, /Swap in use.*Sleep image.*Reserved swap/);
   click('#stHiddenDetails [data-act="fda"]');
   click('#stHiddenDetails [data-act="thinSnapshots"]');
   await settle();

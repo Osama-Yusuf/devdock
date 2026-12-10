@@ -152,9 +152,71 @@ pub(super) fn breakdown(data: u64, scanned: u64, skipped: Option<&Skipped>, snap
         "other": remaining })
 }
 
+/// What makes up "macOS" and "Swap": the other volumes in the startup disk's APFS container,
+/// and the swap and sleep image on the VM volume. Read once per scan; nothing here needs root.
+pub(super) async fn parts() -> Value {
+    if std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some() { return Value::Null; }
+    let Some(container) = root_container() else { return Value::Null };
+    let apfs = run("/bin/sh", &["-c", &format!("/usr/sbin/diskutil apfs list -plist {container} | /usr/bin/plutil -convert json -o - -")],
+        Duration::from_secs(10)).await;
+    let swap = run("/usr/sbin/sysctl", &["-n", "vm.swapusage"], Duration::from_secs(5)).await;
+    let sleep = std::fs::metadata("/private/var/vm/sleepimage").map(|m| m.len()).unwrap_or(0);
+    parts_from(&apfs.stdout, &swap.stdout, sleep)
+}
+
+/// disk3s1s1 mounted at / -> disk3, the container every startup volume shares
+fn root_container() -> Option<String> {
+    let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c"/".as_ptr(), &mut sf) } != 0 { return None; }
+    let dev = unsafe { std::ffi::CStr::from_ptr(sf.f_mntfromname.as_ptr()) }.to_string_lossy().into_owned();
+    let n = dev.strip_prefix("/dev/disk")?.split('s').next()?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("disk{n}"))
+}
+
+/// "total = 11264.00M  used = 9762.88M  free = ..." in bytes
+fn swap_field(s: &str, key: &str) -> u64 {
+    let Some(v) = s.split(key).nth(1).and_then(|r| r.trim_start_matches([' ', '=']).split_whitespace().next()) else { return 0 };
+    let (num, scale) = match v.chars().last() { Some('K') => (&v[..v.len() - 1], 1024.0), Some('M') => (&v[..v.len() - 1], 1048576.0),
+        Some('G') => (&v[..v.len() - 1], 1073741824.0), _ => (v, 1.0) };
+    num.parse::<f64>().map(|n| (n * scale).round() as u64).unwrap_or(0)
+}
+
+fn parts_from(apfs_json: &str, swapusage: &str, sleepimage: u64) -> Value {
+    let apfs: Value = serde_json::from_str(apfs_json).unwrap_or(Value::Null);
+    let mut macos: Vec<Value> = apfs["Containers"].as_array().into_iter().flatten()
+        .flat_map(|c| c["Volumes"].as_array().into_iter().flatten())
+        .filter_map(|v| {
+            let role = v["Roles"].as_array().and_then(|r| r.first()).and_then(Value::as_str).unwrap_or("");
+            let bytes = v["CapacityInUse"].as_u64().unwrap_or(0);
+            (!matches!(role, "Data" | "VM") && bytes > 0).then(|| json!({ "name": v["Name"], "role": role, "bytes": bytes }))
+        }).collect();
+    macos.sort_by_key(|v| std::cmp::Reverse(v["bytes"].as_u64()));
+    let (total, used) = (swap_field(swapusage, "total"), swap_field(swapusage, "used"));
+    json!({ "macos": macos, "swap": { "total": total, "used": used, "sleepimage": sleepimage } })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_list_system_volumes_and_swap() {
+        let apfs = r#"{"Containers":[{"Volumes":[
+            {"Name":"Macintosh HD","Roles":["System"],"CapacityInUse":13660499968},
+            {"Name":"Preboot","Roles":["Preboot"],"CapacityInUse":12012589056},
+            {"Name":"Data","Roles":["Data"],"CapacityInUse":605008068608},
+            {"Name":"VM","Roles":["VM"],"CapacityInUse":11811192832},
+            {"Name":"Update","Roles":["Update"],"CapacityInUse":0},
+            {"Name":"Recovery","Roles":["Recovery"],"CapacityInUse":4012826624}]}]}"#;
+        let p = parts_from(apfs, "total = 2048.00M  used = 1536.50M  free = 511.50M  (encrypted)", 7);
+        let names: Vec<_> = p["macos"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Macintosh HD", "Preboot", "Recovery"]);
+        assert_eq!(p["macos"][2]["role"], "Recovery");
+        assert_eq!(p["swap"]["total"], 2048u64 * 1048576);
+        assert_eq!(p["swap"]["used"], 1611137024);
+        assert_eq!(p["swap"]["sleepimage"], 7);
+        assert_eq!(parts_from("", "", 0)["macos"].as_array().unwrap().len(), 0);
+    }
 
     #[test]
     fn tmutil_names_and_private_sizes_match_only_time_machine() {

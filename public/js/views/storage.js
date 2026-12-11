@@ -713,8 +713,8 @@
     view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
     view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size || !!S().scan?.running;
     // the whole Clean list (onboarding's number), and what's picked here, as the footer counts it
-    const found = S().found ?? 0, sel = items ? items.filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0) : S().clean || 0;
-    view.querySelector('#stCleanN').textContent = found ? `${fmtBytes(found)} found${sel ? ` · ${fmtBytes(sel)} picked` : ''}` : sel ? fmtBytes(sel, true) : '';
+    const found = S().found ?? 0, sel = items ? pickedBytes() : S().clean || 0;
+    view.querySelector('#stCleanN').textContent = found ? `${fmtBytes(found, true)}${sel ? ` · ${fmtBytes(sel, true)} picked` : ''}` : sel ? fmtBytes(sel, true) : '';
   }
 
   let opener = null;
@@ -970,10 +970,11 @@
     const sel = items.filter(i => picked.has(i.id));
     const foot = view.querySelector('#stFoot');
     if (!foot.firstChild) foot.innerHTML = `<span><b id="stFootN"></b><em id="stFootK"></em></span><button class="st-go" data-act="review">Review ${I.spark}</button>`;
-    countTo(foot.querySelector('#stFootN'), sel.reduce((a, i) => a + i.size, 0), big);
+    countTo(foot.querySelector('#stFootN'), pickedBytes(), big);
     foot.querySelector('#stFootK').textContent = `${sel.length} item${sel.length === 1 ? '' : 's'} picked`;
     paint();
   }
+  const pickedBytes = () => (items || []).filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0);
   function visible() {
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     return (items || []).filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));

@@ -610,11 +610,11 @@ impl Storage {
             roots.extend([format!("{h}/Library/Caches"), format!("{h}/Library/Developer")]);
             // ponytail: common project roots only; a project elsewhere waits for the full scan
             roots.extend(["repos", "code", "Code", "Projects", "projects", "Developer", "src", "dev", "work", "git", "github"].map(|d| format!("{h}/{d}")));
-            let (mut total, mut seen) = (0, std::collections::HashSet::new());
+            let (mut total, mut walked) = (0, vec![]);
             for root in roots {
                 if !live() { break; }
                 if dock.as_ref().is_some_and(|d| d.is_finished()) { total += docker_freed(dock.take().unwrap().await.unwrap_or_default()); }
-                if !quick_root(&root, hdev, &h, &mut seen) { continue; }
+                if !quick_root(&root, hdev, &h, &mut walked) { continue; }
                 let (r, p) = (root.clone(), prog.clone());
                 let Ok(t) = tokio::task::spawn_blocking(move || walk::walk_partial(&r, &p, QUICK_THREADS)).await else { continue };
                 let mut items = findings(&t, &h, now_ms(), &[], |b| find_bin(b).is_some());
@@ -624,11 +624,9 @@ impl Storage {
                     tokio::select! { (d, s) = async { tokio::join!(derived_data(&t, &h), simulators(&t, &h, prog.clone())) } => { items.extend(d); items.extend(s); }, _ = gone => break }
                 }
                 if !live() { break; }
+                quick_sizes(&mut items, &t, &root);
                 settle(&mut items);
-                // links and clones that may have names outside this walk count at its top (walk_partial):
-                // an item that is the top gives them back, so this stays a floor
-                let freed = |i: &Item| if i.path.as_deref() == Some(&*root) { i.size.saturating_sub(t.nodes[0].shared) } else { i.size };
-                total += items.iter().map(freed).sum::<u64>();
+                total += items.iter().map(|i| i.size).sum::<u64>();
                 set(true, total);
             }
             if let Some(d) = dock.filter(|_| live()) { total += docker_freed(d.await.unwrap_or_default()); }
@@ -1056,12 +1054,25 @@ impl Storage {
     }
 }
 
-/// A quick-look root: a real folder (a symlink may lead anywhere), on home's disk like the full
-/// scan, outside the folders that ask for permission, and not one already walked (~/code is ~/Code)
-fn quick_root(root: &str, hdev: Option<u64>, h: &str, seen: &mut std::collections::HashSet<u64>) -> bool {
+/// A quick-look root: a real folder under home with no symlink on the way (one may lead anywhere),
+/// on home's disk like the full scan, outside the folders that ask for permission, and walked once:
+/// not the same folder as one before (~/code is ~/Code), nor inside one, nor holding one
+fn quick_root(root: &str, hdev: Option<u64>, h: &str, walked: &mut Vec<(PathBuf, u64)>) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(m) = std::fs::symlink_metadata(root) else { return false };
-    m.is_dir() && Some(m.dev()) == hdev && !ASKS.iter().any(|a| root.starts_with(&format!("{h}/{a}"))) && seen.insert(m.ino())
+    let Ok(real) = std::fs::canonicalize(root) else { return false };
+    let ok = m.is_dir() && Some(m.dev()) == hdev && real == Path::new(root) && real.starts_with(h)
+        && !ASKS.iter().any(|a| real.starts_with(format!("{h}/{a}")))
+        && !walked.iter().any(|(w, ino)| *ino == m.ino() || real.starts_with(w) || w.starts_with(&real));
+    if ok { walked.push((real, m.ino())); }
+    ok
+}
+
+/// The walk's top holds bytes with names outside it in both its size and its shared (walk_partial
+/// puts every clone there too); the full scan counts them only as shared. An item that is the top
+/// gives them back, so it frees and holds what the full scan says, and settle keeps the same items.
+fn quick_sizes(items: &mut [Item], t: &Tree, root: &str) {
+    for i in items.iter_mut().filter(|i| i.path.as_deref() == Some(root)) { i.size = i.size.saturating_sub(t.nodes[0].shared); }
 }
 
 fn docker_freed(mut d: Vec<Item>) -> u64 { settle(&mut d); d.iter().map(|i| i.size).sum() }
@@ -1155,6 +1166,8 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
             while up != 0 { if BUILD_NAMES.contains(&&*t.nodes[up as usize].name) { nested = true; break; } up = t.nodes[up as usize].parent; }
             if nested { continue; }
             let path = format!("{root}/{}", kn.name);
+            // a package cache's own copy of a project (a Gradle or Go module) is the cache's to clean
+            if CACHES.iter().any(|c| path.starts_with(&format!("{h}/{}/", c.1)) || path.starts_with(&format!("{h}/.gradle/"))) { continue; }
             let after = match &*kn.name {
                 "node_modules" => "Comes back with npm install",
                 "target" => "Comes back on the next build",
@@ -1836,6 +1849,26 @@ mod tests {
         for i in &items { assert_eq!((i.size, i.shared), (0, 25 << 20), "{}: held elsewhere too, frees nothing", i.id); }
         // listed, never picked: cleaning them frees nothing
         assert!(items.iter().all(|i| !i.pick), "{items:?}");
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// A project inside a package cache (a module Gradle or Go downloaded) is the cache's: never
+    /// also a build folder, so its bytes count once
+    #[test]
+    fn a_project_inside_a_cache_is_not_a_build_folder() {
+        let t = std::env::temp_dir().join(format!("devdock-cachebuild-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let p = t.join(".gradle/caches/mod");
+        fs::create_dir_all(p.join(".git")).unwrap();
+        fs::create_dir_all(p.join("node_modules")).unwrap();
+        fs::write(p.join("package.json"), "{}").unwrap();
+        fs::write(p.join("node_modules/blob"), vec![1u8; 25 << 20]).unwrap();
+        let h = t.to_string_lossy().into_owned();
+        // the quick look walks the cache by itself; the full scan from home
+        for tree in [walk::walk_partial(&format!("{h}/.gradle/caches"), &Progress::default(), 2), walk::walk(&h, &[], &Progress::default())] {
+            let items = findings(&tree, &h, now_ms(), &[], |_| true);
+            assert!(!items.iter().any(|i| i.group == "builds"), "{:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
+        }
         fs::remove_dir_all(&t).unwrap();
     }
 

@@ -225,6 +225,9 @@
   // ── Kubernetes mode: kubectl runs once per ask (POST k8s/fetch): opening it, a pick, a tab, Refresh. No polling. ──
   const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
   const KGROUPS = [['Workloads', ['pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs']], ['Network', ['services', 'ingresses']], ['Config', ['configmaps', 'secrets']], ['Cluster', ['nodes', 'events']]];
+  // the shortcuts panel (index.html) names the groups ⌃n picks, from here
+  for (const el of document.querySelectorAll('[data-k8s-groups]')) el.textContent = KGROUPS.map(g => g[0]).join(', ');
+  for (const el of document.querySelectorAll('[data-k8s-n]')) el.textContent = KGROUPS.length;
   const KLABEL = { pods: 'Pods', deployments: 'Deployments', statefulsets: 'StatefulSets', daemonsets: 'DaemonSets', jobs: 'Jobs', cronjobs: 'CronJobs', services: 'Services', ingresses: 'Ingresses', configmaps: 'ConfigMaps', secrets: 'Secrets', nodes: 'Nodes', events: 'Events' };
   let kind = 'pods';
   try { kind = KLABEL[sessionStorage.getItem('devdock:k8s-kind')] ? sessionStorage.getItem('devdock:k8s-kind') : kind; } catch {}
@@ -382,7 +385,7 @@
   });
   document.addEventListener('mousedown', e => { if (ss && !ss.root.contains(e.target)) { ssClose(); render(); } });
   view.addEventListener('focusout', e => { if (ss && !ss.root.contains(e.relatedTarget)) { ssClose(); render(); } });
-  // ⌥← ⌥→ (or ⌥[ ⌥]) step through the groups, ⌃1–4 (keys.js) jumps to one; ⌥1–9 (keys.js) picks a type inside the group
+  // ⌥← ⌥→ (or ⌥[ ⌥]) step through the groups, ⌃1–n (keys.js) jumps to one; ⌥1–9 (keys.js) picks a type inside the group
   document.addEventListener('keydown', e => {
     const step = { ArrowLeft: -1, BracketLeft: -1, ArrowRight: 1, BracketRight: 1 }[e.code];
     if (!step || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || DevDock.tab !== 'containers' || state.mode !== 'k8s' || !kubectl() || det) return;

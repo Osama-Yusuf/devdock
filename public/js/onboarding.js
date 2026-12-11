@@ -146,7 +146,7 @@
   // always agree. It exists only after a scan; a first run starts one: it only reads, and skips the
   // folders that would ask for permission. Demo mode never scans.
   // the scan onboarding started, so leaving Storage off stops it (storage.rs "stop")
-  let scanAsked = false, scanOurs = false;
+  let scanAsked = false, scanOurs = false, sawScan = false; // sawScan: ours ran, so not running now means it ended
   function stopOurScan() {
     if (!scanOurs) return;
     scanOurs = scanAsked = false; // turned back on, Storage measures again
@@ -165,6 +165,7 @@
       k.textContent = !found ? 'nothing to clean right now' : sc.running ? 'you could free · checking again…'
         : `you could free, in Storage${s.clean && s.clean < found ? ` · ${fmtBytes(s.clean)} safe to clean now` : ''}`;
     } else if (sc.running) {
+      sawScan = true;
       // storage.rs quick_look: the Clean rules over just caches, Xcode and project folders, in
       // a second or two; a floor on what the full scan finds, so "at least"
       const q = s.quick || {};
@@ -172,6 +173,10 @@
       if (q.found > 0) { countTo(b, q.found, fmtBytes); el.classList.add('ob-ready'); } else say(b, '—');
       k.textContent = q.found > 0 ? `at least, you could free${q.running ? ' · still looking' : ''}`
         : `you could free · ${fmtBytes(sc.bytes || 0)} checked so far, read-only`;
+    } else if (sawScan) { // the scan stopped or failed with no list: what the quick look saw, or nothing made up
+      const q = s.quick || {};
+      if (q.found > 0) { countTo(b, q.found, fmtBytes); k.textContent = 'at least, you could free · scan in Storage for the rest'; }
+      else { say(b, '—'); k.textContent = 'scan in Storage to see what you can free'; }
     } else if (s.demo || !fresh || !picked.has('storage')) {
       say(b, '—');
       k.textContent = picked.has('storage') ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';

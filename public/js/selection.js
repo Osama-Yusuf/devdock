@@ -171,7 +171,7 @@
     const shown = new Set(rows().map(r => r.dataset.key));
     const own = view()?.bulk?.(its, shown) || [], note = own.note || '';
     actions = [...own, { label: 'Copy', title: 'Copy their names, one per line',
-      icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      icon: viewIcon('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 13),
       run: () => copyText([...new Set(its.map(i => i.name))].join('\n'), its.length > 1 ? 'Names' : 'Name') }];
     const hidden = [...sel.keys()].filter(k => !shown.has(k)).length;
     const agent = currentAgent();
@@ -230,7 +230,7 @@
     agent: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>',
     app: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   };
-  const ico = (k, s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${KIND_ICON[k] || KIND_ICON.server}</svg>`;
+  const ico = (kind, size = 13) => viewIcon(KIND_ICON[kind] || KIND_ICON.server, size);
 
   function openComposer() {
     if (!sel.size || !agentsOn()) return;
@@ -274,7 +274,7 @@
       <div class="cmp-input">
         <textarea rows="1" spellcheck="false" placeholder="${esc(sugs[0] ? sugs[0].text : `Ask about ${its.length === 1 ? its[0].name : 'these'}…`)}">${esc(text)}</textarea>
         ${sugs[0] ? '<kbd class="cmp-tab" title="Use the suggestion">tab</kbd>' : ''}
-        <button class="cmp-send" data-send title="Send  ↵" aria-label="Send"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        <button class="cmp-send" data-send title="Send  ↵" aria-label="Send">${viewIcon('<path d="M12 19V5M5 12l7-7 7 7"/>', 16, '', 2.4)}</button>
       </div>
       <div class="cmp-sugs">${sugs.map((s, i) => `<button class="cmp-sug" data-sug="${i}" style="--i:${i}">${s.icon}<span>${esc(s.text)}</span></button>`).join('')}</div>
     </div>`;

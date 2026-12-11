@@ -15,3 +15,11 @@ test('README separates release and unsigned installs and discloses Worktrees loo
     assert.match(privacy, detail);
   }
 });
+
+test('README changes run tests and the agent job has a time limit', () => {
+  const workflow = readFileSync(require.resolve('../.github/workflows/test.yml'), 'utf8');
+  const triggers = workflow.split(/^permissions:/m)[0];
+  assert.doesNotMatch(triggers, /paths-ignore:.*['"](?:\*\*\/)?(?:\*\.md|README\.md)['"]/);
+  const agent = workflow.split(/^  agent:$/m)[1];
+  assert.match(agent, /^    timeout-minutes: [1-9]\d*$/m);
+});

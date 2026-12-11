@@ -2,7 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 // dashboard.js's esc, which the row menus use
 globalThis.esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const { schedule, menuHTML, scoped, filtersFor } = require('../public/js/views/jobs.js');
+const { loadDashboardView } = require('./helpers/dashboard');
+const jobsView = loadDashboardView(require.resolve('../public/js/views/jobs.js'));
+const { schedule, menuHTML, scoped, filtersFor } = jobsView;
 
 test('launchd schedules read as plain English', () => {
   assert.equal(schedule({ calendar: { Hour: 3, Minute: 0 } }), 'Daily at 03:00');
@@ -32,7 +34,7 @@ test('cron lines read as plain English', () => {
   assert.equal(schedule({ cron: '0 0 1,15 * *' }), 'cron 0 0 1,15 * *');
 });
 
-const { toSchedule, fromSchedule } = require('../public/js/views/jobs.js');
+const { toSchedule, fromSchedule } = jobsView;
 
 test('form presets map to plist keys and cron expressions', () => {
   const cases = [
@@ -68,7 +70,7 @@ test('cron Every N only takes even steps', () => {
   assert.deepEqual(toSchedule({ kind: 'minutes', n: '45' }, 'launchd'), { StartInterval: 2700 });
 });
 
-const { commandOf } = require('../public/js/views/jobs.js');
+const { commandOf } = jobsView;
 test('the command box edits only what DevDock wrote', () => {
   assert.deepEqual(commandOf({ kind: 'launchd', args: ['/bin/sh', '-c', 'echo "a b" | tee x'] }), { text: 'echo "a b" | tee x', editable: true });
   assert.deepEqual(commandOf({ kind: 'launchd', args: ['/usr/bin/rsync', '-a', '/my dir', "it's"] }), { text: "/usr/bin/rsync -a '/my dir' 'it'\\''s'", editable: false });
@@ -76,7 +78,7 @@ test('the command box edits only what DevDock wrote', () => {
   assert.deepEqual(commandOf({ kind: 'cron', program: 'date +%F' }), { text: 'date +%F', editable: true });
 });
 
-const { presetsFor } = require('../public/js/views/jobs.js');
+const { presetsFor } = jobsView;
 test('each scheduler offers its own presets', () => {
   assert.deepEqual(presetsFor('cron'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'boot', 'cron']);
   assert.deepEqual(presetsFor('launchd'), ['minutes', 'hours', 'daily', 'weekly', 'monthly', 'login', 'keepalive']);
@@ -84,7 +86,7 @@ test('each scheduler offers its own presets', () => {
   assert.deepEqual(fromSchedule({ kind: 'launchd', schedule: { interval: 7200 } }), { kind: 'hours', n: 2 });
 });
 
-const { formHTML } = require('../public/js/views/jobs.js');
+const { formHTML } = jobsView;
 test('the label pattern renders as a valid regex', () => {
   const html = formHTML(null, ['launchd', 'cron']);
   const pat = html.match(/pattern="([^"]+)"/)[1];
@@ -124,7 +126,7 @@ test("a job id with a quote can't break out of its onclick", () => {
 });
 
 test('bulk leaves app jobs out unless only app jobs are picked', () => {
-  const { bulk } = require('../public/js/views/jobs.js');
+  const { bulk } = jobsView;
   const mine = { id: 'm', kind: 'launchd', scope: 'user', loaded: false }, app = { id: 'a', kind: 'launchd', scope: 'user', app: true, loaded: true };
   const labels = items => bulk(items.map(raw => ({ raw }))).map(a => a.label);
   assert.ok(!labels([mine, app]).includes('Disable'), 'the app job is not swept in');
@@ -132,7 +134,7 @@ test('bulk leaves app jobs out unless only app jobs are picked', () => {
 });
 
 test('an app job reads App in its chip and in the selection facts', () => {
-  const { rowHTML, pick } = require('../public/js/views/jobs.js');
+  const { rowHTML, pick } = jobsView;
   const app = { id: 'g', kind: 'launchd', scope: 'user', app: true, label: 'com.google.x', program: '/x', schedule: {} };
   global.DevDock = { sourceData: { jobs: { jobs: [app] } } };
   try {
@@ -141,7 +143,7 @@ test('an app job reads App in its chip and in the selection facts', () => {
   } finally { delete global.DevDock; }
 });
 
-const J = require('../public/js/views/jobs.js');
+const J = jobsView;
 const at = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi);
 const stamp = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
@@ -303,7 +305,7 @@ test('picking each template plans its command without throwing', () => {
 });
 
 test('schedWhy: a reason for an unsupported preset or an unstorable complete value, null while incomplete', () => {
-  const { schedWhy } = require('../public/js/views/jobs.js');
+  const { schedWhy } = jobsView;
   assert.equal(schedWhy({ kind: 'login' }, 'cron'), "cron can't run At login");
   assert.equal(schedWhy({ kind: 'minutes', n: 45 }, 'cron'), "cron can't repeat every 45 minutes", 'a complete value cron can\'t store');
   assert.equal(schedWhy({ kind: 'minutes', n: 15 }, 'cron'), null);
@@ -382,7 +384,7 @@ test('hiding a selected job drops it: select 3, hide 1, bulk acts on 2', async (
   globalThis.sourceAction = async (s, a, body) => { asked = body; return { done: body.ids.length }; };
   globalThis.showToast = () => {};
   try {
-    const { pick, bulk } = require('../public/js/views/jobs.js');
+    const { pick, bulk } = jobsView;
     const { hidden } = require('../public/js/rowmenu.js');
     hidden.showAll('jobs');
     const sel = ['a', 'b', 'c'];
@@ -405,7 +407,7 @@ test('bulk Hide hides any picked job, app ones too, and never calls the server',
   let called = false, toast;
   globalThis.sourceAction = async () => { called = true; };
   globalThis.showToast = m => { toast = m; };
-  const { pick, bulk } = require('../public/js/views/jobs.js');
+  const { pick, bulk } = jobsView;
   const { hidden } = require('../public/js/rowmenu.js');
   try {
     hidden.showAll('jobs');
@@ -453,7 +455,7 @@ test('Hide keys: a daemon is scoped, so a user job of the same label stays; user
   ] } } };
   const store = {};
   globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
-  const { pick, menuHTML } = require('../public/js/views/jobs.js');
+  const { pick, menuHTML } = jobsView;
   const { hidden } = require('../public/js/rowmenu.js');
   try {
     hidden.showAll('jobs');
@@ -476,7 +478,7 @@ test('old bare Hide keys move to scoped keys once: nothing reappears, no collisi
   globalThis.DevDock = { tab: 'jobs', sourceData: { jobs: { jobs } } };
   const store = {};
   globalThis.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
-  const { pick, render } = require('../public/js/views/jobs.js');
+  const { pick, render } = jobsView;
   const { hidden } = require('../public/js/rowmenu.js');
   globalThis.document = { getElementById: () => null, querySelector: () => null };
   try {

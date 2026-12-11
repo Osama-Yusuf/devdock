@@ -2,15 +2,14 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const test = require('node:test');
-const { runInNewContext } = require('node:vm');
+const { runDashboardScript } = require('../tests/helpers/dashboard');
 
 function loadView(name, data) {
   const nodes = {};
   const views = {};
   const rows = new Map();
   const file = join(__dirname, '../public/js/views', name + '.js');
-  runInNewContext(readFileSync(file, 'utf8'), {
-    viewIcon: require('../public/js/view-icon.js'),
+  runDashboardScript(readFileSync(file, 'utf8'), {
     DevDockViews: views, DevDock: { tab: name, sourceData: { [name]: data } },
     Live: { regions: () => ({
       list(entries) { rows.clear(); for (const [key, html] of entries) rows.set(key, html); return ''; },

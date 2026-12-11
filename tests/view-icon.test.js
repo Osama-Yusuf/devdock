@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const viewIcon = require('../public/js/view-icon.js');
+const { loadDashboardBase } = require('./helpers/dashboard');
+const { viewIcon } = loadDashboardBase();
 
 test('view icons preserve size, stroke and attribute spacing byte for byte', () => {
   const path = '<path d="M0 0h1"/>';

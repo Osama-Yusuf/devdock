@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { runInNewContext } = require('node:vm');
+const { runDashboardScript } = require('./helpers/dashboard');
 
 function renderSettings(agentVersion, latestAgentVersion) {
   const machine = { id: 'test', status: 'online', snap: { version: agentVersion, uptime: 60 } };
@@ -18,9 +18,8 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const views = {};
   const source = { machines: [machine], latestAgentVersion };
   const read = f => readFileSync(require.resolve(f), 'utf8');
-  runInNewContext(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
+  runDashboardScript(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
     DevDock: { tab: 'machines', sourceData: { machines: source } },
-    viewIcon: require('../public/js/view-icon.js'),
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },

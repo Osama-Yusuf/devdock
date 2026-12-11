@@ -2,14 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { runDashboardScript } = require('./helpers/dashboard');
 
 const src = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
 function load(over = {}) {
   const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { (listeners['view:' + t] ||= []).push(fn); } };
   let nextId = 0;
   const ctx = {
-    viewIcon: require('../public/js/view-icon.js'),
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
     DevDockViews: {}, window: {},
     document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
@@ -22,7 +21,7 @@ function load(over = {}) {
     clearInterval: id => timers.delete(id), clearTimeout: id => timers.delete(id),
     ...over,
   };
-  vm.runInNewContext(src, ctx);
+  runDashboardScript(src, ctx);
   const fetches = () => sent.filter(s => s[0] === 'fetch').map(s => s[1]);
   const fire = (t, e) => (listeners[t] || []).forEach(fn => fn(e));
   return { ctx, v: ctx.DevDockViews.containers, sent, fetches, fire, timers, view };
@@ -195,8 +194,7 @@ test('Jobs rows register for drag-select', () => {
   assert.match(sel, /jobs: '#jobsView'/);
   const jsrc = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/jobs.js'), 'utf8');
   const c = { DevDock: { sourceData: { jobs: { jobs: [{ id: 'u:a', kind: 'launchd', scope: 'user', label: 'com.me.a', program: '/bin/a', loaded: true }, { id: 'd:b', kind: 'launchd', scope: 'daemon', label: 'com.x.b' }] } } }, DevDockViews: {}, localStorage: { getItem: () => null } };
-  c.viewIcon = require('../public/js/view-icon.js');
-  vm.runInNewContext(jsrc, c);
+  runDashboardScript(jsrc, c);
   const j = c.DevDockViews.jobs;
   assert.equal(j.pick('u:a').name, 'com.me.a');
   const acts = j.bulk([j.pick('u:a'), j.pick('d:b')]);

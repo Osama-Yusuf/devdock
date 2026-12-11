@@ -2,7 +2,7 @@
 // A row opens to show `launchctl print` and the tail of its logs. Your own LaunchAgents and
 // crontab lines can be created, edited, enabled or disabled, run and deleted from a small form.
 (function () {
-  const svg = typeof module !== 'undefined' ? require('../view-icon.js') : viewIcon;
+  const svg = viewIcon;
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const pad = n => String(n).padStart(2, '0');
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;

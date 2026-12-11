@@ -299,7 +299,7 @@ impl Storage {
                 let t = crate::demo::get("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
             }
-            "tree" if c.demo => demo_subtree(crate::demo::get("storageTree"), p.str_of("path")).ok_or_else(|| ApiErr::gone("No demo scan for that folder")),
+            "tree" if c.demo => demo_subtree(crate::demo::get("storageTree"), p.str_of("path"), p["depth"].as_u64().unwrap_or(4).min(6) as usize).ok_or_else(|| ApiErr::gone("No demo scan for that folder")),
             "clean" if c.demo => Ok(json!({ "items": crate::demo::get("storageClean") })),
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
@@ -1083,17 +1083,24 @@ fn settle(items: &mut Vec<Item>) {
     }
 }
 
-/// A folder and `depth` levels under it, biggest first, the long tail as one "smaller items"
-/// A folder of the demo map by path, as the real map answers it
-fn demo_subtree(t: Value, path: &str) -> Option<Value> {
+/// The demo map's folder at `path`, cut to `depth` levels like view(); its "Smaller items" rows
+/// are in the data already
+fn demo_subtree(t: Value, path: &str, depth: usize) -> Option<Value> {
+    fn cut(v: &mut Value, depth: usize) {
+        let Some(o) = v.as_object_mut() else { return };
+        if depth == 0 { o.remove("kids"); return; }
+        if let Some(Value::Array(k)) = o.get_mut("kids") { k.iter_mut().for_each(|x| cut(x, depth - 1)); }
+    }
     let mut n = t;
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         n = n["kids"].as_array()?.iter().find(|k| k["n"] == seg)?.clone();
     }
     n["path"] = json!(if path.is_empty() { "/" } else { path });
+    if let Some(Value::Array(k)) = n.get_mut("kids") { k.iter_mut().for_each(|x| cut(x, depth.saturating_sub(1))); }
     Some(n)
 }
 
+/// A folder and `depth` levels under it, biggest first, the long tail as one "smaller items"
 fn view(t: &Tree, i: u32, depth: usize) -> Value {
     let n = &t.nodes[i as usize];
     let mut v = node(n);
@@ -1786,11 +1793,20 @@ mod tests {
     #[test]
     fn demo_storage_adds_up() {
         let t = crate::demo::get("storageTree");
-        let code = super::demo_subtree(t.clone(), "/Users/demo/code").unwrap();
+        let code = super::demo_subtree(t.clone(), "/Users/demo/code", 1).unwrap();
         assert_eq!(code["path"], "/Users/demo/code");
-        assert!(super::demo_subtree(t, "/nope").is_none());
+        assert!(code["kids"].as_array().unwrap().iter().all(|k| k.get("kids").is_none()), "depth 1 stops at the kids");
+        assert!(super::demo_subtree(t.clone(), "/nope", 4).is_none());
+        // every folder's rows add up to it, like the real map's
+        fn walk(n: &serde_json::Value) {
+            if let Some(k) = n["kids"].as_array() {
+                assert_eq!(k.iter().map(|x| x["s"].as_u64().unwrap()).sum::<u64>(), n["s"].as_u64().unwrap(), "{}", n["n"]);
+                k.iter().for_each(walk);
+            }
+        }
+        walk(&t);
         let items = crate::demo::get("storageClean");
-        let sum = |pick: bool| items.as_array().unwrap().iter().filter(|i| !pick || i["pick"] == true).map(|i| i["size"].as_u64().unwrap()).sum::<u64>();
+        let sum = |pick: bool| items.as_array().unwrap().iter().filter(|i| !pick || i["pick"] == true && i["blocked"].is_null()).map(|i| i["size"].as_u64().unwrap()).sum::<u64>();
         let s = crate::demo::get("storage");
         assert_eq!(s["found"].as_u64(), Some(sum(false)));
         assert_eq!(s["clean"].as_u64(), Some(sum(true)));

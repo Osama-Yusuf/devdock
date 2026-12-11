@@ -761,10 +761,11 @@ test('Demo Storage shows a static preview and clicking Scan sends no scan or toa
   const scan = line.querySelector('[data-act="scan"]');
   assert.ok(scan.hasAttribute('disabled'));
   assert.match(line.firstChild._parentHTML, /Static preview/);
-  calls.length = 0; // the seeded map and Clean list load on their own
+  // the seeded map and Clean list load on their own; no freed log, no toast
+  assert.deepEqual(calls, ['tree', 'clean']);
   document.getElementById('storageView').dispatchEvent({ type: 'click', target: scan });
   await settle();
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, ['tree', 'clean']);
 });
 
 test('Hidden storage expands from the map and legend, and thinning requires confirmation', async () => {

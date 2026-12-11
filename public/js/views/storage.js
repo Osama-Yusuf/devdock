@@ -163,7 +163,7 @@
     // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
     picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
     renderClean();
-    loadFreed();
+    if (!S().demo) loadFreed();
   }
 
   // ── Freed: what cleaning gave back, by period, with a medal and a streak ──
@@ -692,7 +692,7 @@
       renderClean();
     }
     else if (act === 'review') review();
-    else if (act === 'autoclean') DevDockViews.jobs.create({ tpl: 'clean', cleaner: DevDockViews.jobs.cleanerForStorage(v) });
+    else if (act === 'autoclean' && !S().demo) DevDockViews.jobs.create({ tpl: 'clean', cleaner: DevDockViews.jobs.cleanerForStorage(v) });
     else if (act === 'hidden') toggleHidden(b.dataset.sec);
     else if (act === 'thinSnapshots') thinSnapshots();
     else if (act === 'fda') {
@@ -986,7 +986,7 @@
       <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
-        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}">Clean automatically…</button>` : ''}</div></div>
+        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}"${S().demo ? ' disabled title="Disabled in demo"' : ''}>Clean automatically…</button>` : ''}</div></div>
       <b class="st-item-size">${i.shared ? `${fmtBytes(i.size + i.shared)}<em title="Other folders share ${esc(fmtBytes(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmtBytes(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmtBytes(i.size)}</b></label>`;
   }
 
@@ -1054,6 +1054,7 @@
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
     const ask = ov.querySelector('#stRvAsk'), go = ov.querySelector('#stRvGo');
+    if (S().demo) for (const b of [ask, go]) if (b) { b.disabled = true; b.title = 'Disabled in demo'; } // like Scan: nothing runs
     if (ask) ask.onclick = async () => {
       const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
       ask.disabled = go.disabled = true;

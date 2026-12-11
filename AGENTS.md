@@ -40,7 +40,7 @@ npm test
 (cd agent && go test ./...)
 ```
 
-`npm test` runs the Node tests followed by Cargo tests. Before a PR that touches the dashboard or runtime, run `npm run perfcheck -- --quick` (about 12 minutes). It compares against the merge base with `origin/main`, so in a fork, fetch upstream into `origin/main` first.
+`npm test` runs the Node tests followed by Cargo tests. Before a PR that touches the dashboard or runtime, run `npm run perfcheck -- --quick` (about 12 minutes). It compares against the merge base with `origin/main`, so in a fork, pass `--base upstream/main` after fetching upstream.
 
 For the UI smoke test and the memory gate, follow [docs/memory-gate.md](docs/memory-gate.md).
 

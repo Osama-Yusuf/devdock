@@ -66,8 +66,18 @@
     }
 
     // ── Theme ────────────────────────────────────────────────────────
+    // One atomic swap: dozens of elements transition color/background over 0.15–0.3s each, so a
+    // switch used to ripple across the page at different speeds. Transitions off for the frame
+    // the tokens change, then the canvases repaint once with the new colors.
     function setTheme(theme) {
-      document.documentElement.setAttribute('data-theme', theme);
+      const root = document.documentElement;
+      if (root.getAttribute('data-theme') !== theme) {
+        root.classList.add('theme-switching');
+        root.setAttribute('data-theme', theme);
+        void root.offsetWidth; // apply the new colors with transitions still off
+        requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
+        document.dispatchEvent(new Event('devdock:theme'));
+      }
       const icon = $('themeIcon');
       if (theme === 'light') {
         icon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></svg>';

@@ -591,6 +591,7 @@
     events.on(document.getElementById('floatingMenu'), 'click', e => onAction(e.target.closest('[data-st-action]')));
     events.on(view, 'change', onPick);
     events.on(view.querySelector('#stVol'), 'focus', () => askVolumes(true));
+    events.on(document, 'devdock:theme', relayout); // the map's colors are baked at layout
     resize ||= new ResizeObserver(relayout);
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);

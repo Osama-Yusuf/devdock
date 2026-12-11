@@ -162,7 +162,10 @@ fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 /// kill(2): a process that's already gone counts as stopped
 pub(super) fn signal(pid: i32, sig: i32) -> ApiResult<()> {
     if unsafe { libc::kill(pid, sig) } == 0 { return Ok(()); }
-    let e = std::io::Error::last_os_error();
+    signal_error(std::io::Error::last_os_error())
+}
+
+fn signal_error(e: std::io::Error) -> ApiResult<()> {
     match e.raw_os_error() {
         Some(libc::ESRCH) => Ok(()),
         Some(libc::EPERM) => Err(bad("macOS won't let DevDock stop that process")),
@@ -291,7 +294,7 @@ impl Apps {
                   event: impl AsyncFnOnce(&str) -> crate::util::Out) -> ApiResult<()> {
         if me(&n.to_string()) { return Err(bad("That's DevDock itself")); }
         let started = selected.or(a["startedAt"].as_i64());
-        let Some(bundle) = a["bundleId"].as_str() else { return crate::procs::signal_selected(n, started, libc::SIGTERM) };
+        let Some(bundle) = a["bundleId"].as_str() else { return signal_selected(n, started, libc::SIGTERM) };
         if selected.is_some() { crate::procs::with_selected(n, selected, || Ok(()))?; }
         let r = event(bundle).await;
         if r.code == 0 { return Ok(()); }
@@ -299,7 +302,7 @@ impl Apps {
         // -1743: the user said no to DevDock controlling it; -128: it asked to save and was cancelled
         if r.stderr.contains("-1743") { return Err(ApiErr::new(403, format!("DevDock isn't allowed to control {name}. Allow it in System Settings > Privacy & Security > Automation, or force quit."))); }
         if r.stderr.contains("-128") { return Err(ApiErr::new(409, format!("{name} didn't quit"))); }
-        crate::procs::signal_selected(n, started, libc::SIGTERM) // no scripting support: the same as `kill`
+        signal_selected(n, started, libc::SIGTERM) // no scripting support: the same as `kill`
     }
 
     async fn open(a: &Value) {
@@ -496,4 +499,12 @@ async fn uninstall_can_quit_a_listed_bundle_without_start_time() {
         crate::util::Out { code: 1, ..Default::default() }
     }).await.unwrap_err();
     assert_eq!(err.status, 410);
+}
+
+#[cfg(test)]
+#[test]
+fn permission_denied_has_the_app_signal_message() {
+    let err = signal_error(std::io::Error::from_raw_os_error(libc::EPERM)).unwrap_err();
+    assert_eq!(err.status, 400);
+    assert_eq!(err.msg, "macOS won't let DevDock stop that process");
 }

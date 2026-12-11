@@ -157,8 +157,20 @@ async fn read_file(path: std::path::PathBuf, root: Option<&std::path::Path>) -> 
 }
 
 fn static_assets(root: std::path::PathBuf) -> axum::routing::MethodRouter {
-    let root = root.canonicalize().ok();
-    get(move |req| static_file(root.clone(), req))
+    let resolved = root.canonicalize().map_err(|error| {
+        eprintln!("Couldn't resolve static root {}: {error}. Retrying on requests.", root.display());
+        root
+    });
+    get(move |req| {
+        let root = resolved.clone();
+        async move {
+            let root = match root {
+                Ok(path) => Some(path),
+                Err(path) => tokio::fs::canonicalize(path).await.ok(),
+            };
+            static_file(root, req).await
+        }
+    })
 }
 
 async fn static_file(root: Option<std::path::PathBuf>, req: Request) -> Response {
@@ -211,6 +223,20 @@ async fn static_root_is_resolved_at_router_build() {
     std::fs::remove_file(link).unwrap();
     let response = app.oneshot(Request::builder().uri("/asset").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn round3_late_static_root_becomes_available() {
+    use tower::ServiceExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let public = fixture.path().join("public");
+    let app = Router::new().fallback(static_assets(public.clone()));
+    let request = || Request::builder().uri("/asset").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(request()).await.unwrap().status(), StatusCode::NOT_FOUND);
+    std::fs::create_dir(&public).unwrap();
+    std::fs::write(public.join("asset"), "available").unwrap();
+    assert_eq!(app.oneshot(request()).await.unwrap().status(), StatusCode::OK);
 }
 
 fn percent_decode(s: &str) -> String {

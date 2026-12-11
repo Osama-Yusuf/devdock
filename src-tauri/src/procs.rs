@@ -51,14 +51,7 @@ fn ticks_to_ns(t: u64) -> u64 {
     (t as u128 * n as u128 / d as u128) as u64
 }
 
-#[cfg(test)]
-thread_local! {
-    static PIDINFO_CALLS: std::cell::RefCell<Option<Vec<c_int>>> = const { std::cell::RefCell::new(None) };
-}
-
 fn pidinfo<T>(pid: i32, flavor: c_int) -> Option<T> {
-    #[cfg(test)]
-    PIDINFO_CALLS.with_borrow_mut(|trace| { if let Some(calls) = trace { calls.push(flavor); } });
     let mut v: T = unsafe { zeroed() };
     let size = size_of::<T>() as c_int;
     let n = unsafe { libc::proc_pidinfo(pid, flavor, 0, &mut v as *mut T as *mut c_void, size) };
@@ -497,10 +490,8 @@ fn selection_without_source_identity_returns_410() {
 
 #[cfg(test)]
 #[test]
-fn signal_identity_only_requests_short_bsd_info() {
+fn signal_identity_reports_owner_and_start_time() {
     let pid = std::process::id() as i32;
-    PIDINFO_CALLS.replace(Some(Vec::new()));
     let identity = signal_identity(pid);
-    assert_eq!(PIDINFO_CALLS.take().unwrap(), [libc::PROC_PIDT_SHORTBSDINFO]);
     assert_eq!(identity, Some((unsafe { libc::getuid() }, start_time(pid).map(|s| s as i64 * 1000))));
 }

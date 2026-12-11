@@ -170,6 +170,18 @@ pub(super) fn signal(pid: i32, sig: i32) -> ApiResult<()> {
     }
 }
 
+fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> ApiResult<()> {
+    crate::procs::with_selected(pid, started, || signal(pid, sig))
+}
+
+#[cfg(test)]
+#[test]
+fn signal_after_exit_counts_as_stopped() {
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    signal(child.id() as i32, libc::SIGTERM).unwrap();
+}
+
 fn gone(pid: i32) -> bool { (unsafe { libc::kill(pid, 0) }) != 0 }
 
 fn s(v: &Value, k: &str) -> Option<String> { v[k].as_str().map(String::from) }
@@ -344,7 +356,7 @@ impl Apps {
         let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
             .find(|row| row["pid"] == key).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
         let sig = if selection.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-        crate::procs::signal_selected(pid, selection.started.or(row["startedAt"].as_i64()), sig)?;
+        signal_selected(pid, selection.started.or(row["startedAt"].as_i64()), sig)?;
         Ok(json!({}))
     }
 

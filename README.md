@@ -10,36 +10,37 @@
   <a href="https://github.com/Osama-Yusuf/devdock/releases/latest"><b>Download for macOS</b></a>
 </p>
 
-<p align="center"><img src="docs/hero.png" alt="DevDock Home tab in light mode" /></p>
+<p align="center"><img src="docs/home.png" alt="DevDock Home tab" /></p>
 
 ## Install
 
-1. Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications.
-2. If macOS blocks the first launch, run this once, or allow it under System Settings → Privacy & Security → Open Anyway:
+Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. The app is signed and notarized by Apple, so it opens without Gatekeeper warnings.
 
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/DevDock.app
-   ```
+Requires macOS 13 or later on Apple Silicon. DevDock checks GitHub for new releases and updates itself.
 
-Requires macOS 13 or later on Apple Silicon. DevDock checks the latest GitHub release and updates itself.
+<p align="center"><img src="docs/onboarding.png" width="720" alt="First run: what DevDock already sees, then pick your tabs" /></p>
+
+On first run DevDock shows what it already found on your Mac and lets you pick which tabs to keep. You can change that later in Settings.
 
 ## What's in each tab
 
-| Tab | What it does | |
-|---|---|---|
-| **Home** `⌘1` | Only what needs you: runaway CPU, memory leaks, crash loops, agents waiting on you, coding plans running low. Each card has its fix. | [screenshot](docs/home.png) |
-| **Ports** `⌘2` | Every listening port with its project, git branch, runtime, CPU and memory. Group by project or by the agent session that started it. Idle, orphaned and duplicate servers get flagged. | [screenshot](docs/ports.png) |
-| **Sessions** `⌘3` | tmux and Herdr sessions with folders, branches and ports. Open one inside DevDock, rename it or close it. | [screenshot](docs/sessions.png) |
-| **Containers** `⌘4` | Docker containers, stacks, images, volumes and build cache, with cleanup. Switch to Kubernetes for pods, workloads, jobs, services and more, with Describe, YAML and Logs. | [Docker](docs/containers.png) · [pod logs](docs/k8s-logs.png) · [jobs](docs/k8s-jobs.png) · [sign-in error](docs/k8s-error.png) |
-| **Apps** `⌘5` | Running Mac apps, menu bar apps and background agents with every PID they own. Quit, force quit or kill one process. | [screenshot](docs/apps.png) |
-| **Agents** `⌘6` | Claude Code, Codex and OpenCode: what each is doing, its folder and branch, what it started. Click one to jump to its tmux pane, Herdr terminal or Ghostty tab. | [screenshot](docs/agents.png) |
-| **Machines** `⌘7` | Other machines (Linux or macOS) running the small DevDock agent: CPU, memory, disk, network and their own problems. | [screenshot](docs/machines.png) |
-| **Storage** `⌘8` | What fills your disk, as a map you can drill into, plus caches you can clean, apps to uninstall and duplicate files. Full Disk Access is optional. | [screenshot](docs/storage.png) |
-| **Jobs** `⌘9` | launchd agents and cron entries: schedule, status, last exit. Create a job from a simple form. App and system jobs stay hidden unless you ask. | [screenshot](docs/jobs.png) |
+- **Home** `⌘1`: only what needs you. Runaway CPU, memory leaks, crash loops, agents waiting on you, coding plans running low. Each card has its fix. [Screenshot](docs/home.png), [light mode](docs/hero.png)
+- **Ports** `⌘2`: every listening port with its project, git branch, runtime, CPU and memory. Group by project or by the agent session that started it. Idle, orphaned and duplicate servers get flagged. [Screenshot](docs/ports.png)
+- **Sessions** `⌘3`: tmux, Zellij, screen, Herdr and Rex sessions with folders, branches and ports. Open one, rename it, close it, or jump to the Ghostty, iTerm2 or Terminal window it lives in. [Screenshot](docs/sessions.png)
+- **Containers** `⌘4`: Docker containers, stacks, images, volumes and build cache, with cleanup. Switch to Kubernetes for pods, workloads, jobs and services, with Describe, YAML and Logs. [Docker](docs/containers.png), [pod logs](docs/k8s-logs.png), [jobs](docs/k8s-jobs.png), [sign-in error](docs/k8s-error.png)
+- **Apps** `⌘5`: running Mac apps, menu bar apps and background agents with every PID they own. Quit, force quit or kill one process. [Screenshot](docs/apps.png)
+- **Agents** `⌘6`: Claude Code, Codex and OpenCode. What each one is doing, its folder and branch, what it started, and how much of your plan is left. Click one to jump to its terminal. [Screenshot](docs/agents.png)
+- **Machines** `⌘7`: other Macs, Linux servers and homelab boxes running a small DevDock agent. CPU, memory, disk, network and their own problems. [Screenshot](docs/machines.png)
+- **Storage** `⌘8`: what fills your disk as a map you can drill into, caches you can clean, apps to uninstall and duplicate files. Clean tells you what each item really frees, not just its size. Full Disk Access is optional. [Screenshot](docs/storage.png)
+- **Jobs** `⌘9`: launchd agents and cron entries with schedule, status and last exit. Create a job from a simple form. App and system jobs stay hidden unless you ask. [Screenshot](docs/jobs.png)
 
 Claude Code reports its own state, so DevDock shows whether a session is working, waiting on a prompt or done. Codex and OpenCode don't, so they show no state.
 
 Also: a menu bar icon with a count, launch at login, history to restart stopped servers, and a QR code that opens a dev server on your phone over your local network.
+
+## Adding a machine
+
+In Machines, press `+` and enter its host. DevDock shows an install command to run on that machine with `sudo`. The script downloads the agent from this repo's releases, checks its signature against DevDock's release key, and refuses anything that doesn't match. Then you pair it from the app by checking the key the install printed. Linux and macOS, amd64 and arm64.
 
 ## Shortcuts
 
@@ -57,7 +58,11 @@ Hold `⌘`, `⌥` or `⌃` and every button shows its key. Press `?` for the ful
 
 ## Privacy
 
-DevDock runs locally. Its API listens on 127.0.0.1 only and needs a key the app holds. There's no telemetry. Network calls go to GitHub for updates, and to machines you add yourself.
+DevDock runs locally. Its API listens on 127.0.0.1 only and needs a key the app holds, and the app locks behind Touch ID or your login password. There's no telemetry or analytics. It talks to:
+
+- GitHub, for app and agent updates
+- Anthropic and OpenAI, only to read your Claude Code and Codex plan usage, with the logins those tools already have
+- machines and Kubernetes clusters you add yourself
 
 ## Build from source
 

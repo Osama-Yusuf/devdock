@@ -9,7 +9,6 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 |---|------|-------|-----|
 | 1b | Clean follow-ups from PR #79 round 4: rescan block lost if a scan overlaps the clean or the request drops; "free after" with remote Docker; legacy Docker history credits | 10 | Edge accounting only, nothing deleted wrongly |
 | 2b | Jump follow-ups from PR #78 round 3: herdr desktop-only panes hide "Show in terminal"; tmux inside an hc terminal not raised; client-scoped tmux active-pane | 8 | Rare setups |
-| 4 | CI that catches critical/high bugs: PR workflows must trigger (they stopped for #76-#78), unit + memgate + a headless UI smoke per tab | 20 | Every bug above reached the user; nothing gated it |
 | 5 | Test every change visually and end to end before shipping (screenshots per screen, fake HOME for cleans) | 20 | Process rule, not a feature; part of 4 |
 
 ## Next: highest value
@@ -17,9 +16,6 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | # | Item | Score | Why |
 |---|------|-------|-----|
 | 7 | Kubernetes part 2: create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 12 | Part 1 shipped |
-| 8 | Faster storage scan while staying 100% accurate (parallel walk, incremental rescan, reuse the map) | 16 | Scan time is the first impression of Storage |
-| 9 | Repo refresh: README, description, screenshots | 16 | Nobody installs what they can't see; cheap |
-| 10 | Premium onboarding: short, Apple HIG style, pick which tabs you want | 15 | First run decides retention; tab picking also cuts memory |
 | 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
 | 12 | Machines parity step 3 part 2: Containers + Docker cleanup UI + Ports on remote machines; then part 3 Sessions over SSH | 12 | Agent data already shipped, UI missing |
 
@@ -40,6 +36,10 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 24 | **Marketplace:** one-click cron and automation recipes, storage cleanup presets, one-click self-hosted apps, one-click k8s clusters from Containers. Works out of the box; modern, distinctive design and layout with subtle animation | ? | One place to start anything DevDock can run |
 
 ## Done recently
+- First-run onboarding with a tab picker and live counts (#10, #141)
+- CI runs unit tests and a UI smoke per tab (#4, #136, #139)
+- Storage scan accuracy and a fast first-run pass (#8, #137, #143)
+- Repo refresh: README, screenshots, onboarding shot (#9)
 - Desktop verifies agent-manifest.json.sig before "Update available" (12c)
 - Scheduled jobs tab (#6) and Kubernetes mode part 1 (#7) (#99 to #110)
 - Clean run fixes (#79), agent jump in Rex/tmux/herdr (#78), Apple apps in All (#81)

@@ -142,7 +142,7 @@
     if (free) paintFree(free, DevDock.sourceData.storage);
   }
 
-  // The Storage tab's own "Safe to clean" total (storage.rs: picked, unblocked findings), so both
+  // The Storage tab's own "found" total (storage.rs: the Clean list's group totals summed), so both
   // always agree. It exists only after a scan; a first run starts one: it only reads, and skips the
   // folders that would ask for permission. Demo mode never scans.
   // the scan onboarding started, so leaving Storage off stops it (storage.rs "stop")
@@ -158,9 +158,12 @@
     if (!s) return;
     const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
     if (sc.at > 0 || s.clean > 0) {
-      countTo(b, s.clean || 0, fmtBytes);
+      // all Storage found (its Clean list, shared bytes out), with the pre-picked safe part beside it
+      const found = Math.max(s.found || 0, s.clean || 0);
+      countTo(b, found, fmtBytes);
       el.classList.add('ob-ready');
-      k.textContent = s.clean ? (sc.running ? 'you can free · checking again…' : 'you can free safely, in Storage') : 'nothing to clean right now';
+      k.textContent = !found ? 'nothing to clean right now' : sc.running ? 'you could free · checking again…'
+        : `you could free, in Storage${s.clean && s.clean < found ? ` · ${fmtBytes(s.clean)} safe to clean now` : ''}`;
     } else if (sc.running) {
       say(b, 'Measuring…');
       k.textContent = `${fmtBytes(sc.bytes || 0)} checked so far · read-only`;

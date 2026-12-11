@@ -207,6 +207,8 @@ impl Storage {
             "parts": parts,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
+            // the Clean list's grand total, the sum of its group totals: what cleaning frees (shared bytes stay out)
+            "found": st.items.iter().map(|i| i.size).sum::<u64>(),
             "vol": self.vol_json(),
         }))
     }

@@ -9,26 +9,16 @@ pub(super) fn decode<'a, T: Deserialize<'a>>(body: &'a Value) -> ApiResult<T> {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum ProcessId {
-    Number(i32),
-    Text(String),
-}
-
-#[derive(Deserialize)]
 pub(super) struct ProcessSelection {
-    pid: Option<ProcessId>,
+    #[serde(default)]
+    pid: Value,
     pub started: Option<i64>,
     pub force: Option<bool>,
 }
 
 impl ProcessSelection {
     pub fn pid(&self) -> ApiResult<i32> {
-        match self.pid.as_ref() {
-            Some(ProcessId::Number(n)) => Some(*n),
-            Some(ProcessId::Text(s)) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
-            _ => None,
-        }.filter(|n| *n > 0).ok_or_else(|| ApiErr::bad("Invalid PID"))
+        crate::util::pid_of(&self.pid).ok_or_else(|| ApiErr::bad("Invalid PID"))
     }
 }
 
@@ -77,4 +67,19 @@ pub(super) struct UninstallSelection {
 pub(super) struct ThinningRequest {
     pub confirmed: Option<bool>,
     pub bytes: Option<u64>,
+}
+
+#[cfg(test)]
+#[test]
+fn pid_errors_are_consistent_for_all_json_shapes() {
+    use serde_json::json;
+    for pid in [Value::Null, json!(true), json!([]), json!({}), json!(1.5),
+                json!(2147483648_i64), json!(-1), json!("+1"), json!("")] {
+        let selection: ProcessSelection = decode(&json!({"pid":pid})).unwrap();
+        let err = selection.pid().unwrap_err();
+        assert_eq!((err.status, err.msg.as_str()), (400, "Invalid PID"));
+    }
+    for pid in [json!(123), json!("123")] {
+        assert_eq!(decode::<ProcessSelection>(&json!({"pid":pid})).unwrap().pid().unwrap(), 123);
+    }
 }

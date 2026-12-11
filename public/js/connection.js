@@ -1,42 +1,37 @@
 // Dashboard globals: $, notify.
-function createDashboardConnection({ onPorts, onSource, onTerminal, onUpdate }) {
-    let ws = null;
+let ws = null;
 
-    function connectWebSocket() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${location.host}`);
-      ws.onopen = () => { $('offlineBadge').style.display = 'none'; };
+function connectWebSocket() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}`);
+  ws.onopen = () => { $('offlineBadge').style.display = 'none'; };
 
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'ports') onPorts(data, true);
-          if (data.type === 'source') onSource(data);
-          if (data.type?.startsWith('term-')) onTerminal(data);
-          if (data.type === 'update') onUpdate(data);
-          if (data.type === 'reaped') {
-            const ports = data.reaped.map(r => ':' + r.port).join(', ');
-            notify('Idle servers stopped', `Auto-killed ${data.reaped.length}: ${ports}`);
-          }
-        } catch {}
-      };
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === 'ports') connection.onPorts?.(data, true);
+      if (data.type === 'source') connection.onSource?.(data);
+      if (data.type?.startsWith('term-')) connection.onTerminal?.(data);
+      if (data.type === 'update') connection.onUpdate?.(data);
+      if (data.type === 'reaped') {
+        const ports = data.reaped.map(r => ':' + r.port).join(', ');
+        notify('Idle servers stopped', `Auto-killed ${data.reaped.length}: ${ports}`);
+      }
+    } catch {}
+  };
 
-      ws.onclose = () => {
-        $('offlineBadge').style.display = '';
-        // Reconnect after 2s
-        setTimeout(connectWebSocket, 2000);
-      };
+  ws.onclose = () => {
+    $('offlineBadge').style.display = '';
+    // Reconnect after 2s
+    setTimeout(connectWebSocket, 2000);
+  };
 
-      ws.onerror = () => ws.close();
-    }
-
-    const isConnected = () => ws !== null && ws.readyState === WebSocket.OPEN;
-
-    return {
-      connectWebSocket,
-      isConnected,
-      send(message) {
-        if (isConnected()) ws.send(JSON.stringify(message));
-      },
-    };
+  ws.onerror = () => ws.close();
 }
+
+const connection = {
+  isConnected() { return ws !== null && ws.readyState === WebSocket.OPEN; },
+  send(message) {
+    if (connection.isConnected()) ws.send(JSON.stringify(message));
+  },
+};

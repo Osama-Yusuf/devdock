@@ -14,7 +14,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // A DOM for the dashboard's mounting paths. Listener registrations count until explicitly
 // removed, including on detached nodes. Timers, animation frames and observations count
 // independently of the DOM. Network reads always return synthetic fixtures.
-function dashboard() {
+function dashboard(through) {
   const listeners = new Map(), observations = new Set(), timers = new Map(), collections = [];
   let nextId = 0;
   const schedule = type => (fn, delay) => { timers.set(++nextId, { type, fn, delay }); return nextId; };
@@ -202,10 +202,11 @@ function dashboard() {
     };
   }
   loadDashboardBase(context);
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'terminal', 'connection', 'settings', 'view-helpers', 'views/servers', 'view-registry', 'dashboard', 'selection', 'rowmenu', ...[
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'connection', 'terminal', 'view-helpers', 'views/servers', 'view-registry', 'settings', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
+    if (file === through) break;
   }
   registering = false;
   const counts = () => ({
@@ -218,6 +219,33 @@ function dashboard() {
   });
   return { context, document, replies, counts, run, timers, observations };
 }
+
+test('dashboard functions can run as soon as their owning script loads', async () => {
+  const socket = dashboard('connection');
+  assert.equal(connectDashboard(socket.context).length, 1);
+
+  const terminal = dashboard('terminal').context;
+  terminal.openSession({ mux: 'tmux', id: 'main' }, 'main');
+  terminal.attachTmux('main', 'main:0.0');
+  terminal.handleTermMessage({ type: 'term-out', gen: 1, data: 'ready' });
+
+  const views = dashboard('view-registry').context;
+  views.setInitialTab('servers');
+  views.setTab('sessions');
+  views.renderActiveView(true);
+  views.refreshPortsView();
+  views.setViewResult(1, 2);
+  views.handleSourceData({ id: 'sessions', data: { count: 2 } });
+  assert.equal(views.DevDock.sourceData.sessions.count, 2);
+
+  const { context, document, replies } = dashboard('settings');
+  replies.set('/api/sources/home/usageInfo', { bytes: 0, path: '/tmp/usage' });
+  await context.openSettings();
+  context.showPane('general');
+  context.showUpdate({ state: 'ready', latest: '2.0' });
+  context.closeSettings();
+  assert.equal(document.getElementById('settingsModal').style.display, 'none');
+});
 
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
   const { context, document, replies, counts, run } = dashboard();

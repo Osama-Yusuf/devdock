@@ -134,20 +134,12 @@
       else showToast(d?.error || 'Failed to open editor', 'warn');
     }
 
-    const connection = createDashboardConnection({
+    Object.assign(connection, {
       onPorts: handlePortsData,
       onSource: handleSourceData,
       onTerminal: handleTermMessage,
       onUpdate: showUpdate,
     });
-    function connectWebSocket() { return connection.connectWebSocket(); }
-    const dashboardTerminal = createDashboardTerminal({
-      isConnected: connection.isConnected,
-      send: connection.send,
-    });
-    function openSession(params, title, source) { return dashboardTerminal.openSession(params, title, source); }
-    function attachTmux(session, target) { return dashboardTerminal.attachTmux(session, target); }
-    function handleTermMessage(message) { return dashboardTerminal.handleTermMessage(message); }
 
     // ── Logs ──────────────────────────────────────────────────────────
     let logsTimer = null, logsToken = 0;
@@ -270,6 +262,7 @@
     // say its own (exportRows); otherwise the biggest table on screen, minus action columns.
     function exportData(countOnly = false) {
       if (DevDock.tab === 'servers') {
+        if (countOnly && !portsLoaded) return 0;
         const ports = getFilteredAndSortedPorts();
         if (countOnly) return ports.length;
         return { name: 'servers', cols: ['Port', 'PID', 'User', 'Process', 'Runtime', 'Path'],
@@ -366,32 +359,11 @@
     $('groupTabs').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (b) setGroupBy(b.dataset.g); });
     setGroupBy(GROUP_MODES.includes(groupBy) ? groupBy : 'none', false);
 
-    const dashboardViews = initDashboardViews();
-    function setTab(next, active, keepTabFocus) { return dashboardViews.setTab(next, active, keepTabFocus); }
-    function setInitialTab(savedTab) { return dashboardViews.setInitialTab(savedTab); }
-    function renderActiveView(fromData) { return dashboardViews.renderActiveView(fromData); }
-    function refreshPortsView() { return dashboardViews.refreshPortsView(); }
-    function setViewResult(shown, total) { return dashboardViews.setViewResult(shown, total); }
-    // Returns the result or null. A view can handle the error inline instead of showing a toast.
     // a shimmer for a first load; later refreshes swap content in place without it
     window.skeleton = (n = 5) => `<div class="loading-skeleton" aria-busy="true" aria-label="Loading">${'<div class="skeleton-bar"></div>'.repeat(n)}</div>`;
-    async function sourceAction(source, action, params, onError) {
-      const res = await fetch(`/api/sources/${source}/${action}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),
-      }).catch(() => null);
-      const body = res && await res.json().catch(() => ({}));
-      if (res?.ok) return body;
-      const message = body?.error || 'Something went wrong';
-      if (onError) onError(message);
-      else showToast(message, 'warn');
-      return null;
-    }
     DevDockViews.servers = serversView;
 
     // ── Event listeners ──────────────────────────────────────────────
-    function updateClearBtn() {
-      clearBtn.style.display = (searchInput.value || (DevDock.tab === 'servers' && runtimeFilter.value !== 'all')) ? '' : 'none';
-    }
     updateClearBtn();
 
     searchInput.addEventListener('input', () => {
@@ -417,12 +389,6 @@
       if (DevDock.tab === 'servers') { runtimeFilter.value = 'all'; renderTable(); } else renderActiveView();
       updateClearBtn();
     });
-
-    const dashboardSettings = initDashboardSettings();
-    function openSettings() { return dashboardSettings.openSettings(); }
-    function closeSettings() { return dashboardSettings.closeSettings(); }
-    function showPane(name) { return dashboardSettings.showPane(name); }
-    function showUpdate(update) { return dashboardSettings.showUpdate(update); }
 
     // Sortable columns
     tableBody.closest('table').querySelectorAll('th.sortable').forEach(th => {

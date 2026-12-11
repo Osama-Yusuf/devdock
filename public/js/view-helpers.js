@@ -1,5 +1,5 @@
 // Dashboard globals: $, AGENT_ICONS, DevDock, Live, RUNTIME_ICONS, closeAllMenus,
-// currentSettings, esc, showToast, sourceAction.
+// currentSettings, esc, showToast.
 // Shared markup, formatting and actions used by dashboard views.
 // Sparkline with a soft area under it, and a dashed line where the alarm starts (Home, Containers)
 function sparkline(values, { color, limit, w = 148, h = 42 } = {}) {
@@ -207,4 +207,17 @@ function usageColor(val, max) {
   if (val < max * 0.3) return 'var(--green)';
   if (val < max * 0.7) return 'var(--yellow)';
   return 'var(--red)';
+}
+
+// Returns the result or null. A view can handle the error inline instead of showing a toast.
+async function sourceAction(source, action, params, onError) {
+  const res = await fetch(`/api/sources/${source}/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),
+  }).catch(() => null);
+  const body = res && await res.json().catch(() => ({}));
+  if (res?.ok) return body;
+  const message = body?.error || 'Something went wrong';
+  if (onError) onError(message);
+  else showToast(message, 'warn');
+  return null;
 }

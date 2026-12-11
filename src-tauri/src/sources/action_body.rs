@@ -1,8 +1,20 @@
 //! Request schemas shared by HTTP and in-process source actions.
 use crate::util::{ApiErr, ApiResult};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use serde_with::{serde_as, DefaultOnNull, VecSkipError};
+
+fn default_on_null<'de, D, T>(d: D) -> Result<T, D::Error>
+where D: Deserializer<'de>, T: Deserialize<'de> + Default {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values: Vec<Value> = default_on_null(d)?;
+    Ok(values.into_iter().filter_map(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    }).collect())
+}
 
 pub(super) fn decode<'a, T: Deserialize<'a>>(body: &'a Value) -> ApiResult<T> {
     T::deserialize(body).map_err(|e| ApiErr::bad(format!("Invalid action body: {e}")))
@@ -22,44 +34,40 @@ impl ProcessSelection {
     }
 }
 
-#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct CleanStep {
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub id: String,
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub step: String,
 }
 
-#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct TrashSelection {
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub path: String,
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub volume: String,
 }
 
-#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct DuplicateSelection {
     // Older clients can send mixed arrays. Only paths participate in cleanup.
-    #[serde_as(as = "DefaultOnNull<VecSkipError<_>>")]
+    #[serde(deserialize_with = "strings")]
     pub paths: Vec<String>,
 }
 
-#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct UninstallSelection {
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub id: String,
-    #[serde_as(as = "DefaultOnNull")]
+    #[serde(deserialize_with = "default_on_null")]
     pub keep_app: bool,
-    #[serde_as(as = "DefaultOnNull<VecSkipError<_>>")]
+    #[serde(deserialize_with = "strings")]
     pub picks: Vec<String>,
 }
 
@@ -82,4 +90,21 @@ fn pid_errors_are_consistent_for_all_json_shapes() {
     for pid in [json!(123), json!("123")] {
         assert_eq!(decode::<ProcessSelection>(&json!({"pid":pid})).unwrap().pid().unwrap(), 123);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn storage_selections_accept_null_and_skip_only_non_string_items() {
+    use serde_json::json;
+    for body in [json!({}), json!({"id":null, "keepApp":null, "picks":null})] {
+        let selection: UninstallSelection = decode(&body).unwrap();
+        assert!(selection.id.is_empty() && !selection.keep_app && selection.picks.is_empty());
+    }
+    let mixed = json!(["a", false, {}, null, ["nested"], "a", "b"]);
+    assert_eq!(decode::<DuplicateSelection>(&json!({"paths":mixed})).unwrap().paths, ["a", "a", "b"]);
+    assert_eq!(decode::<UninstallSelection>(&json!({"picks":mixed})).unwrap().picks, ["a", "a", "b"]);
+    assert!(decode::<DuplicateSelection>(&json!({"paths":"a"})).is_err());
+    assert!(decode::<UninstallSelection>(&json!({"keepApp":"yes"})).is_err());
+    assert_eq!(decode::<CleanStep>(&json!({"step":null})).unwrap().step, "");
+    assert_eq!(decode::<TrashSelection>(&json!({"volume":null})).unwrap().volume, "");
 }

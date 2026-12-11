@@ -255,14 +255,22 @@ fn pid_param(pid: &str) -> Result<i32, ApiErr> {
 #[derive(serde::Deserialize)]
 struct Selection { started: Option<i64> }
 
+fn signal_port(pid: &str, selection: Selection, sig: i32) -> Result<(), ApiErr> {
+    let pid = pid_param(pid)?;
+    let started = selection.started.or_else(|| {
+        ctx().ports().iter().find(|row| pid_of(&row["pid"]) == Some(pid))?["startedAt"].as_i64()
+    });
+    crate::procs::signal_selected(pid, started, sig)
+}
+
 async fn kill(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
-    crate::procs::signal_selected(pid_param(&pid)?, selection.started, libc::SIGTERM)?;
+    signal_port(&pid, selection, libc::SIGTERM)?;
     tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_millis(150)).await; ctx().poke_ports(); });
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("Process {pid} killed") })))
 }
 
 async fn restart(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
-    crate::procs::signal_selected(pid_param(&pid)?, selection.started, libc::SIGHUP)?;
+    signal_port(&pid, selection, libc::SIGHUP)?;
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("SIGHUP sent to {pid}") })))
 }
 

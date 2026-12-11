@@ -413,7 +413,7 @@ impl Home {
 }
 
 impl Home {
-    /// A process from a panel: only yours, only one in the latest table, never DevDock
+    /// A panel selection must identify your process by start time or by its row in the latest table.
     async fn process(c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let pid = crate::util::pid_of(&p["pid"]).ok_or_else(|| ApiErr::bad("Invalid PID"))?;
         if name == "reveal" {
@@ -425,7 +425,8 @@ impl Home {
             return Ok(json!({}));
         }
         let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-        crate::procs::signal_selected(pid, p["started"].as_i64(), sig)?;
+        let started = p["started"].as_i64().or_else(|| c.table().get(&pid)?.started_at);
+        crate::procs::signal_selected(pid, started, sig)?;
         c.poke_ports();
         Ok(json!({}))
     }

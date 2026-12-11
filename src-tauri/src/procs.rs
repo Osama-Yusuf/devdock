@@ -177,20 +177,22 @@ pub fn read(pid: i32) -> Option<Proc> { Reader::default().read(pid) }
 
 /// Re-read the kernel table immediately before acting on a displayed PID.
 pub fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> crate::util::ApiResult<()> {
-    let current = read(pid).map(|p| (p.uid, p.started.map(|s| s as i64 * 1000)));
+    let current = || read(pid).map(|p| (p.uid, p.started.map(|s| s as i64 * 1000)));
     signal_if_current(pid, started, current, || {
         if unsafe { libc::kill(pid, sig) } == 0 { Ok(()) }
         else { Err(crate::util::ApiErr::new(500, format!("Couldn't signal {pid}: {}", std::io::Error::last_os_error()))) }
     })
 }
 
-fn signal_if_current(pid: i32, started: Option<i64>, current: Option<(u32, Option<i64>)>,
+fn signal_if_current(pid: i32, started: Option<i64>, current: impl FnOnce() -> Option<(u32, Option<i64>)>,
                      send: impl FnOnce() -> crate::util::ApiResult<()>) -> crate::util::ApiResult<()> {
     use crate::util::ApiErr;
-    let (uid, current_start) = current.ok_or_else(|| ApiErr::gone("That process is gone"))?;
-    if uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
+    let started = started.ok_or_else(|| ApiErr::new(410, "That process is no longer identifiable in the latest table"))?;
     if crate::sources::apps::me(&pid.to_string()) { return Err(ApiErr::bad("That's DevDock itself")); }
-    if started.is_some() && current_start != started { return Err(ApiErr::gone("That process is gone")); }
+    let (uid, current_start) = current().ok_or_else(|| ApiErr::gone("That process is gone"))?;
+    if uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
+    if current_start != Some(started) { return Err(ApiErr::gone("That process is gone")); }
+    // kill takes a PID, so exit and reuse between this check and the syscall remain possible.
     send()
 }
 
@@ -199,21 +201,19 @@ fn signal_if_current(pid: i32, started: Option<i64>, current: Option<(u32, Optio
 fn stale_selection_never_calls_signal_sender() {
     let uid = unsafe { libc::getuid() };
     let me = std::process::id() as i32;
-    let pid = me + 1;
+    let pid = 999_999;
     for (pid, started, current) in [
         (pid, Some(1000), Some((uid, Some(2000)))),
         (pid, Some(1000), Some((uid, None))),
-        (pid, None, None),
-        (pid, None, Some((uid ^ 1, None))),
-        (me, None, Some((uid, None))),
+        (pid, Some(1000), None),
+        (pid, Some(1000), Some((uid ^ 1, Some(1000)))),
+        (me, Some(1000), Some((uid, Some(1000)))),
     ] {
-        assert!(signal_if_current(pid, started, current, || panic!("signaled rejected PID")).is_err());
+        assert!(signal_if_current(pid, started, || current, || panic!("signaled rejected PID")).is_err());
     }
-    for started in [None, Some(2000)] {
-        let mut sent = false;
-        signal_if_current(pid, started, Some((uid, Some(2000))), || { sent = true; Ok(()) }).unwrap();
-        assert!(sent);
-    }
+    let mut sent = false;
+    signal_if_current(pid, Some(2000), || Some((uid, Some(2000))), || { sent = true; Ok(()) }).unwrap();
+    assert!(sent);
 }
 
 /// Every process we can see, keyed by pid
@@ -468,6 +468,14 @@ mod bench {
 fn signal_protects_devdocks_parent() {
     let parent = unsafe { libc::getppid() };
     let current = Some((unsafe { libc::getuid() }, Some(1000)));
-    let err = signal_if_current(parent, Some(1000), current, || Ok(())).unwrap_err();
+    let err = signal_if_current(parent, Some(1000), || current, || Ok(())).unwrap_err();
     assert_eq!(err.msg, "That's DevDock itself");
+}
+
+#[cfg(test)]
+#[test]
+fn selection_without_source_identity_returns_410() {
+    let uid = unsafe { libc::getuid() };
+    let result = signal_if_current(999_999, None, || Some((uid, Some(2000))), || Ok(()));
+    assert_eq!(result.unwrap_err().status, 410);
 }

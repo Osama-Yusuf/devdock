@@ -1016,6 +1016,8 @@ async fn destructive_http_actions_keep_their_response_contract() {
         ("sources/home/kill", r#"{"pid":"123","force":true}"#, 410, json!({"error":"That process is no longer identifiable in the latest table"})),
         ("sources/storage/trash", r#"{"volume":"/external","path":"/unused"}"#, 400, json!({"error":"Only on the startup disk"})),
         ("sources/storage/run", r#"{"id":"missing","step":"step-1"}"#, 404, json!({"error":"That isn't in the list any more"})),
+        ("sources/storage/stopClean", "junk", 400, json!({"error":"Invalid action body"})),
+        ("sources/storage/stopClean", r#"{"step":42}"#, 400, json!({"error":"Invalid action body: invalid type: integer `42`, expected a string"})),
         ("sources/storage/stopClean", "{}", 200, json!({"ok":true,"active":false})),
         ("sources/storage/dupesTrash", r#"{"paths":["/unknown",4]}"#, 200, json!({"ok":true,"moved":[],"failed":[{"path":"/unknown","error":"Not in the last search"}]})),
         ("sources/storage/thinSnapshots", r#"{"confirmed":true,"bytes":1000000000}"#, 400, json!({"error":"Snapshot thinning is unavailable on this disk"})),

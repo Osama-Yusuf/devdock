@@ -72,7 +72,7 @@ impl Tools {
         let io_error = |e| ApiErr::new(500, format!("{name}: {e}"));
         let stop = Arc::new(Notify::new());
         // Check, spawn, and publish the running step under one lock. Stop sees either side.
-        let mut child = {
+        let (mut child, group) = {
             let mut steps = self.steps.lock().unwrap();
             match steps.get(step) {
                 Some(Registration::Cancelled(_)) => return Ok(Outcome::NeverStarted),
@@ -82,12 +82,12 @@ impl Tools {
                 None => {}
             }
             let child = cmd.spawn().map_err(io_error)?;
+            let group = child.id().ok_or_else(|| ApiErr::new(500, "Clean tool has no PID"))? as i32;
             if !step.is_empty() {
                 steps.insert(step.into(), Registration::Running(stop.clone()));
             }
-            child
+            (child, group)
         };
-        let group = child.id().expect("a newly spawned child has a pid") as i32;
         let mut guard = Step {
             tools: self,
             step,

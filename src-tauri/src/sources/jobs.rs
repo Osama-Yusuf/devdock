@@ -5,7 +5,6 @@
 //! backs up first to <data>/jobs-backup/.
 use super::uninstall::{app_dirs, bundle_ids, plist_json, short_hash};
 use crate::state::Ctx;
-use crate::sources::Action;
 use crate::util::{find_bin, home, run, shq, ApiErr, ApiResult, Out};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -374,38 +373,32 @@ impl Jobs {
         Ok(json!({ "jobs": jobs, "schedulers": if cron { json!(["launchd", "cron"]) } else { json!(["launchd"]) } }))
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
-        match name {
-            "detail" => Action::quiet(self.detail(c, p)),
-            "reveal" => Action::quiet(self.reveal(c, p)),
-            "probe" => Action::quiet(async move { Ok(self.probe(c)) }),
-            "which" => Action::quiet(async move { Ok(self.which(p)) }),
-            "complete" => Action::quiet(async move { Ok(if c.demo { json!({ "items": [] }) } else { self.complete(p) }) }),
-            "name" => Action::refresh(async move { Ok(json!({ "name": label_name(p["label"].as_str().unwrap_or("")) })) }),
-            "dryrun" => Action::quiet(async move { tokio::task::block_in_place(|| self.dryrun(p, c.demo)) }),
-            "tryStop" if c.demo => Action::refresh(async move { Err(ApiErr::new(403, "Disabled in demo mode")) }),
-            "pick" | "try" | "log" if c.demo => Action::quiet(async move { Err(ApiErr::new(403, "Disabled in demo mode")) }),
-            "pick" => Action::quiet(self.pick(p)),
-            "log" => Action::quiet(self.open_log(p)),
-            "try" => Action::quiet(async move {
+    pub(super) fn quiet(name: &str) -> bool {
+        matches!(name, "detail" | "reveal" | "probe" | "which" | "complete" | "dryrun" | "pick" | "try" | "log")
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = source_action! { name;
+            "detail" => return self.detail(c, p).await,
+            "reveal" => return self.reveal(c, p).await,
+            "probe" => return Ok(self.probe(c)),
+            "which" => return Ok(self.which(p)),
+            "complete" => return Ok(if c.demo { json!({ "items": [] }) } else { self.complete(p) }),
+            "name" => return Ok(json!({ "name": label_name(p["label"].as_str().unwrap_or("")) })),
+            "dryrun" => return tokio::task::block_in_place(|| self.dryrun(p, c.demo)),
+            "pick" | "try" | "tryStop" | "log" if c.demo => return Err(ApiErr::new(403, "Disabled in demo mode")),
+            "pick" => return self.pick(p).await,
+            "log" => return self.open_log(p).await,
+            "try" => {
                 // off the async workers: a run can take minutes
                 let (s, secs) = self.try_script(p)?;
                 let t = self.tryer.clone();
                 let o = tokio::task::spawn_blocking(move || t(&s, secs)).await.unwrap_or_default();
-                Ok(json!({ "code": o.code, "stdout": o.stdout, "stderr": o.stderr }))
-            }),
-            "tryStop" => Action::refresh(async move { if let Some(pg) = *TRY_PG.lock().unwrap() { unsafe { libc::killpg(pg, libc::SIGKILL); } } Ok(json!({})) }),
-            "create" => Action::refresh(async move { self.write_action(c, p, Self::create) }),
-            "save" => Action::refresh(async move { self.write_action(c, p, Self::save) }),
-            "toggle" => Action::refresh(async move { self.write_action(c, p, Self::toggle) }),
-            "delete" => Action::refresh(async move { self.write_action(c, p, Self::delete) }),
-            "run" => Action::refresh(async move { self.write_action(c, p, Self::run_now) }),
-            "bulk" => Action::refresh(async move { self.write_action(c, p, Self::bulk) }),
-            _ => Action::refresh(async move { Err(super::unknown()) }),
-        }
-    }
-
-    fn write_action(&self, c: &Ctx, p: &Value, w: fn(&Self, &Path, &Value) -> ApiResult<Value>) -> ApiResult<Value> {
+                return Ok(json!({ "code": o.code, "stdout": o.stdout, "stderr": o.stderr }));
+            }
+            "tryStop" => { if let Some(pg) = *TRY_PG.lock().unwrap() { unsafe { libc::killpg(pg, libc::SIGKILL); } } return Ok(json!({})); }
+            "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now, "bulk" => Self::bulk,
+        };
         // demo mode never gets here (server.rs refuses jobs writes), but say no twice
         if c.demo { return Err(ApiErr::new(403, "Disabled in demo mode")); }
         tokio::task::block_in_place(|| w(self, &c.data, p))

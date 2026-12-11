@@ -11,7 +11,7 @@
 //! Docker has no "last used" for images or volumes: it's the latest time a container
 //! using them stopped, and "running" when one of them is up right now.
 use crate::detect::parse_time;
-use crate::sources::{unknown, TermSpec};
+use crate::sources::TermSpec;
 use crate::state::Ctx;
 use crate::util::{find_bin, home, now_ms, round1, run, secs, ApiErr, ApiResult, Get};
 use serde_json::{json, Value};
@@ -503,17 +503,15 @@ impl Containers {
     }
 
     /// Anything an action changes shows up in the next scan, sizes included
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> super::Action<'a> {
-        super::Action::refresh(async move {
-            let r = self.act(c, name, p).await;
-            *self.df.lock().unwrap() = None;
-            r
-        })
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        let r = self.act(c, name, p).await;
+        *self.df.lock().unwrap() = None;
+        r
     }
 
     async fn act(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let id = p.str_of("id");
-        match name {
+        source_action! { name;
             // compose up/down/start/stop for a whole stack; down keeps volumes
             "stack" => {
                 let op = p.str_of("op");
@@ -581,7 +579,6 @@ impl Containers {
                 for k in order { reclaimed += num(&self.call("POST", &prune_path(k), 300).await?["SpaceReclaimed"]); }
                 Ok(json!({ "reclaimed": reclaimed }))
             }
-            _ => Err(unknown()),
         }
     }
 }

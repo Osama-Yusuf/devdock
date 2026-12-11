@@ -15,7 +15,6 @@
 //! once per bundle. Quit is the Apple Event an app gets from the Dock, so it can ask to save;
 //! macOS asks once per app whether DevDock may send it. Force quit is SIGKILL.
 use super::action_body::{decode, ProcessSelection};
-use super::Action;
 use crate::state::Ctx;
 use crate::util::{basename, home, pid_of, round1, run, secs, ApiErr, ApiResult};
 use regex_lite::Regex;
@@ -310,19 +309,18 @@ impl Apps {
         let _ = run("/usr/bin/open", &args, secs(10)).await;
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
-        match name {
-            "quit" | "restart" => Action::refresh(async move { self.quit_selected(c, decode(p)?, name == "restart").await }),
-            "forceQuit" => Action::refresh(async move { self.force_quit(c, decode(p)?).await }),
-            "kill" => Action::refresh(async move { self.kill(c, decode(p)?).await }),
-            "show" | "reveal" => Action::refresh(async move {
+    pub(super) async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        source_action! { name;
+            "quit" | "restart" => self.quit_selected(c, decode(p)?, name == "restart").await,
+            "forceQuit" => self.force_quit(c, decode(p)?).await,
+            "kill" => self.kill(c, decode(p)?).await,
+            "show" | "reveal" => {
                 let pid = pid_of(&p["pid"]).map(|n| n.to_string()).unwrap_or_default();
                 let a = self.app(c, &pid).await?;
                 if name == "show" { Self::open(&a).await; }
                 else if let Some(path) = a["path"].as_str() { run("/usr/bin/open", &["-R", path], secs(10)).await; }
                 Ok(json!({}))
-            }),
-            _ => Action::refresh(async { Err(super::unknown()) }),
+            }
         }
     }
 

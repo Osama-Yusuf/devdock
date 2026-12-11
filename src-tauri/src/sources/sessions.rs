@@ -176,16 +176,12 @@ impl Sessions {
         get().ok_or_else(|| ApiErr::gone("That session is gone"))
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> super::Action<'a> {
-        super::Action::refresh(self.session_action(c, name, p))
-    }
-
-    async fn session_action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let s = self.find(c, p).await?;
         let m = s.raw.mux.unwrap();
         let bin = m.bin().ok_or_else(|| ApiErr::gone("That session is gone"))?;
         let id = s.raw.id.as_str();
-        let r = match name {
+        let r = source_action! { name;
             "kill" => {
                 if !m.can_kill() { return Err(ApiErr::bad(format!("{} sessions can't be closed from DevDock", m.label()))); }
                 let args: Vec<String> = match m {
@@ -210,7 +206,6 @@ impl Sessions {
                 if !m.can_show(s.raw.attached) { return Err(ApiErr::bad("Not supported")); }
                 return super::focus::session(c, &s.raw, None, super::focus::Action::Show).await;
             }
-            _ => return Err(crate::sources::unknown()),
         };
         let (out, fallback) = r;
         if out.code != 0 {

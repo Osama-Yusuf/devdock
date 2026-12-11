@@ -2,7 +2,6 @@
 //! for a while (a build pinning the CPU for 20s is normal), and every item has a fix next to it.
 //! Reads the other sources' latest scans; keeps 15 minutes of CPU and memory per process.
 use crate::state::Ctx;
-use crate::sources::Action;
 use crate::sys::{self, CpuTicks};
 use crate::table::Table;
 use crate::util::{basename, find_bin, now_ms, run, ApiErr, ApiResult, Get};
@@ -386,16 +385,20 @@ impl Home {
     /// The usage history is on: only then is per-app traffic worth measuring for it
     fn recording(c: &Ctx) -> bool { !c.demo && c.settings.get()["usageHistory"] != json!(false) }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
-        match name {
+    pub(super) fn quiet(name: &str) -> bool {
+        matches!(name, "top" | "usage" | "usageInfo" | "netKeep")
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        source_action! { name;
             // what's using the CPU, memory, disk or network, for the panels under Home's vitals
-            "top" => Action::quiet(async move { Ok(self.top.scan(c, match p.str_of("by") { b @ ("mem" | "disk" | "net") => b, _ => "cpu" }).await) }),
-            "kill" => Action::refresh(async move { Self::kill(c, super::action_body::decode(p)?) }),
-            "reveal" => Action::refresh(Self::reveal(c, p)),
+            "top" => Ok(self.top.scan(c, match p.str_of("by") { b @ ("mem" | "disk" | "net") => b, _ => "cpu" }).await),
+            "kill" => Self::kill(c, super::action_body::decode(p)?),
+            "reveal" => Self::reveal(c, p).await,
             // the usage history (see usage.rs), for the panels' periods and Settings
             // per-app traffic is measured only while someone looks: the past view keeps it measuring too
-            "netKeep" => Action::quiet(async move { if Self::recording(c) { self.top.net.start(); } Ok(json!({})) }),
-            "usage" => Action::quiet(async move {
+            "netKeep" => { if Self::recording(c) { self.top.net.start(); } Ok(json!({})) }
+            "usage" => {
                 if p.str_of("by") == "net" && Self::recording(c) { self.top.net.start(); }
                 let (by, mins) = (match p.str_of("by") { "mem" => "mem", "disk" => "disk", "net" => "net", _ => "cpu" }, p["mins"].as_i64().unwrap_or(60).clamp(5, 7 * 1440));
                 // a 7-day file is tens of MB: read it off the async threads
@@ -404,12 +407,11 @@ impl Home {
                 let st = c.settings.get();
                 (v["on"], v["days"]) = (json!(st["usageHistory"] != json!(false) && !c.demo), st["usageDays"].clone());
                 Ok(v)
-            }),
-            "usageInfo" => Action::quiet(async move { Ok(c.usage.info(&c.data)) }),
-            "usageClear" | "usageReveal" if c.demo => Action::refresh(async move { Ok(json!({ "ok": true })) }),
-            "usageClear" => Action::refresh(async move { c.usage.clear(&c.data, &c.sources.machines); Ok(json!({ "ok": true })) }),
-            "usageReveal" => Action::refresh(async move { let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(c.data.join("usage.jsonl")).spawn(); Ok(json!({ "ok": true })) }),
-            _ => Action::refresh(async move { Err(crate::sources::unknown()) }),
+            }
+            "usageInfo" => Ok(c.usage.info(&c.data)),
+            "usageClear" | "usageReveal" if c.demo => Ok(json!({ "ok": true })),
+            "usageClear" => { c.usage.clear(&c.data, &c.sources.machines); Ok(json!({ "ok": true })) }
+            "usageReveal" => { let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(c.data.join("usage.jsonl")).spawn(); Ok(json!({ "ok": true })) }
         }
     }
 }

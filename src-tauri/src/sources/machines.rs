@@ -11,7 +11,6 @@
 use crate::sources::home::{leak, runaway, Sample, MIN};
 use crate::sources::TermSpec;
 use crate::state::Ctx;
-use crate::sources::Action;
 use crate::util::{find_bin, home, now_ms, run, secs, ApiErr, ApiResult, Get};
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -708,14 +707,18 @@ impl Machines {
         }))
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
-        match name {
-            "sshTarget" => Action::refresh(async move {
+    pub(super) fn quiet(name: &str) -> bool {
+        matches!(name, "usage" | "portHealth" | "portPhone")
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        source_action! { name;
+            "sshTarget" => {
                 let mut list = load(&c.data);
                 let m = find(&mut list, p.str_of("id"))?;
                 Ok(json!({ "target": ssh_target(&json!({ "host": m["host"] }), ssh_config) }))
-            }),
-            "pinPort" => Action::refresh(async move {
+            }
+            "pinPort" => {
                 let key = p.str_of("key");
                 if !re(r"^[0-9]{1,5}/(tcp|udp)$").is_match(key) { return Err(bad("Invalid port")); }
                 let mut cache = self.paired.lock().unwrap();
@@ -727,8 +730,8 @@ impl Machines {
                 m["portPins"] = json!(pins);
                 save_locked(&c.data, &list, &mut cache)?;
                 Ok(json!({"portPins":pins}))
-            }),
-            "portHealth" | "portPhone" => Action::quiet(async move {
+            }
+            "portHealth" | "portPhone" => {
                 let id = p.str_of("id");
                 let port = p["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| bad("Invalid port"))?;
                 let host = if c.demo {
@@ -751,16 +754,16 @@ impl Machines {
                 let Ok(_slot) = PORT_CHECKS.try_acquire() else { return Ok(json!({"up":null})); };
                 let up = tokio::time::timeout(Duration::from_secs(1), connect_any(host, port, Duration::from_secs(1))).await.is_ok_and(|r| r.is_ok());
                 Ok(json!({"up":up}))
-            }),
-            "usage" => Action::quiet(self.usage(c, p)),
-            "nearby" => Action::refresh(self.nearby(c)),
-            "add" => Action::refresh(self.add(c, p)),
-            "act" => Action::refresh(self.act(c, p)),
-            "sessions" => Action::refresh(remote_sessions(c, p)),
-            "sshCheck" => Action::refresh(ssh_check(c, p)),
-            "customize" => Action::refresh(async move { customize(c, p) }),
-            "picture" => Action::refresh(async move { picture(c, p) }),
-            "repair" => Action::refresh(async move {
+            }
+            "usage" => self.usage(c, p).await,
+            "nearby" => self.nearby(c).await,
+            "add" => self.add(c, p).await,
+            "act" => self.act(c, p).await,
+            "sessions" => remote_sessions(c, p).await,
+            "sshCheck" => ssh_check(c, p).await,
+            "customize" => customize(c, p),
+            "picture" => picture(c, p),
+            "repair" => {
                 let mut list = load(&c.data);
                 let id = p.str_of("id");
                 let m = find(&mut list, id)?;
@@ -773,9 +776,9 @@ impl Machines {
                 self.live.lock().unwrap().remove(id);
                 save(c, &list)?;
                 Ok(json!({}))
-            }),
+            }
             // you compared the key DevDock shows with the one the install printed
-            "confirm" => Action::refresh(async move {
+            "confirm" => {
                 let mut list = load(&c.data);
                 let id = p.str_of("id").to_string();
                 let m = find(&mut list, &id)?;
@@ -784,14 +787,13 @@ impl Machines {
                 m["confirmed"] = json!(true);
                 save(c, &list)?;
                 Ok(json!({}))
-            }),
-            "remove" => Action::refresh(async move {
+            }
+            "remove" => {
                 let mut list = load(&c.data);
                 let id = p.str_of("id").to_string();
                 find(&mut list, &id)?;
                 self.forget(c, list, &id)
-            }),
-            _ => Action::refresh(async move { Err(crate::sources::unknown()) }),
+            }
         }
     }
 

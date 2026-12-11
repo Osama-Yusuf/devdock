@@ -8,7 +8,6 @@
 //! ~/.claude/sessions/<pid>.json (see detect::ClaudeStates).
 use crate::detect::{agent_of, app_from_path, git_branch};
 use crate::state::Ctx;
-use crate::sources::Action;
 use crate::table::Table;
 use crate::util::{basename, now_ms, pid_of, round1, ApiErr, ApiResult};
 use super::worktrees;
@@ -150,11 +149,15 @@ impl Coding {
         get().ok_or_else(|| ApiErr::gone("That agent is gone"))
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
+    pub(super) fn quiet(name: &str) -> bool {
+        name == "worktrees"
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let here = || Ok(json!({ "here": true }));
-        match name {
+        source_action! { name;
             // Jump: the terminal tab it lives in. { here: true } when there's none to go to (DevDock opens it itself)
-            "focus" => Action::refresh(async move {
+            "focus" => {
                 let a = self.find(c, p).await?;
                 let w = &a["where"];
                 if let Some(mux) = w["mux"].as_str() {
@@ -165,8 +168,8 @@ impl Coding {
                 let app = w["app"].as_str().ok_or_else(|| bad("Could not identify the terminal app"))?;
                 super::focus::app(app, a["cwd"].as_str(), a["name"].as_str().unwrap_or(""), None).await?;
                 Ok(json!({}))
-            }),
-            "worktrees" => Action::quiet(async move {
+            }
+            "worktrees" => {
                 if c.demo { return Ok(json!({ "worktrees": [] })); }
                 let mut prs = self.prs.lock().await;
                 if p["fresh"] == true || now_ms() - self.wt.lock().unwrap().0 > 30_000 {
@@ -179,23 +182,22 @@ impl Coding {
                 }
                 drop(prs);
                 Ok(json!({ "worktrees": self.wt.lock().unwrap().1 }))
-            }),
-            "worktreeRemove" => Action::refresh(async move {
+            }
+            "worktreeRemove" => {
                 if c.demo { return Err(bad("Not in the demo")); }
                 let w = self.wt.lock().unwrap().1.iter().find(|w| w["path"] == p["path"]).cloned().ok_or_else(|| ApiErr::gone("List the worktrees again"))?;
                 worktrees::remove(&w, &self.busy(c)).await.map_err(bad)?;
                 self.wt.lock().unwrap().1.retain(|x| x["path"] != w["path"]);
                 Ok(json!({}))
-            }),
-            "stop" => Action::refresh(async move {
+            }
+            "stop" => {
                 match self.find(c, p).await {
                     Ok(a) => stop_agent(&a, p)?,
                     Err(_) if pid_of(&p["pid"]).is_some_and(process_exited) => {}
                     Err(e) => return Err(e),
                 }
                 Ok(json!({}))
-            }),
-            _ => Action::refresh(async move { Err(crate::sources::unknown()) }),
+            }
         }
     }
 }

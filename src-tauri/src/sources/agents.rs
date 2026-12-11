@@ -5,9 +5,8 @@
 //! lists the runs from those files, so a run survives DevDock restarting, and anyone can attach
 //! to watch it. Off until enabled in Settings; never in demo mode.
 use crate::runner::adapters::{agent, jstr, take16, last16, truthy, AGENTS};
-use crate::sources::{unknown, TermSpec};
+use crate::sources::TermSpec;
 use crate::state::Ctx;
-use crate::sources::Action;
 use crate::util::{bin_dirs, dirname, find_bin, home, now_ms, run, secs, ApiErr, ApiResult, Get};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -318,20 +317,23 @@ impl Agents {
         Ok(json!({}))
     }
 
-    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
-        match name {
-            "start" => Action::refresh(self.start(c, p)),
-            "models" => Action::quiet(async move { Ok(models().await) }),
-            "reply" => Action::refresh(self.reply(c, p)),
-            "stop" => Action::refresh(async move { Self::kill(&Self::known(p)?).await; Ok(json!({})) }),
-            "dismiss" => Action::refresh(async move {
+    pub(super) fn quiet(name: &str) -> bool {
+        name == "models"
+    }
+
+    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        source_action! { name;
+            "start" => self.start(c, p).await,
+            "models" => Ok(models().await),
+            "reply" => self.reply(c, p).await,
+            "stop" => { Self::kill(&Self::known(p)?).await; Ok(json!({})) }
+            "dismiss" => {
                 let id = Self::known(p)?;
                 Self::kill(&id).await;
                 let _ = std::fs::remove_dir_all(runs_dir().join(&id));
                 self.cache.lock().unwrap().remove(&id);
                 Ok(json!({}))
-            }),
-            _ => Action::refresh(async move { Err(unknown()) }),
+            }
         }
     }
 

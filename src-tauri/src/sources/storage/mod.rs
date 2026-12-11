@@ -23,7 +23,8 @@ use volumes::vol_of;
 
 impl Storage {
     pub(super) fn refreshes(action: &str) -> bool {
-        !matches!(action, "tree" | "clean" | "reveal" | "freed" | "volumes" | "chooseFolder")
+        !matches!(action, "tree" | "clean" | "reveal" | "freed" | "volumes" | "chooseFolder"
+            | "trashCheck" | "dupesLook" | "dupesReveal" | "fdaNow" | "appOpen" | "apps")
     }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {

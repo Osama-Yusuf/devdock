@@ -85,7 +85,9 @@ fn finite_number(x: &Value) -> f64 {
         Value::String(s) => {
             let t = s.trim();
             if t.is_empty() { 0.0 }
-            else if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { i64::from_str_radix(h, 16).map(|v| v as f64).unwrap_or(f64::NAN) }
+            else if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                if h.bytes().all(|b| b.is_ascii_hexdigit()) { i64::from_str_radix(h, 16).map(|v| v as f64).unwrap_or(f64::NAN) } else { f64::NAN }
+            }
             else if t.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) { t.parse().unwrap_or(f64::NAN) }
             else { f64::NAN }
         }
@@ -1319,6 +1321,8 @@ mod tests {
         assert_eq!(clean(&json!({ "processes": vec![json!({ "pid": 2 }); 600] })).unwrap()["processes"].as_array().unwrap().len(), 64);
         assert_eq!(finite_number(&json!("12")), 12.0);
         assert_eq!(finite_number(&json!(" 0x1A ")), 26.0);
+        assert_eq!(finite_number(&json!("0x-1A")), 0.0);
+        assert_eq!(finite_number(&json!("0x+1A")), 0.0);
         assert_eq!(finite_number(&json!(true)), 1.0);
         assert_eq!(finite_number(&json!(f64::MAX)), f64::MAX);
         assert_eq!(finite_number(&json!("Infinity")), 0.0);

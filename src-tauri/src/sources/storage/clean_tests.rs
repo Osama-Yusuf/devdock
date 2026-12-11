@@ -909,3 +909,34 @@ fn unsupported_exclusive_rename_checks_destination() {
         fs::remove_dir(&to).unwrap();
     }
 }
+
+#[test]
+fn round3_delete_accepts_unsupported_attributes() {
+    for errno in [libc::ENOTSUP, libc::ENOENT] {
+        let root = tempfile::tempdir().unwrap();
+        let item = root.path().join("build");
+        fs::create_dir(&item).unwrap();
+        let staged = stage_delete_with(&item, |_| Err(std::io::Error::from_raw_os_error(errno))).unwrap();
+        assert_eq!(xattr::get(&staged, STAGING_ATTR).unwrap(), None);
+        fs::remove_dir_all(staged).unwrap();
+    }
+}
+
+#[test]
+fn round3_link_items_are_untagged_and_delete_even_when_dangling() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let link = root.path().join("link");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), "content").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let staged = stage_delete(&link).unwrap();
+    assert_eq!(xattr::get(&staged, STAGING_ATTR).unwrap(), None);
+    fs::rename(staged, &link).unwrap();
+    delete(&link).unwrap();
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"content");
+    assert_eq!(xattr::get(&target, STAGING_ATTR).unwrap(), None);
+    std::os::unix::fs::symlink(root.path().join("absent"), &link).unwrap();
+    delete(&link).unwrap();
+    assert!(fs::symlink_metadata(&link).is_err());
+}

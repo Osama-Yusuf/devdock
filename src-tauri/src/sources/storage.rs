@@ -1472,7 +1472,11 @@ fn delete(p: &Path) -> std::io::Result<()> {
     let _guard = DELETING.lock().unwrap();
     if let Some(parent) = p.parent() { reclaim_staging(parent); }
     let tmp = stage_delete(p)?;
-    std::fs::remove_dir_all(&tmp).inspect_err(|_| {
+    let remove = || {
+        if tmp.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(&tmp) }
+        else { std::fs::remove_file(&tmp) }
+    };
+    remove().inspect_err(|_| {
         if rename_exclusive(&tmp, p).is_ok() { let _ = xattr::remove(p, STAGING_ATTR); }
     })
 }
@@ -1495,6 +1499,10 @@ fn reclaim_staging(parent: &Path) {
 }
 
 fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
+    stage_delete_with(p, |tmp| xattr::set(tmp, STAGING_ATTR, b"1"))
+}
+
+fn stage_delete_with(p: &Path, tag: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -1503,9 +1511,10 @@ fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             result => result?,
         }
-        if let Err(e) = xattr::set(&tmp, STAGING_ATTR, b"1") {
-            let _ = rename_exclusive(&tmp, p);
-            return Err(e);
+        // Only directories are reclaimable. xattr::set operates on the entry itself
+        // (no symlink following). A volume without xattrs can still delete it.
+        if tmp.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            let _ = tag(&tmp);
         }
         return Ok(tmp);
     }

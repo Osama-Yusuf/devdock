@@ -6,6 +6,6 @@ Treat contributors with respect. Give feedback on the work. Harassment, personal
 
 ## Reporting
 
-To contact the maintainer privately on GitHub, use **Security > Report a vulnerability** to open a private advisory report. If that option is unavailable, or the concern can be raised publicly, [open an issue for the maintainer](https://github.com/Osama-Yusuf/devdock/issues/new?template=bug_report.yml). In a public issue, ask for a private follow-up before sharing sensitive details.
+To reach the maintainer privately, open a [private report](https://github.com/Osama-Yusuf/devdock/security/advisories/new) and say it is a conduct report. Please don't use public issues for conduct reports.
 
 The maintainer is responsible for reviewing reports fairly and protecting the reporter’s privacy. The Covenant’s enforcement guidelines cover corrections, warnings, temporary bans and permanent bans.

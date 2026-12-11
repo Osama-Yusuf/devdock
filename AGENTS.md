@@ -29,7 +29,7 @@ Storage tests must use a disposable fixture. Resolve its physical path first so 
 For screenshots or a manual UI check, run this from the prepared repo root. Open the link it prints. Use browser serve mode only with demo data.
 
 ```sh
-(cd src-tauri && DEVDOCK_DATA="$(mktemp -d)" DEVDOCK_DEMO=1 cargo run -- serve)
+(cd src-tauri && DEVDOCK_DATA="$(mktemp -d)" DEVDOCK_DEMO=1 DEVDOCK_PORT=4010 cargo run -- serve)
 ```
 
 Run the desktop and agent tests from the repo root.
@@ -40,23 +40,9 @@ npm test
 (cd agent && go test ./...)
 ```
 
-`npm test` runs the Node tests followed by Cargo tests. Before a PR, run `npm run perfcheck` to compare against `origin/main`.
+`npm test` runs the Node tests followed by Cargo tests. Before a PR that touches the dashboard or runtime, run `npm run perfcheck -- --quick` (about 12 minutes). It compares against the merge base with `origin/main`, so in a fork, fetch upstream into `origin/main` first.
 
-For the UI smoke and memory gate, use Python 3 on macOS. Set `BASE` to the absolute path of a separate checkout of the base revision. Run these commands in **each checkout**.
-
-```sh
-npm ci --ignore-scripts && npm run build:prep
-(cd src-tauri && cargo build --release)
-```
-
-Then run both checks from the head checkout.
-
-```sh
-python3 -E -s -B scripts/memgate/smoke.py --bin src-tauri/target/release/devdock --res .
-python3 -I scripts/memgate/memgate.py --base-bin "$BASE/src-tauri/target/release/devdock" --base-res "$BASE" --head-bin src-tauri/target/release/devdock --head-res .
-```
-
-See [the memory gate notes](docs/memory-gate.md) for probe and budget options.
+For the UI smoke test and the memory gate, follow [docs/memory-gate.md](docs/memory-gate.md).
 
 ## Code and commits
 

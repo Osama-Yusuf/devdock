@@ -6,7 +6,7 @@ Search [existing issues](https://github.com/Osama-Yusuf/devdock/issues) before o
 
 1. Fork the repo, clone your fork and create a branch from `main`. Follow [the build guide](AGENTS.md) to start the app.
 2. Make one focused change. For a bug fix, add a regression test when existing tests miss the case. Use the storage fixtures described in the build guide for any cleanup test.
-3. Run `npm test` from the prepared repo root and `go test ./...` in `agent/` for agent changes. Run `npm run perfcheck` before opening the PR. For dashboard or runtime changes, use the UI smoke and memory gate commands in [AGENTS.md](AGENTS.md).
+3. Run `npm test` from the prepared repo root and `go test ./...` in `agent/` for agent changes. For dashboard or runtime changes, run `npm run perfcheck -- --quick` before opening the PR. For dashboard or runtime changes, use the UI smoke and memory gate commands in [AGENTS.md](AGENTS.md).
 4. Open a PR against `main`. Explain the change and list the checks you ran. For a visible UI change, include a demo screenshot free of personal data.
 
 ## How it fits together

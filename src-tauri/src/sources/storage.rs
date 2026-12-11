@@ -105,9 +105,9 @@ pub struct Storage {
     /// another mounted disk's map: in memory only, one disk at a time
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
-    /// the first scan's quick look: running, what it found so far (onboarding counts it up)
-    quick: Mutex<(bool, u64)>,
-    qprog: Arc<Progress>,
+    /// onboarding's quick look: running, what it found so far (it counts up), and the one look
+    /// that may write here: a newer one stops the old, whose late results go nowhere
+    quick: Mutex<(bool, u64, Arc<Progress>)>,
     /// the mounted disks, listed at most every 30s
     /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
     vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
@@ -315,11 +315,11 @@ impl Storage {
                 self.vol.lock().unwrap().running = false;
                 Ok(json!({}))
             }
-            "scan" => self.start(),
+            "scan" => self.start(p["quick"] == true),
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
                 self.prog.stop.store(true, Ordering::Relaxed);
-                self.qprog.stop.store(true, Ordering::Relaxed);
+                self.quick.lock().unwrap().2.stop.store(true, Ordering::Relaxed);
                 self.scan_stopped.notify_waiters();
                 Ok(json!({}))
             }
@@ -552,15 +552,15 @@ impl Storage {
             "scanned": v.tree.as_ref().map(|t| t.nodes[0].size) } })
     }
 
-    fn start(&self) -> ApiResult<Value> {
+    fn start(&self, quick: bool) -> ApiResult<Value> {
         let c = crate::state::ctx();
         {
             let mut st = self.st.lock().unwrap();
             if st.running { return Ok(json!({})); }
             self.prog.stop.store(false, Ordering::Relaxed);
             (st.running, st.started) = (true, now_ms());
-            // no list yet: a quick look at only where findings live, while the full walk runs
-            if st.at == 0 && st.items.is_empty() && std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none() { self.quick_look(c); }
+            // onboarding asks, with no list yet: a quick look at only where findings live, while the full walk runs
+            if quick && st.at == 0 && st.items.is_empty() { self.quick_look(c); }
         }
         self.prog.files.store(0, Ordering::Relaxed);
         self.prog.bytes.store(0, Ordering::Relaxed);
@@ -587,12 +587,15 @@ impl Storage {
     /// hard link or clone with a name outside it as shared, never freed, so this is at most what
     /// the full scan finds there: "at least". Read-only, like the scan.
     fn quick_look(&self, c: &'static Ctx) {
-        *self.quick.lock().unwrap() = (true, 0);
-        self.qprog.stop.store(false, Ordering::Relaxed);
-        self.qprog.partial.store(true, Ordering::Relaxed);
+        let prog = Arc::new(Progress::default());
+        { let mut q = self.quick.lock().unwrap(); q.2.stop.store(true, Ordering::Relaxed); *q = (true, 0, prog.clone()); }
         tokio::spawn(async move {
             let me = &c.sources.storage;
+            // still the current look, not stopped: only then does it publish
+            let live = || { let q = me.quick.lock().unwrap(); Arc::ptr_eq(&q.2, &prog) && !prog.stop.load(Ordering::Relaxed) };
+            let set = |running: bool, total: u64| { let mut q = me.quick.lock().unwrap(); if Arc::ptr_eq(&q.2, &prog) { (q.0, q.1) = (running, total); } c.sources.poke("storage"); };
             let h = home().to_string_lossy().into_owned();
+            let hdev = std::fs::metadata(&h).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok();
             let mut dock = Some(tokio::spawn(docker()));
             // the package caches first (a number in a second or two), Xcode last before projects (simctl is slow)
             let mut roots: Vec<String> = CACHES.iter().map(|x| format!("{h}/{}", x.1)).filter(|p| !p.starts_with(&format!("{h}/Library/Caches/"))).collect();
@@ -601,26 +604,23 @@ impl Storage {
             roots.extend(["repos", "code", "Code", "Projects", "projects", "Developer", "src", "dev", "work", "git", "github"].map(|d| format!("{h}/{d}")));
             let (mut total, mut seen) = (0, std::collections::HashSet::new());
             for root in roots {
-                if me.qprog.stop.load(Ordering::Relaxed) { break; }
+                if !live() { break; }
                 if dock.as_ref().is_some_and(|d| d.is_finished()) { total += docker_freed(dock.take().unwrap().await.unwrap_or_default()); }
-                // ~/code and ~/Code are one folder on a case-insensitive disk: walk it once
-                let Ok(m) = std::fs::metadata(&root) else { continue };
-                if !m.is_dir() || !seen.insert(std::os::unix::fs::MetadataExt::ino(&m)) { continue; }
-                let r = root.clone();
-                let Ok(t) = tokio::task::spawn_blocking(move || walk::walk(&r, &[], &me.qprog)).await else { continue };
+                if !quick_root(&root, hdev, &h, &mut seen) { continue; }
+                let (r, p) = (root.clone(), prog.clone());
+                let Ok(t) = tokio::task::spawn_blocking(move || walk::walk_partial(&r, &p)).await else { continue };
                 let mut items = findings(&t, &h, now_ms(), &[], |b| find_bin(b).is_some());
                 if root.ends_with("/Library/Developer") { let (d, s) = tokio::join!(derived_data(&t, &h), simulators(&t, &h)); items.extend(d); items.extend(s); }
+                if !live() { break; }
                 settle(&mut items);
-                // links and clones that may have names outside this walk count at its top (qprog.partial):
+                // links and clones that may have names outside this walk count at its top (walk_partial):
                 // an item that is the top gives them back, so this stays a floor
                 let freed = |i: &Item| if i.path.as_deref() == Some(&*root) { i.size.saturating_sub(t.nodes[0].shared) } else { i.size };
                 total += items.iter().map(freed).sum::<u64>();
-                me.quick.lock().unwrap().1 = total;
-                c.sources.poke("storage");
+                set(true, total);
             }
-            if let Some(d) = dock { total += docker_freed(d.await.unwrap_or_default()); }
-            *me.quick.lock().unwrap() = (false, total);
-            c.sources.poke("storage");
+            if let Some(d) = dock.filter(|_| live()) { total += docker_freed(d.await.unwrap_or_default()); }
+            set(false, total);
         });
     }
 
@@ -972,7 +972,7 @@ impl Storage {
             c.settings.update(|v| v["weeklyCleanAt"] = json!(now_ms()));
             self.week.store(true, Ordering::Relaxed);
             // the list must be what's on disk now: an old scan's caches may be gone or grown
-            if now_ms() - at > 3_600_000 { let _ = self.start(); return; }
+            if now_ms() - at > 3_600_000 { let _ = self.start(false); return; }
         }
         if now_ms() - at > 3_600_000 || !self.week.swap(false, Ordering::Relaxed) { return; }
         // a test's fake home doesn't fence in a tool's own clean command: files only, then
@@ -1038,6 +1038,14 @@ impl Storage {
         items.sort_by(|a, b| b.size.cmp(&a.size));
         items
     }
+}
+
+/// A quick-look root: a real folder (a symlink may lead anywhere), on home's disk like the full
+/// scan, outside the folders that ask for permission, and not one already walked (~/code is ~/Code)
+fn quick_root(root: &str, hdev: Option<u64>, h: &str, seen: &mut std::collections::HashSet<u64>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::symlink_metadata(root) else { return false };
+    m.is_dir() && Some(m.dev()) == hdev && !ASKS.iter().any(|a| root.starts_with(&format!("{h}/{a}"))) && seen.insert(m.ino())
 }
 
 fn docker_freed(mut d: Vec<Item>) -> u64 { settle(&mut d); d.iter().map(|i| i.size).sum() }

@@ -49,9 +49,7 @@ pub struct Node {
 }
 
 #[derive(Default)]
-pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: AtomicBool,
-    /// a walk of part of the disk: a clone's partners may be outside it, so none counts as freed
-    pub partial: AtomicBool }
+pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: AtomicBool }
 
 /// `show` is how paths read: the Data volume's /System/Volumes/Data/Users is plain /Users
 #[derive(Clone)]
@@ -190,10 +188,15 @@ struct Shared {
 /// Walk `root`, staying on its volume and leaving out `skip` (absolute paths)
 pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
     // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
-    walk_with(root, skip, prog, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12))
+    walk_with(root, skip, prog, threads(), false)
 }
 
-fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize) -> Tree {
+/// A walk of part of the disk: a clone's partners may be outside it, so none counts as freed here
+pub fn walk_partial(root: &str, prog: &Progress) -> Tree { walk_with(root, &[], prog, threads(), true) }
+
+fn threads() -> usize { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12) }
+
+fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize, partial: bool) -> Tree {
     let dev = std::fs::metadata(root).map(|m| std::os::unix::fs::MetadataExt::dev(&m) as i32).unwrap_or(0);
     let sh = Shared {
         nodes: Mutex::new(vec![Node::default()]),
@@ -207,7 +210,7 @@ fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize) -> Tree {
         for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, prog)); }
     });
     let mut nodes = sh.nodes.into_inner().unwrap();
-    place_shared(&mut nodes, sh.shared.into_inner().unwrap(), prog.partial.load(std::sync::atomic::Ordering::Relaxed));
+    place_shared(&mut nodes, sh.shared.into_inner().unwrap(), partial);
     // children are always added after their parent, so one backwards pass totals every folder
     for i in (1..nodes.len()).rev() {
         let (size, files, p) = (nodes[i].size, nodes[i].files, nodes[i].parent as usize);
@@ -257,8 +260,9 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
                         let skipped = open && skip.contains(full.as_str());
                         if skipped { sh.denied.lock().unwrap().push(Denied { path: full.clone(), estimate: 0 }); }
                         let closed = !open || skipped;
-                        // ~/.gradle is Gradle's own cache, not a project's: storage.rs lists ~/.gradle/caches
-                        let fold = fold(&name) && !(name == ".gradle" && std::env::var("HOME").is_ok_and(|h| full.ends_with(&format!("{h}/.gradle"))));
+                        // ~/.gradle is Gradle's own cache, not a project's: open, so storage.rs finds
+                        // ~/.gradle/caches, with each folder in it one node
+                        let fold = if path.ends_with(gradle()) { true } else { fold(&name) && !full.ends_with(gradle()) };
                         nodes.push(Node { name: name.into(), parent: id, mtime, closed, folded: fold, ..Default::default() });
                         nodes[id as usize].kids.push(child);
                         if !closed { more.push((child, full, fold)); }
@@ -435,6 +439,11 @@ fn place_shared(nodes: &mut [Node], mut s: Names, partial: bool) {
 
 /// Folders with thousands of small parts that nobody browses: sized whole, not itemized,
 /// which keeps the map to a fraction of the folders on a developer's disk
+fn gradle() -> &'static str {
+    static G: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    G.get_or_init(|| format!("{}/.gradle", crate::util::home().to_string_lossy()))
+}
+
 fn fold(name: &str) -> bool {
     matches!(name, "node_modules" | ".git" | ".venv" | "venv" | "__pycache__" | ".next" | ".nuxt" | ".turbo" | ".gradle" | "Pods" | ".build" | "site-packages")
         || [".app", ".framework", ".xcarchive", ".simruntime", ".photoslibrary", ".bundle", ".plugin"].iter().any(|e| name.ends_with(e))
@@ -702,10 +711,10 @@ mod links {
             ["c", "a", "b/deep"].iter().all(|d| std::process::Command::new("cp").arg("-c").arg(&src).arg(r.join(format!("{d}/c{i}"))).status().is_ok_and(|s| s.success()))
         });
         let root = r.to_string_lossy().into_owned();
-        let first = walk_with(&root, &[], &Progress::default(), 1);
+        let first = walk_with(&root, &[], &Progress::default(), 1, false);
         let want = sizes(&first);
         for n in [1, 2, 8, 12, 1, 12] {
-            assert_eq!(sizes(&walk_with(&root, &[], &Progress::default(), n)), want, "{n} threads");
+            assert_eq!(sizes(&walk_with(&root, &[], &Progress::default(), n, false)), want, "{n} threads");
         }
         let n = |p: &str| &first.nodes[first.find(&format!("{root}/{p}")).unwrap() as usize];
         let own = |p: &str| { let x = n(p); x.size - x.kids.iter().map(|k| first.nodes[*k as usize].size).sum::<u64>() };
@@ -732,9 +741,7 @@ mod links {
         if cloned { assert_eq!(n("a").files, 10, "a clone is still a file in its own folder"); }
         // a partial walk (storage.rs quick_look) can't see a clone's partners elsewhere: none freed
         if cloned {
-            let part = Progress::default();
-            part.partial.store(true, std::sync::atomic::Ordering::Relaxed);
-            let p = walk_with(&format!("{root}/c"), &[], &part, 2);
+            let p = walk_partial(&format!("{root}/c"), &Progress::default());
             assert!(p.nodes[0].shared >= 10 * (2 << 20), "{}", p.nodes[0].shared);
         }
     }

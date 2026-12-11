@@ -712,6 +712,9 @@
     view.querySelectorAll('.st-pane').forEach(p => { p.hidden = p.dataset.pane !== ui.pane; });
     view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
     view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size || !!S().scan?.running;
+    // the whole Clean list (onboarding's number), and what's picked here, as the footer counts it
+    const found = S().found ?? 0, sel = items ? items.filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0) : S().clean || 0;
+    view.querySelector('#stCleanN').textContent = found ? `${fmtBytes(found)} found${sel ? ` · ${fmtBytes(sel)} picked` : ''}` : sel ? fmtBytes(sel, true) : '';
   }
 
   let opener = null;
@@ -868,11 +871,10 @@
         : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
     }
     const rc = view.querySelector('#stReclaim');
-    rc.hidden = !s.clean;
+    rc.hidden = !s.clean && !s.found;
     // the whole Clean list, so onboarding's "you could free" adds up here
     view.querySelector('#stFound').textContent = s.found > s.clean ? `of ${fmtBytes(s.found)} found · ` : '';
     countTo(view.querySelector('#stReclaimN'), s.clean || 0, big);
-    view.querySelector('#stCleanN').textContent = s.found ? `${fmtBytes(s.found)}${s.clean ? ` · ${fmtBytes(s.clean)} picked` : ''}` : s.clean ? fmtBytes(s.clean, true) : '';
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     // every scan gets the radar; a rescan shows it over the old map, dimmed

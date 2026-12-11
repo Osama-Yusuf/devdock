@@ -806,3 +806,33 @@ async fn cleaning_shared_blocks_marks_partners_for_rescan() {
     assert_eq!(left(&p("own")), own, "not shared: unchanged");
     assert_eq!(rescan_marks(&c.data).unwrap().get(&p("b/node_modules")), Some(&7));
 }
+
+#[tokio::test]
+async fn quick_look_restarted_runs_once_and_skips_symlinks() {
+    let Some(c) = in_fixture("quick_look_restarted_runs_once_and_skips_symlinks") else { return };
+    let h = home();
+    fs::create_dir_all(h.join(".gradle/caches/modules")).unwrap();
+    fs::write(h.join(".gradle/caches/modules/jar"), vec![1u8; 25 << 20]).unwrap();
+    // a project root that is a symlink back into the caches: walking it would count them twice
+    std::os::unix::fs::symlink(h.join(".gradle"), h.join("code")).unwrap();
+    let s = &c.sources.storage;
+    s.quick_look(c);
+    s.action(c, "stop", &json!({})).await.unwrap();
+    s.quick_look(c);
+    let (mut seen, mut last) = (vec![], 0);
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let (running, n, _) = s.quick.lock().unwrap().clone();
+            assert!(n >= last, "the number only grows: {last} then {n}");
+            last = n;
+            seen.push(running);
+            if !running { break; }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    sleep(Duration::from_millis(300)).await; // a stale look, if any, would write now
+    let (running, n, _) = s.quick.lock().unwrap().clone();
+    assert!(!running);
+    let n = n - docker_freed(docker().await); // a docker found outside the fixture PATH adds its own
+    assert!((25 << 20..26 << 20).contains(&n), "the cache once, not again through ~/code: {n}");
+}

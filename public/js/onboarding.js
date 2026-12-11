@@ -159,7 +159,7 @@
     const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
     if (sc.at > 0 || s.clean > 0) {
       // all Storage found (its Clean list, shared bytes out), with the pre-picked safe part beside it
-      const found = Math.max(s.found || 0, s.clean || 0);
+      const found = s.found ?? s.clean;
       countTo(b, found, fmtBytes);
       el.classList.add('ob-ready');
       k.textContent = !found ? 'nothing to clean right now' : sc.running ? 'you could free · checking again…'
@@ -168,8 +168,14 @@
       // storage.rs quick_look: the Clean rules over just caches, Xcode and project folders, in
       // a second or two; a floor on what the full scan finds, so "at least"
       const q = s.quick || {};
-      if (q.found > 0) { countTo(b, q.found, fmtBytes); el.classList.add('ob-ready'); } else say(b, '—');
-      k.textContent = q.running ? 'at least, you could free · still looking' : 'at least, you could free · the full scan goes on in Storage';
+      if (q.found > 0) {
+        countTo(b, q.found, fmtBytes);
+        el.classList.add('ob-ready');
+        k.textContent = q.running ? 'at least, you could free · still looking' : 'at least, you could free · the full scan goes on in Storage';
+      } else { // nothing quick (yet, or skipped): the full scan's own progress
+        countTo(b, sc.bytes || 0, fmtBytes);
+        k.textContent = 'checked so far · read-only, then what you could free';
+      }
     } else if (s.demo || !fresh || !picked.has('storage')) {
       say(b, '—');
       k.textContent = picked.has('storage') ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';
@@ -179,7 +185,7 @@
       if (!scanAsked && fresh) {
         scanAsked = scanOurs = true;
         // refused (or offline): no endless wait, the Storage tab can still scan
-        sourceAction('storage', 'scan', {}, () => { scanAsked = scanOurs = false; fresh = false; refresh(); });
+        sourceAction('storage', 'scan', { quick: true }, () => { scanAsked = scanOurs = false; fresh = false; refresh(); });
       }
     }
   }

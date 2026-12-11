@@ -287,10 +287,13 @@ impl Apps {
         self.fresh(c, |l| l.iter().find(|a| a["pid"] == json!(pid)).cloned()).await.ok_or_else(|| ApiErr::gone("That app is gone"))
     }
 
-    async fn quit(&self, a: &Value, n: i32, started: Option<i64>) -> ApiResult<()> {
+    async fn quit(a: &Value, n: i32, selected: Option<i64>,
+                  event: impl AsyncFnOnce(&str) -> crate::util::Out) -> ApiResult<()> {
+        if me(&n.to_string()) { return Err(bad("That's DevDock itself")); }
+        let started = selected.or(a["startedAt"].as_i64());
         let Some(bundle) = a["bundleId"].as_str() else { return crate::procs::signal_selected(n, started, libc::SIGTERM) };
-        crate::procs::with_selected(n, started, || Ok(()))?;
-        let r = run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await;
+        if selected.is_some() { crate::procs::with_selected(n, selected, || Ok(()))?; }
+        let r = event(bundle).await;
         if r.code == 0 { return Ok(()); }
         let name = a["name"].as_str().unwrap_or("");
         // -1743: the user said no to DevDock controlling it; -128: it asked to save and was cancelled
@@ -323,7 +326,9 @@ impl Apps {
     async fn quit_selected(&self, c: &Ctx, selection: ProcessSelection, restart: bool) -> ApiResult<Value> {
         let pid = selection.pid()?;
         let a = self.app(c, &pid.to_string()).await?;
-        self.quit(&a, pid, selection.started.or(a["startedAt"].as_i64())).await?;
+        Self::quit(&a, pid, selection.started, async |bundle| {
+            run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await
+        }).await?;
         if restart {
             for _ in 0..40 {
                 if gone(pid) { break; }
@@ -474,4 +479,21 @@ async fn force_quit_continues_past_gone_and_unidentifiable_helpers() {
     c.sources.apps.force_quit(&c, decode(&json!({"pid":main.id()})).unwrap()).await.unwrap();
     assert_eq!(main.wait().unwrap().signal(), Some(libc::SIGKILL));
     assert_eq!(helper.wait().unwrap().signal(), Some(libc::SIGKILL));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn uninstall_can_quit_a_listed_bundle_without_start_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
+    c.sources.apps.last.lock().unwrap().push(json!({"pid":"999999", "bundleId":"dev.fixture"}));
+    let app = c.sources.apps.app(&c, "999999").await.unwrap();
+    Apps::quit(&app, 999999, None, async |bundle| {
+        assert_eq!(bundle, "dev.fixture");
+        crate::util::Out::default()
+    }).await.unwrap();
+    let err = Apps::quit(&app, 999999, None, async |_| {
+        crate::util::Out { code: 1, ..Default::default() }
+    }).await.unwrap_err();
+    assert_eq!(err.status, 410);
 }

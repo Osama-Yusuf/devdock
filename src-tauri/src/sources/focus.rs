@@ -79,17 +79,26 @@ async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
 async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
     let id = &s.id;
     let pane = block.and_then(|block| s.rex_windows.get_key_value(block));
+    let mut selected = false;
     if let (Some(bin), Some((block, window))) = (bin, pane) {
         let tab = execute(bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await;
         if tab.code == 0 {
             execute(bin, &["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block], secs(10)).await;
         }
+        // The app keeps its own selected tab, so server focus alone leaves it where it was.
+        // Only this client action picks the tab; it needs Rex's Remote Control setting.
+        let (session, window) = (format!("session_id={id}"), format!("window_id={window}"));
+        selected = execute(bin, &["do", "--autostart=false", "--timeout=5s", "session.select", &session, &window], secs(10)).await.code == 0;
     }
-    // The CLI updates the server layout. 'show' also selects the session in the local Mac app and raises it.
-    let shown = execute("/usr/bin/osascript", &["-e", "on run argv",
-        "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
-        "-e", "end run", id], secs(10)).await.code == 0;
-    show_app("Rex", shown, execute).await
+    if !selected {
+        // 'show' selects the session in the Mac app, on whichever tab it last showed.
+        execute("/usr/bin/osascript", &["-e", "on run argv",
+            "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
+            "-e", "end run", id], secs(10)).await;
+    }
+    // Rex raising itself from an Apple event loses to DevDock under macOS cooperative
+    // activation and lands second in the window order, so activate it from here every time.
+    show_app("Rex", false, execute).await
 }
 
 #[derive(Clone, Copy)]
@@ -406,28 +415,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rex_shows_session_after_tab_or_block_focus_fails() {
+    async fn rex_jump_selects_tab_then_activates_rex() {
         let s = Raw { id: "session:s".into(), rex_windows: [("b".into(), "w".into())].into(), ..Default::default() };
-        for (tab, block) in [(1, 0), (0, 1)] {
-            for (show, activate) in [(0, 1), (1, 0), (1, 1)] {
-                let result = show_rex(&s, Some("b"), Some("rex"), async |file, args, _| {
-                    let code = match file {
-                        "rex" if args[0] == "focus" => tab,
-                        "rex" if args[0] == "block" && tab == 0 => block,
-                        "/usr/bin/osascript" => {
-                            assert_eq!(args.last(), Some(&"session:s"));
-                            show
-                        }
-                        "/usr/bin/open" if show != 0 => {
-                            assert_eq!(args, ["-a", "Rex"]);
-                            activate
-                        }
-                        _ => panic!("unexpected command"),
-                    };
-                    Out { code, ..Default::default() }
-                }).await;
-                assert_eq!(result.is_ok(), show == 0 || activate == 0);
-            }
+        for remote_control in [true, false] {
+            let calls = std::sync::Mutex::new(vec![]);
+            show_rex(&s, Some("b"), Some("rex"), async |file, args, _| {
+                calls.lock().unwrap().push(format!("{file} {}", args[0]));
+                let code = if args[0] == "do" {
+                    assert_eq!(args[3..], ["session.select", "session_id=session:s", "window_id=w"]);
+                    if remote_control { 0 } else { 1 }
+                } else { 0 };
+                Out { code, ..Default::default() }
+            }).await.unwrap();
+            let mut want = vec!["rex focus", "rex block", "rex do"];
+            if !remote_control { want.push("/usr/bin/osascript -e"); }
+            want.push("/usr/bin/open -a"); // always last: Rex cannot front itself over DevDock
+            assert_eq!(*calls.lock().unwrap(), want);
         }
     }
 

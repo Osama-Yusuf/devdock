@@ -91,7 +91,7 @@ pub fn router() -> Router {
         .route("/api/history", delete(clear_history))
         .route("/api/history/{port}", delete(forget_history))
         .route("/api/runtimes", get(runtimes))
-        .fallback(get(static_file))
+        .fallback(get(|req| static_file(ctx().res.join("public"), req)))
         .layer(axum::extract::DefaultBodyLimit::max(1 << 20)) // machine pictures arrive as small data URLs
         .layer(middleware::from_fn(guard))
 }
@@ -132,10 +132,23 @@ fn mime(path: &std::path::Path) -> &'static str {
 
 /// A file; a big one may ship only gzipped (file.gz) and is sent as such
 async fn file(path: std::path::PathBuf) -> Response {
-    let (bytes, gz) = match tokio::fs::read(&path).await {
-        Ok(b) => (b, false),
-        Err(_) => match tokio::fs::read(format!("{}.gz", path.display())).await { Ok(b) => (b, true), Err(_) => return StatusCode::NOT_FOUND.into_response() },
+    read_file(path, None).await
+}
+
+async fn read_file(path: std::path::PathBuf, root: Option<&std::path::Path>) -> Response {
+    let read = |candidate: std::path::PathBuf| async move {
+        let resolved = if let Some(root) = root {
+            let resolved = tokio::fs::canonicalize(candidate).await.ok()?;
+            if !resolved.starts_with(root) { return None; }
+            resolved
+        } else { candidate };
+        tokio::fs::read(resolved).await.ok()
     };
+    let (bytes, gz) = if let Some(bytes) = read(path.clone()).await {
+        (bytes, false)
+    } else if let Some(bytes) = read(format!("{}.gz", path.display()).into()).await {
+        (bytes, true)
+    } else { return StatusCode::NOT_FOUND.into_response() };
     let mut r = Response::new(Body::from(bytes));
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime(&path)));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -143,13 +156,40 @@ async fn file(path: std::path::PathBuf) -> Response {
     r
 }
 
-async fn static_file(req: Request) -> Response {
-    let p = req.uri().path().trim_start_matches('/');
-    let p = percent_decode(p);
-    if p.split('/').any(|s| s == ".." || s.starts_with('.')) { return StatusCode::NOT_FOUND.into_response(); }
-    let mut path = ctx().res.join("public").join(&p);
+async fn static_file(root: std::path::PathBuf, req: Request) -> Response {
+    let p = percent_decode(req.uri().path().strip_prefix('/').unwrap_or(req.uri().path()));
+    if std::path::Path::new(&p).is_absolute() || p.split('/').any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(root) = tokio::fs::canonicalize(root).await else { return StatusCode::NOT_FOUND.into_response() };
+    let mut path = root.join(&p);
     if p.is_empty() || p.ends_with('/') { path = path.join("index.html"); }
-    file(path).await
+    read_file(path, Some(&root)).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn static_fallback_confines_plain_and_compressed_assets() {
+    use tower::ServiceExt;
+    let fixture = tempfile::Builder::new().prefix("devdock-assets-").tempdir().unwrap();
+    let public = fixture.path().join("public");
+    std::fs::create_dir(&public).unwrap();
+    let outside = fixture.path().join("outside");
+    std::fs::write(&outside, b"private").unwrap();
+    for name in ["link", "linked.gz"] {
+        std::os::unix::fs::symlink(&outside, public.join(name)).unwrap();
+    }
+    std::fs::write(public.join("bundle.js.gz"), b"packed").unwrap();
+    let app = Router::new().fallback(get(move |req| static_file(public.clone(), req)));
+    for uri in ["/../outside".into(), "/%2e%2e/outside".into(), format!("/{outside}", outside = outside.display()),
+                format!("/{}", outside.display().to_string().replace('/', "%2F")), "/..%2Foutside".into(),
+                "/link".into(), "/linked".into()] {
+        let response = app.clone().oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let response = app.oneshot(Request::builder().uri("/bundle.js").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
 }
 
 fn percent_decode(s: &str) -> String {

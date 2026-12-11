@@ -1512,6 +1512,25 @@ fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_exclusive_with(from, to, native_rename_exclusive)
+}
+
+fn rename_exclusive_with(from: &Path, to: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match rename(from, to) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {}
+        result => return result,
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        // ponytail: on filesystems without exclusive rename, a destination created
+        // between this check and rename can be replaced.
+        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+fn native_rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;

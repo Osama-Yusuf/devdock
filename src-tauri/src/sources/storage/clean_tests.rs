@@ -891,3 +891,21 @@ fn delete_reclaims_only_tagged_staging() {
     assert!(!tagged.exists());
     assert_eq!(fs::read(untagged.join("file")).unwrap(), b"content");
 }
+
+#[test]
+fn unsupported_exclusive_rename_checks_destination() {
+    let fixture = tempfile::tempdir().unwrap();
+    for errno in [libc::ENOTSUP, libc::EINVAL] {
+        let rename = |from: &Path, to: &Path| rename_exclusive_with(from, to, |_, _| Err(std::io::Error::from_raw_os_error(errno)));
+        let from = fixture.path().join("source");
+        let to = fixture.path().join("dest");
+        fs::create_dir(&from).unwrap();
+        std::os::unix::fs::symlink("absent", &to).unwrap();
+        assert_eq!(rename(&from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_link(&to).unwrap(), Path::new("absent"));
+        fs::remove_file(&to).unwrap();
+        rename(&from, &to).unwrap();
+        assert!(to.is_dir() && !from.exists());
+        fs::remove_dir(&to).unwrap();
+    }
+}

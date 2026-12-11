@@ -1982,6 +1982,7 @@ function connectDashboard(context) {
   const sockets = [];
   Object.assign(context.location, { protocol: 'https:', host: 'demo.test:1234' });
   context.WebSocket = class {
+    static OPEN = 1;
     constructor(url) { this.url = url; this.sent = []; this.readyState = 1; sockets.push(this); }
     send(data) { this.sent.push(JSON.parse(data)); }
     receive(data) { this.onmessage({ data: JSON.stringify(data) }); }
@@ -1990,6 +1991,19 @@ function connectDashboard(context) {
   context.connectWebSocket();
   return sockets;
 }
+
+test('socket drops sends before connecting and outside OPEN', () => {
+  const { context, run } = dashboard();
+  const send = () => run("connection.send({ type: 'term-in', data: 'x' })");
+  send();
+  const [socket] = connectDashboard(context);
+  for (const state of [0, 1, 2, 3]) {
+    socket.readyState = state;
+    send();
+    assert.equal(socket.sent.length, state === 0 ? 0 : 1);
+  }
+  assert.deepEqual(socket.sent[0], { type: 'term-in', data: 'x' });
+});
 
 test('socket routes snapshots and updates, shows disconnect and reconnects after 2s', () => {
   const { context, document, timers } = dashboard();

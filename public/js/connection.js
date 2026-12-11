@@ -36,10 +36,14 @@ function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
       ws.onerror = () => ws.close();
     }
 
+    const isConnected = () => ws !== null && ws.readyState === WebSocket.OPEN;
+
     return {
       connectWebSocket,
       handleSourceData,
-      isConnected: () => ws?.readyState === 1,
-      send: message => ws.send(JSON.stringify(message)),
+      isConnected,
+      send(message) {
+        if (isConnected()) ws.send(JSON.stringify(message));
+      },
     };
 }

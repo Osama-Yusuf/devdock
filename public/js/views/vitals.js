@@ -125,7 +125,7 @@ function vitalsPanel(source) {
     const name = js(g.name), key = js(g.key);
     const list = {
       app: [item('Show', `${V}.app('show','${g.pid}')`), g.path && item('Show in Finder', `${V}.app('reveal','${g.pid}')`),
-        '<div class="actions-divider"></div>', item('Quit', `${V}.app('quit','${g.pid}')`, 'danger'), item('Force quit', `${V}.app('forceQuit','${g.pid}',${name})`, 'danger')],
+        '<div class="actions-divider"></div>', item('Quit', `${V}.app('quit','${g.pid}',${name},${g.startedAt ?? 'null'})`, 'danger'), item('Force quit', `${V}.app('forceQuit','${g.pid}',${name},${g.startedAt ?? 'null'})`, 'danger')],
       server: [g.ports?.length && item('Open in browser', `window.open('http://localhost:${g.ports[0]}')`),
         tabShown('servers') && item('Show in Ports', `revealRow('servers','${g.pid}:',${name})`),
         '<div class="actions-divider"></div>', item('Stop', `${V}.kill('${g.pid}',false,${name})`, 'danger')],
@@ -358,10 +358,10 @@ function vitalsPanel(source) {
       lit();
       keep(); // back on Home: recording resumes now, not at the next half-minute poll
     },
-    async app(action, pid, name) {
+    async app(action, pid, name, started) {
       closeAllMenus();
       if (action === 'forceQuit' && !await confirmDialog(`Force quit ${name}?`, 'Unsaved work is lost.', 'Force quit')) return;
-      after(await sourceAction('apps', action, { pid }));
+      after(await sourceAction('apps', action, { pid, started }));
     },
     async reveal(pid) { closeAllMenus(); await sourceAction('home', 'reveal', { pid }); },
     async kill(pid, force, name, started) {

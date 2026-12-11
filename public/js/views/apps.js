@@ -251,7 +251,7 @@
       restart: [`Restart ${a.name}?`, 'Quits it, then opens it again.', 'Restart'],
     };
     if (ASK[action] && !await confirmDialog(...ASK[action])) return;
-    if (await sourceAction('apps', action, { pid }) && ASK[action]) showToast(`${{ quit: 'Quit', forceQuit: 'Force quit', restart: 'Restarted' }[action]} ${a.name}`);
+    if (await sourceAction('apps', action, { pid, started: a.startedAt }) && ASK[action]) showToast(`${{ quit: 'Quit', forceQuit: 'Force quit', restart: 'Restarted' }[action]} ${a.name}`);
   }
 
   async function killPid(pid, force) {
@@ -259,13 +259,13 @@
     const p = a?.processes.find(x => x.pid === pid);
     if (!p) return;
     if (!await confirmDialog(`${force ? 'Force kill' : 'Kill'} ${p.name} (${pid})?`, pid === a.pid ? `It's ${a.name}'s main process: the app goes with it.` : `Part of ${a.name}.`, force ? 'Force kill' : 'Kill')) return;
-    if (await sourceAction('apps', 'kill', { pid, force })) showToast(`${force ? 'Force killed' : 'Killed'} ${p.name}`);
+    if (await sourceAction('apps', 'kill', { pid, force, started: p.startedAt })) showToast(`${force ? 'Force killed' : 'Killed'} ${p.name}`);
   }
 
   async function quitMany(items, force) {
     if (!await confirmDialog(`${force ? 'Force quit' : 'Quit'} ${items.length} app${items.length > 1 ? 's' : ''}?`, items.map(i => i.name).join(', ') + (force ? '\nAnything unsaved is lost.' : ''), force ? 'Force quit' : 'Quit')) return false;
     let n = 0;
-    for (const i of items) if (await sourceAction('apps', force ? 'forceQuit' : 'quit', { pid: i.raw.pid })) n++;
+    for (const i of items) if (await sourceAction('apps', force ? 'forceQuit' : 'quit', { pid: i.raw.pid, started: i.raw.startedAt })) n++;
     showToast(`${force ? 'Force quit' : 'Quit'} ${n} app${n === 1 ? '' : 's'}`);
     return true;
   }

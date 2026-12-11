@@ -248,7 +248,7 @@ impl Apps {
             ps.sort();
             ps.dedup();
             out.push(json!({
-                "name": a.name, "pid": a.pid, "kind": a.kind, "bundleId": a.bundle_id, "path": a.path, "build": a.build,
+                "name": a.name, "pid": a.pid, "kind": a.kind, "startedAt": proc(&a.pid).started_at, "bundleId": a.bundle_id, "path": a.path, "build": a.build,
                 "arch": a.arch, "front": a.front, "launchedAt": a.launched_at,
                 "version": info.version.or_else(|| a.build.clone()), "electron": info.electron, "hasIcon": info.icon.is_some(),
                 "system": system(a.path.as_deref(), a.bundle_id.as_deref(), a.kind),
@@ -276,18 +276,19 @@ impl Apps {
         self.fresh(c, |l| l.iter().find(|a| a["pid"] == json!(pid)).cloned()).await.ok_or_else(|| ApiErr::gone("That app is gone"))
     }
 
-    async fn quit(&self, a: &Value) -> ApiResult<()> {
+    async fn quit(&self, a: &Value, started: Option<i64>) -> ApiResult<()> {
         let pid = a["pid"].as_str().unwrap_or("");
         if me(pid) { return Err(bad("That's DevDock itself")); }
         let n: i32 = pid.parse().map_err(|_| bad("Invalid PID"))?;
-        let Some(bundle) = a["bundleId"].as_str() else { return signal(n, libc::SIGTERM) };
+        let Some(bundle) = a["bundleId"].as_str() else { return crate::procs::signal_selected(n, started, libc::SIGTERM) };
+        crate::procs::with_selected(n, started, || Ok(()))?;
         let r = run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await;
         if r.code == 0 { return Ok(()); }
         let name = a["name"].as_str().unwrap_or("");
         // -1743: the user said no to DevDock controlling it; -128: it asked to save and was cancelled
         if r.stderr.contains("-1743") { return Err(ApiErr::new(403, format!("DevDock isn't allowed to control {name}. Allow it in System Settings > Privacy & Security > Automation, or force quit."))); }
         if r.stderr.contains("-128") { return Err(ApiErr::new(409, format!("{name} didn't quit"))); }
-        signal(n, libc::SIGTERM) // no scripting support: the same as `kill`
+        crate::procs::signal_selected(n, started, libc::SIGTERM) // no scripting support: the same as `kill`
     }
 
     async fn open(a: &Value) {
@@ -298,19 +299,25 @@ impl Apps {
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let pid = pid_param(p);
         match name {
-            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a).await?; }
+            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a, p["started"].as_i64().or(a["startedAt"].as_i64())).await?; }
             "forceQuit" => {
                 let a = self.app(c, &pid).await?;
                 if me(&pid) { return Err(bad("That's DevDock itself")); }
+                let main = pid.parse().map_err(|_| bad("Invalid PID"))?;
+                let started = p["started"].as_i64().or(a["startedAt"].as_i64());
+                crate::procs::with_selected(main, started, || Ok(()))?;
                 for x in a["processes"].as_array().into_iter().flatten().filter(|x| x["own"] == json!(true)) {
-                    if let Some(n) = x["pid"].as_str().and_then(|s| s.parse().ok()) { signal(n, libc::SIGKILL)?; }
+                    if let Some(n) = x["pid"].as_str().and_then(|s| s.parse().ok()) { let identity = if n == main { started } else { x["startedAt"].as_i64() };
+                        crate::procs::signal_selected(n, identity, libc::SIGKILL)?; }
                 }
             }
             "kill" => {
                 if me(&pid) { return Err(bad("That's DevDock itself")); }
-                let known = self.fresh(c, |l| l.iter().any(|a| a["processes"].as_array().is_some_and(|ps| ps.iter().any(|x| x["pid"] == json!(pid)))).then_some(())).await;
-                if known.is_none() { return Err(ApiErr::gone("That process is gone")); }
-                signal(pid.parse().unwrap(), if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
+                let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
+                    .find(|row| row["pid"] == pid).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
+                let n = pid.parse().map_err(|_| bad("Invalid PID"))?;
+                let started = p["started"].as_i64().or(row["startedAt"].as_i64());
+                crate::procs::signal_selected(n, started, if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
             }
             "show" => { let a = self.app(c, &pid).await?; Self::open(&a).await; }
             "reveal" => {
@@ -320,7 +327,7 @@ impl Apps {
             // quit, wait for it to go, open it again
             "restart" => {
                 let a = self.app(c, &pid).await?;
-                self.quit(&a).await?;
+                self.quit(&a, p["started"].as_i64().or(a["startedAt"].as_i64())).await?;
                 let n: i32 = pid.parse().unwrap_or(0);
                 for _ in 0..40 { if gone(n) { break; } tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
                 if !gone(n) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }
@@ -356,6 +363,24 @@ pub async fn png_icon(src: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stale_app_selection_leaves_the_process_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = crate::state::test_ctx(dir.path());
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id().to_string();
+        let started = crate::procs::start_time(child.id() as i32).map(|s| s as i64 * 1000);
+        *c.sources.apps.last.lock().unwrap() = vec![json!({"pid":pid,"startedAt":started,
+            "processes":[{"pid":pid,"own":true,"startedAt":started}]})];
+        for action in ["kill", "forceQuit", "quit", "restart"] {
+            let error = c.sources.apps.action(&c, action, &json!({"pid":pid, "started":-1})).await.unwrap_err();
+            assert_eq!(error.status, 404, "{action}");
+            assert!(child.try_wait().unwrap().is_none(), "{action}");
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 
     #[test]
     fn xpc_services_count_as_the_apps_but_what_it_started_doesnt() {

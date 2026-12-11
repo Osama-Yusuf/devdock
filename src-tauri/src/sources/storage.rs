@@ -22,8 +22,9 @@ const DAY: i64 = 86_400_000;
 /// a project folder untouched this long has build folders worth offering
 const STALE: i64 = 30 * DAY;
 const MIN_ITEM: u64 = 20 << 20;
-/// the quick look's walker threads, so the full scan beside it keeps most of the disk
-const QUICK_THREADS: usize = 2;
+/// the quick look's walker threads: all of them, for a fast onboarding number
+// ponytail: costs the first full scan ~+25% (only onboarding's first run asks); 2 threads keeps it ~+10% but the number crawls
+const QUICK_THREADS: usize = 12;
 const LOG: &str = "storage-log.jsonl";
 /// the last scan, so a restart opens on it instead of an empty map
 const MAP: &str = "storage-map.bin";

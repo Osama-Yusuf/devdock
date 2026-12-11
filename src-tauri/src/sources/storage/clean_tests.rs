@@ -857,3 +857,18 @@ async fn quick_look_sizes_a_root_item_like_the_full_scan() {
     timeout(Duration::from_secs(20), async { while s.quick.lock().unwrap().running { sleep(Duration::from_millis(5)).await; } }).await.unwrap();
     assert_eq!(s.quick.lock().unwrap().found, want, "frees what the full scan says, held bytes kept");
 }
+
+#[test]
+fn delete_preserves_staging_sibling_on_retry() {
+    let Some(_) = in_fixture("delete_preserves_staging_sibling_on_retry") else { return };
+    let target = home().join("node_modules");
+    let sibling = home().join(".node_modules.devdock-deleting");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("keep"), b"mine").unwrap();
+    for _ in 0..2 {
+        fs::create_dir(&target).unwrap();
+        delete(&target).unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read(sibling.join("keep")).unwrap(), b"mine");
+    }
+}

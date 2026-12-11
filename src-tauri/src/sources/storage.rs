@@ -1468,10 +1468,27 @@ const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Librar
 /// Renamed out of the way first: if DevDock stops halfway, the project sees its build folder
 /// gone (one install brings it back), never a half-deleted one that breaks in odd ways
 fn delete(p: &Path) -> std::io::Result<()> {
-    let tmp = p.with_file_name(format!(".{}.devdock-deleting", p.file_name().unwrap_or_default().to_string_lossy()));
-    if tmp.exists() { std::fs::remove_dir_all(&tmp)?; }
-    std::fs::rename(p, &tmp)?;
-    std::fs::remove_dir_all(&tmp).inspect_err(|_| { let _ = std::fs::rename(&tmp, p); })
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = p.with_file_name(format!(".devdock-deleting-{}-{id}", std::process::id()));
+        match rename_exclusive(p, &tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        return std::fs::remove_dir_all(&tmp).inspect_err(|_| { let _ = rename_exclusive(&tmp, p); });
+    }
+}
+
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn trash(p: &Path) -> Result<String, String> {

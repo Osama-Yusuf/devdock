@@ -299,10 +299,8 @@ impl Storage {
                 let t = crate::demo::get("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
             }
-            "tree" if c.demo => {
-                let t = crate::demo::get("storageTree");
-                if matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that folder")) }
-            }
+            "tree" if c.demo => demo_subtree(crate::demo::get("storageTree"), p.str_of("path")).ok_or_else(|| ApiErr::gone("No demo scan for that folder")),
+            "clean" if c.demo => Ok(json!({ "items": crate::demo::get("storageClean") })),
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
@@ -1086,6 +1084,16 @@ fn settle(items: &mut Vec<Item>) {
 }
 
 /// A folder and `depth` levels under it, biggest first, the long tail as one "smaller items"
+/// A folder of the demo map by path, as the real map answers it
+fn demo_subtree(t: Value, path: &str) -> Option<Value> {
+    let mut n = t;
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        n = n["kids"].as_array()?.iter().find(|k| k["n"] == seg)?.clone();
+    }
+    n["path"] = json!(if path.is_empty() { "/" } else { path });
+    Some(n)
+}
+
 fn view(t: &Tree, i: u32, depth: usize) -> Value {
     let n = &t.nodes[i as usize];
     let mut v = node(n);
@@ -1775,6 +1783,19 @@ fn purgeable(free: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn demo_storage_adds_up() {
+        let t = crate::demo::get("storageTree");
+        let code = super::demo_subtree(t.clone(), "/Users/demo/code").unwrap();
+        assert_eq!(code["path"], "/Users/demo/code");
+        assert!(super::demo_subtree(t, "/nope").is_none());
+        let items = crate::demo::get("storageClean");
+        let sum = |pick: bool| items.as_array().unwrap().iter().filter(|i| !pick || i["pick"] == true).map(|i| i["size"].as_u64().unwrap()).sum::<u64>();
+        let s = crate::demo::get("storage");
+        assert_eq!(s["found"].as_u64(), Some(sum(false)));
+        assert_eq!(s["clean"].as_u64(), Some(sum(true)));
+    }
+
     use super::*;
     use std::fs;
 

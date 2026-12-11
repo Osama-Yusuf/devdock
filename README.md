@@ -31,7 +31,7 @@ On first run DevDock shows what it already found on your Mac and lets you pick w
 - **Apps** `⌘5`: running Mac apps, menu bar apps and background agents with every PID they own. Quit, force quit or kill one process. [Screenshot](docs/apps.png)
 - **Agents** `⌘6`: Claude Code, Codex and OpenCode. What each one is doing, its folder and branch, what it started, and how much of your plan is left. Click one to jump to its terminal. [Screenshot](docs/agents.png)
 - **Machines** `⌘7`: other Macs, Linux servers and homelab boxes running a small DevDock agent. CPU, memory, disk, network and their own problems. [Screenshot](docs/machines.png)
-- **Storage** `⌘8`: what fills your disk as a map you can drill into, caches you can clean, apps to uninstall and duplicate files. Clean tells you what each item really frees, not just its size. Full Disk Access is optional. [Screenshot](docs/storage.png)
+- **Storage** `⌘8`: what fills your disk as a map you can drill into, caches you can clean, apps to uninstall and duplicate files. Clean tells you what each item really frees, not just its size. Full Disk Access is optional. [Map](docs/storage.png), [Clean](docs/storage-clean.png)
 - **Jobs** `⌘9`: launchd agents and cron entries with schedule, status and last exit. Create a job from a simple form. App and system jobs stay hidden unless you ask. [Screenshot](docs/jobs.png)
 
 Claude Code reports its own state, so DevDock shows whether a session is working, waiting on a prompt or done. Codex and OpenCode don't, so they show no state.

@@ -747,7 +747,7 @@ test('a Storage row too small for a ring still drags to the bin after switching 
   assert.deepEqual([dragged?.path, dragged?.name, dragged?.size], ['/tiny', 'tiny', 1]);
 });
 
-test('Demo Storage shows a static preview and clicking Scan sends no request or toast', async () => {
+test('Demo Storage shows a static preview and clicking Scan sends no scan or toast', async () => {
   const { context, document } = dashboard();
   const { storage } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
   const calls = [];
@@ -756,14 +756,12 @@ test('Demo Storage shows a static preview and clicking Scan sends no request or 
   context.setTab('storage');
   context.handleSourceData({ id: 'storage', data: storage });
   await settle();
-  assert.equal(storage.scan.at, 0);
-  const empty = document.getElementById('stEmpty');
-  assert.equal(empty.dataset.mode, 'idle');
-  assert.equal(empty.hidden, false);
+  assert.ok(storage.scan.at > 0); // a seeded scan: map and Clean list show, nothing rescans
   const line = document.getElementById('stScan');
   const scan = line.querySelector('[data-act="scan"]');
   assert.ok(scan.hasAttribute('disabled'));
   assert.match(line.firstChild._parentHTML, /Static preview/);
+  calls.length = 0; // the seeded map and Clean list load on their own
   document.getElementById('storageView').dispatchEvent({ type: 'click', target: scan });
   await settle();
   assert.deepEqual(calls, []);
@@ -917,6 +915,7 @@ test('Local snapshots with zero hidden bytes have a disclosure without a slice',
   const { context, document } = dashboard();
   const { storage } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
   storage.demo = false;
+  storage.scan.at = 0; // no map to load
   storage.scan.scanned = storage.disk.data;
   storage.hidden = { total: 0, snapshots: { count: 1, measured: 0, measuredBytes: 0, bytes: 0 }, other: 0 };
   context.sourceAction = async () => ({ log: [] });

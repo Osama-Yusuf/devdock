@@ -1,5 +1,6 @@
 // Agent runs: one window with what the agent is doing, minimized runs wait in a dock.
-// Data: DevDock.sourceData.agents.runs (sources/agents.js), milestones from agents/adapters.js.
+// src-tauri/src/sources/agents.rs publishes DevDock.sourceData.agents.runs.
+// src-tauri/src/runner/adapters.rs translates agent events into milestones.
 // The agent itself runs in tmux; "Open in terminal" attaches to it, and once it's done,
 // Enter there continues the same conversation interactively.
 (function () {

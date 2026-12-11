@@ -593,21 +593,22 @@ impl Storage {
         tokio::spawn(async move {
             let me = &c.sources.storage;
             let h = home().to_string_lossy().into_owned();
-            let dock = tokio::spawn(docker());
+            let mut dock = Some(tokio::spawn(docker()));
+            // the package caches first (a number in a second or two), Xcode last before projects (simctl is slow)
             let mut roots: Vec<String> = CACHES.iter().map(|x| format!("{h}/{}", x.1)).filter(|p| !p.starts_with(&format!("{h}/Library/Caches/"))).collect();
-            roots.splice(0..0, [format!("{h}/Library/Caches"), format!("{h}/Library/Developer")]);
+            roots.extend([format!("{h}/Library/Caches"), format!("{h}/Library/Developer")]);
             // ponytail: common project roots only; a project elsewhere waits for the full scan
             roots.extend(["repos", "code", "Code", "Projects", "projects", "Developer", "src", "dev", "work", "git", "github"].map(|d| format!("{h}/{d}")));
-            let running = running(c).await;
             let (mut total, mut seen) = (0, std::collections::HashSet::new());
             for root in roots {
                 if me.qprog.stop.load(Ordering::Relaxed) { break; }
+                if dock.as_ref().is_some_and(|d| d.is_finished()) { total += docker_freed(dock.take().unwrap().await.unwrap_or_default()); }
                 // ~/code and ~/Code are one folder on a case-insensitive disk: walk it once
                 let Ok(m) = std::fs::metadata(&root) else { continue };
                 if !m.is_dir() || !seen.insert(std::os::unix::fs::MetadataExt::ino(&m)) { continue; }
                 let r = root.clone();
                 let Ok(t) = tokio::task::spawn_blocking(move || walk::walk(&r, &[], &me.qprog)).await else { continue };
-                let mut items = findings(&t, &h, now_ms(), &running, |b| find_bin(b).is_some());
+                let mut items = findings(&t, &h, now_ms(), &[], |b| find_bin(b).is_some());
                 if root.ends_with("/Library/Developer") { let (d, s) = tokio::join!(derived_data(&t, &h), simulators(&t, &h)); items.extend(d); items.extend(s); }
                 settle(&mut items);
                 // links and clones that may have names outside this walk count at its top (qprog.partial):
@@ -617,9 +618,7 @@ impl Storage {
                 me.quick.lock().unwrap().1 = total;
                 c.sources.poke("storage");
             }
-            let mut d = dock.await.unwrap_or_default();
-            settle(&mut d);
-            total += d.iter().map(|i| i.size).sum::<u64>();
+            if let Some(d) = dock { total += docker_freed(d.await.unwrap_or_default()); }
             *me.quick.lock().unwrap() = (false, total);
             c.sources.poke("storage");
         });
@@ -1040,6 +1039,8 @@ impl Storage {
         items
     }
 }
+
+fn docker_freed(mut d: Vec<Item>) -> u64 { settle(&mut d); d.iter().map(|i| i.size).sum() }
 
 /// Listed by what an item holds, so shared ones stay; picked only if cleaning it frees enough
 fn settle(items: &mut Vec<Item>) {

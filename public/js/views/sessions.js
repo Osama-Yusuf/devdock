@@ -166,6 +166,7 @@
     const s = byKey.get(key);
     if (!s) return;
     const result = await sourceAction('sessions', 'show', { mux: s.mux, id: s.id });
+    window.rexHint?.(result);
     if (result?.here && s.canOpen) open(key);
   }
 

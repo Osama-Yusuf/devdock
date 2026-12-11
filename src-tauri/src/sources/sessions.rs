@@ -65,6 +65,8 @@ pub struct Raw {
     pub root_pids: Vec<i32>,
     pub targets: Vec<String>,
     pub rex_windows: HashMap<String, String>,
+    /// Rex: the focused block of the active window, for Show without a target
+    pub rex_active: Option<String>,
     pub herdr_socket: Option<String>,
     pub hc_name: Option<String>,
     /// set when the multiplexer itself knows its agents (herdr)
@@ -474,11 +476,18 @@ async fn rex_list(bin: &str) -> Result<Vec<Raw>, String> {
     let mut out = vec![];
     for s in d["sessions"].as_array().cloned().unwrap_or_default() {
         let id = s.str_of("session_id");
-        let blocks = json_of(&run(bin, &["block", "ls", "-s", id, "--json", "--short=false", "--autostart=false"], secs(10)).await)
-            .and_then(|b| b["blocks"].as_array().cloned()).unwrap_or_default();
-        out.push(rex_session(&s, &blocks));
+        let (ls, inspect) = (["block", "ls", "-s", id, "--json", "--short=false", "--autostart=false"], ["session", "inspect", id, "--json", "--autostart=false"]);
+        let (blocks, inspect) = tokio::join!(run(bin, &ls, secs(10)), run(bin, &inspect, secs(10)));
+        let blocks = json_of(&blocks).and_then(|b| b["blocks"].as_array().cloned()).unwrap_or_default();
+        out.push(Raw { rex_active: json_of(&inspect).and_then(|d| rex_active_block(&d)), ..rex_session(&s, &blocks) });
     }
     Ok(out)
+}
+
+// The session's tab as the server has it: the focused pane of its active window.
+fn rex_active_block(inspect: &Value) -> Option<String> {
+    let w = inspect["windows"].as_array()?.iter().find(|w| w["window_id"] == inspect["active_window_id"])?;
+    Some(w["focused_block_id"].as_str()?.to_owned())
 }
 
 fn rex_session(session: &Value, blocks: &[Value]) -> Raw {
@@ -569,6 +578,10 @@ mod tests {
         assert_eq!(s.windows, Some(2));
         assert_eq!(s.rex_windows["block:b"], "window:one");
         assert_eq!(s.rex_windows["block:c"], "window:two");
+        let inspect = json!({"session_id": "session:s", "active_window_id": "window:two", "windows": [
+            {"window_id": "window:one", "focused_block_id": "block:a"}, {"window_id": "window:two", "focused_block_id": "block:c"}]});
+        assert_eq!(rex_active_block(&inspect).as_deref(), Some("block:c"));
+        assert_eq!(rex_active_block(&json!({})), None);
     }
 
     #[test]

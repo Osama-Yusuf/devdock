@@ -112,6 +112,17 @@
       t._timer = setTimeout(() => t.remove(), 2500);
     }
 
+    // A Rex jump that could not pick the tab (agents' Jump, Sessions' Show in Rex)
+    window.rexHint = result => {
+      if (!globalThis.RexHint?.take(result, currentSettings)) return;
+      RexHint.show(() => {
+        currentSettings.rexHintOff = true;
+        if ($('rexHintToggle')) $('rexHintToggle').checked = false; // Settings may be open
+        fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rexHintOff: true }) })
+          .then(r => { if (!r.ok) throw 0; }).catch(() => showToast('Could not save that', 'warn'));
+      });
+    };
+
     // ── Kill / Restart ───────────────────────────────────────────────
     async function killPids(pids, message) {
       closeAllMenus();
@@ -1146,6 +1157,7 @@
 
       $('showOther').checked = currentSettings.showOtherProcesses || false;
       $('notificationsToggle').checked = currentSettings.notifications !== false;
+      $('rexHintToggle').checked = !currentSettings.rexHintOff;
       $('groupingDepth').value = String(currentSettings.groupingDepth ?? 1);
       $('showHistoryToggle').checked = currentSettings.showHistory !== false;
       $('showExportToggle').checked = currentSettings.showExport || false;
@@ -1296,6 +1308,8 @@
         runtimes,
         showOtherProcesses: $('showOther').checked,
         notifications: notifs,
+        // live value unless this toggle changed: a "Don't show again" since the modal opened stays
+        rexHintOff: what?.target?.id === 'rexHintToggle' ? !$('rexHintToggle').checked : !!currentSettings.rexHintOff,
         groupingDepth: newDepth,
         showHistory: $('showHistoryToggle').checked,
         showExport: $('showExportToggle').checked,
@@ -1324,12 +1338,16 @@
       // kept now, not after the save: a quick agent switch must spread this, not the old map
       Object.assign(currentSettings, { agentModels: body.agentModels, agentEffort: body.agentEffort });
 
+      const hintBefore = currentSettings.rexHintOff;
       const ok = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }).then(r => r.ok).catch(() => false);
       if (!ok) return showToast('Could not save settings', 'warn', 'settings');
+      // "Don't show again" during the save wins over what this save sent
+      if (currentSettings.rexHintOff !== hintBefore) body.rexHintOff = currentSettings.rexHintOff;
+      else if (what?.target?.id === 'rexHintToggle' && !body.rexHintOff) globalThis.RexHint?.rearm();
 
       const tabsChanged = JSON.stringify(TabPrefs.clean(currentSettings.hiddenTabs)) !== JSON.stringify(TabPrefs.clean(body.hiddenTabs));
       currentSettings = { ...currentSettings, ...body };

@@ -1,6 +1,6 @@
 {
   "name": "devdock-desktop",
-  "version": "1.9.22",
+  "version": "1.9.23",
   "license": "MIT",
   "description": "Everything running. One dock. Servers, sessions, containers, apps and agents on your Mac.",
   "scripts": {

@@ -387,7 +387,7 @@
     closeAllMenus();
     const list = refs.split(',').map(r => {
       const [pid, startedAt] = r.slice(1).split(':');
-      return { kind: r[0] === 'a' ? 'agent' : 'server', pid, startedAt };
+      return { kind: r[0] === 'a' ? 'agent' : 'server', pid, startedAt: startedAt == null ? undefined : Number(startedAt) };
     });
     const what = list.length === 1 ? `${list[0].kind} ${list[0].pid}` : `${list.length} processes`;
     if (!await confirmDialog(`Stop ${what}?`, `PID${list.length > 1 ? 's' : ''} ${list.map(s => s.pid).join(', ')}`, 'Stop')) return;

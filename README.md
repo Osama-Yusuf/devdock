@@ -14,7 +14,7 @@
 
 ## Install
 
-Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. Releases are signed and notarized by Apple, so they open without Gatekeeper warnings. If macOS still asks (say, on a build that wasn't notarized), allow it under System Settings > Privacy & Security > Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/DevDock.app`.
+Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. Releases are signed and notarized by Apple, so they open without Gatekeeper warnings.
 
 Requires macOS 13 or later on Apple Silicon. DevDock checks GitHub for new releases and updates itself.
 
@@ -61,12 +61,13 @@ Hold `⌘`, `⌥` or `⌃` and every button shows its key. Press `?` for the ful
 DevDock runs locally. Its API listens on 127.0.0.1 only and needs a key the app holds, and the app locks behind Touch ID or your login password. There's no telemetry or analytics. It talks to:
 
 - GitHub, for app and agent updates
+- GitHub, when Worktrees scans a repository with multiple worktrees, a GitHub origin and the GitHub CLI (`gh`) installed. At most once every five minutes per repository, `gh` queries GitHub with the repository from `origin` and its base branch for up to 200 merged pull requests. DevDock compares the returned head branch names and commit IDs with local worktrees to recognize squash merges.
 - Anthropic and OpenAI, only to read your Claude Code and Codex plan usage, with the logins those tools already have
 - machines and Kubernetes clusters you add yourself
 
 ## Build from source
 
-Needs Rust, Node and Xcode's command line tools.
+Needs Rust, Node and Xcode's command line tools. Packaging with `npm run build:mac` also requires the Tauri CLI v2. Install it with `cargo install tauri-cli --version '^2' --locked`.
 
 ```bash
 git clone https://github.com/Osama-Yusuf/devdock.git
@@ -76,6 +77,10 @@ npm start            # run the app
 npm test             # node and cargo tests
 npm run build:mac    # DevDock.app and the .dmg in src-tauri/target/release/bundle
 ```
+
+### Building locally / unsigned builds
+
+If Gatekeeper blocks an unsigned or unnotarized build you trust, use System Settings > Privacy & Security > Open Anyway. To clear quarantine for that copy in Applications, run `xattr -dr com.apple.quarantine /Applications/DevDock.app`.
 
 The screenshots come from demo mode, which runs the real UI on seeded data: `DEVDOCK_DEMO=1 DEVDOCK_PORT=4010 cargo run -- serve` in `src-tauri`, then open the link it prints. Use `serve` only for that: in a browser, every other server on 127.0.0.1 gets the key cookie too.
 

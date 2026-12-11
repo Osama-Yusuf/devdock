@@ -41,7 +41,7 @@ function attachTmux(session, target) {
 window.addEventListener('resize', () => term && fitTerm());
 function closeTerm() {
   if ($('termModal').style.display === 'none') return;
-  if (connection.isConnected()) connection.send({ type: 'term-close' });
+  connection.send({ type: 'term-close' });
   term?.dispose(); term = null;
   $('termModal').style.display = 'none';
 }

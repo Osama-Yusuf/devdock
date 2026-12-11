@@ -1602,7 +1602,14 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),
       }).catch(() => null);
       const body = res && await res.json().catch(() => ({}));
-      if (res?.ok) return body;
+      if (res?.ok) {
+        if (globalThis.RexHint?.take(body, currentSettings)) RexHint.show(() => {
+          currentSettings = { ...currentSettings, rexHintOff: true };
+          fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rexHintOff: true }) })
+            .then(r => { if (!r.ok) throw 0; }).catch(() => showToast('Could not save that', 'warn'));
+        });
+        return body;
+      }
       const message = body?.error || 'Something went wrong';
       if (onError) onError(message);
       else showToast(message, 'warn');

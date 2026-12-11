@@ -499,6 +499,12 @@
     .toast-info { background: rgba(59,130,246,0.2); border: 1px solid rgba(59,130,246,0.4); color: #bfdbfe; }
     .toast-warn { background: rgba(245,158,11,0.2); border: 1px solid rgba(245,158,11,0.4); color: #fef3c7; }
 
+    .rex-hint { max-width: 380px; line-height: 1.4; color: var(--text); z-index: 210;
+      background: linear-gradient(rgba(59,130,246,0.2), rgba(59,130,246,0.2)), var(--bg-card); }
+    .rex-hint-sub { opacity: 0.75; margin-top: 4px; font-size: 0.8rem; }
+    .rex-hint-btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+    .rex-hint-btns button { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 0.8rem; }
+
     @keyframes fadeInUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
 
     /* ── Export menu ────────────────────────── */

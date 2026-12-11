@@ -82,6 +82,7 @@ pub fn defaults() -> Value {
         "weeklyClean": false,
         "weeklyCleanAt": 0,
         "hiddenTabs": [],
+        "rexHintOff": false,
     })
 }
 

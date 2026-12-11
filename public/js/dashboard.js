@@ -117,6 +117,7 @@
       if (!globalThis.RexHint?.take(result, currentSettings)) return;
       RexHint.show(() => {
         currentSettings.rexHintOff = true;
+        if ($('rexHintToggle')) $('rexHintToggle').checked = false; // Settings may be open
         fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rexHintOff: true }) })
           .then(r => { if (!r.ok) throw 0; }).catch(() => showToast('Could not save that', 'warn'));
       });
@@ -1337,12 +1338,16 @@
       // kept now, not after the save: a quick agent switch must spread this, not the old map
       Object.assign(currentSettings, { agentModels: body.agentModels, agentEffort: body.agentEffort });
 
+      const hintBefore = currentSettings.rexHintOff;
       const ok = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }).then(r => r.ok).catch(() => false);
       if (!ok) return showToast('Could not save settings', 'warn', 'settings');
+      // "Don't show again" during the save wins over what this save sent
+      if (currentSettings.rexHintOff !== hintBefore) body.rexHintOff = currentSettings.rexHintOff;
+      else if (what?.target?.id === 'rexHintToggle' && !body.rexHintOff) globalThis.RexHint?.rearm();
 
       const tabsChanged = JSON.stringify(TabPrefs.clean(currentSettings.hiddenTabs)) !== JSON.stringify(TabPrefs.clean(body.hiddenTabs));
       currentSettings = { ...currentSettings, ...body };

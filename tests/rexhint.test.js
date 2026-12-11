@@ -19,3 +19,11 @@ test('rex hint: "Don\'t show again" setting silences it', () => {
   assert.equal(RexHint.take(refused, { rexHintOff: true }), false);
   assert.equal(RexHint.take(refused, { rexHintOff: false }), true);
 });
+
+test('rex hint: turning the tip back on lets it show again this launch', () => {
+  const RexHint = fresh();
+  assert.equal(RexHint.take(refused, {}), true);
+  assert.equal(RexHint.take(refused, {}), false);
+  RexHint.rearm();
+  assert.equal(RexHint.take(refused, {}), true);
+});

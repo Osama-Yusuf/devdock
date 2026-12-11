@@ -7,6 +7,7 @@
       if (shown || settings?.rexHintOff || result?.tab !== false || result.reason !== 'remote-control') return false;
       return (shown = true);
     },
+    rearm() { shown = false; }, // the user turned the tip back on
     show(save) {
       const t = document.createElement('div');
       t.className = 'toast toast-info rex-hint';

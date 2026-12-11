@@ -1468,16 +1468,46 @@ const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Librar
 /// Renamed out of the way first: if DevDock stops halfway, the project sees its build folder
 /// gone (one install brings it back), never a half-deleted one that breaks in odd ways
 fn delete(p: &Path) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    static DELETING: Mutex<()> = Mutex::new(());
+    let _guard = DELETING.lock().unwrap();
+    if let Some(parent) = p.parent() { reclaim_staging(parent); }
+    let tmp = stage_delete(p)?;
+    std::fs::remove_dir_all(&tmp).inspect_err(|_| {
+        if rename_exclusive(&tmp, p).is_ok() { let _ = xattr::remove(p, STAGING_ATTR); }
+    })
+}
+
+const STAGING_ATTR: &str = "com.devdock.staging";
+
+fn reclaim_staging(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some((original, suffix)) = name.rsplit_once(".devdock-deleting-") else { continue };
+        let Some((pid, serial)) = suffix.split_once('-') else { continue };
+        if !original.starts_with('.') || original.len() < 2 || pid.parse::<u32>().is_err() || serial.parse::<u64>().is_err() { continue; }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) &&
+            xattr::get(entry.path(), STAGING_ATTR).ok().flatten().as_deref() == Some(b"1") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = p.with_file_name(format!(".devdock-deleting-{}-{id}", std::process::id()));
+        let tmp = p.with_file_name(format!(".{}.devdock-deleting-{}-{id}", p.file_name().unwrap().to_string_lossy(), std::process::id()));
         match rename_exclusive(p, &tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             result => result?,
         }
-        return std::fs::remove_dir_all(&tmp).inspect_err(|_| { let _ = rename_exclusive(&tmp, p); });
+        if let Err(e) = xattr::set(&tmp, STAGING_ATTR, b"1") {
+            let _ = rename_exclusive(&tmp, p);
+            return Err(e);
+        }
+        return Ok(tmp);
     }
 }
 

@@ -872,3 +872,22 @@ fn delete_preserves_staging_sibling_on_retry() {
         assert_eq!(fs::read(sibling.join("keep")).unwrap(), b"mine");
     }
 }
+
+#[test]
+fn delete_reclaims_only_tagged_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let build = root.path().join("build");
+    let untagged = root.path().join(".build.devdock-deleting-42-2");
+    let target = root.path().join("out");
+    for dir in [&build, &untagged, &target] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("file"), "content").unwrap();
+    }
+    // Simulate a crash after staging and before removal.
+    let tagged = stage_delete(&build).unwrap();
+    assert!(tagged.file_name().unwrap().to_string_lossy().starts_with(".build.devdock-deleting-"));
+    assert_eq!(xattr::get(&tagged, "com.devdock.staging").unwrap().as_deref(), Some(&b"1"[..]));
+    delete(&target).unwrap();
+    assert!(!tagged.exists());
+    assert_eq!(fs::read(untagged.join("file")).unwrap(), b"content");
+}

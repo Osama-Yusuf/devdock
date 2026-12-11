@@ -189,7 +189,7 @@ fn signal_if_current(pid: i32, started: Option<i64>, current: Option<(u32, Optio
     use crate::util::ApiErr;
     let (uid, current_start) = current.ok_or_else(|| ApiErr::gone("That process is gone"))?;
     if uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
-    if pid == std::process::id() as i32 { return Err(ApiErr::bad("That's DevDock itself")); }
+    if crate::sources::apps::me(&pid.to_string()) { return Err(ApiErr::bad("That's DevDock itself")); }
     if started.is_some() && current_start != started { return Err(ApiErr::gone("That process is gone")); }
     send()
 }
@@ -461,4 +461,13 @@ mod bench {
         warm.borrow_mut().snapshot();
         t("snapshot, warm", &|| { warm.borrow_mut().snapshot(); });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn signal_protects_devdocks_parent() {
+    let parent = unsafe { libc::getppid() };
+    let current = Some((unsafe { libc::getuid() }, Some(1000)));
+    let err = signal_if_current(parent, Some(1000), current, || Ok(())).unwrap_err();
+    assert_eq!(err.msg, "That's DevDock itself");
 }

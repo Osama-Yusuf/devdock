@@ -122,7 +122,7 @@ unsafe extern "C" { fn responsibility_get_pid_responsible_for_pid(pid: libc::pid
 fn responsible(pid: i32) -> i32 { unsafe { responsibility_get_pid_responsible_for_pid(pid) } }
 
 /// DevDock itself: never quit or killed from its own list
-fn me(pid: &str) -> bool {
+pub(crate) fn me(pid: &str) -> bool {
     let mine = std::process::id() as i32;
     // or one of its own: the page it draws in, its WebKit GPU and network processes
     pid == mine.to_string() || pid == unsafe { libc::getppid() }.to_string() || pid.parse().is_ok_and(|p: i32| p != mine && responsible(p) == mine)

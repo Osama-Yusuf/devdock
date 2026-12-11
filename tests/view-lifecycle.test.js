@@ -773,6 +773,10 @@ test('Hidden storage expands from the map and legend, and thinning requires conf
   const { storage, storageTree } = JSON.parse(fs.readFileSync(path.join(__dirname, '../src-tauri/src/demo.json'), 'utf8'));
   const hidden = storage.hidden;
   assert.equal(hidden.total, storage.disk.data - storage.scan.scanned);
+  // the demo has Full Disk Access; this one doesn't, and skipped 8 home folders
+  storage.fda = false;
+  hidden.other -= 5.1e9;
+  hidden.folders.home = { count: 8, measured: 2, measuredBytes: 5.1e9, bytes: 5.1e9, paths: [] };
   const folderBytes = Object.values(hidden.folders).reduce((sum, group) => sum + group.bytes, 0);
   assert.equal(hidden.other + hidden.snapshots.bytes + folderBytes, hidden.total);
   storage.demo = false;

@@ -118,8 +118,8 @@
     up: svg('<polyline points="15 18 9 12 15 6"/>', 14),
   };
   // what the demo server refuses (server.rs guard): shown disabled, never sent
-  const DEMO_OFF = new Set(['reveal', 'bin', 'fda', 'apps', 'dupes', 'autoclean', 'thinSnapshots']);
-  const demoOff = () => S().demo ? ' disabled title="Disabled in demo"' : '';
+  const DEMO_TIP = 'Disabled in demo';
+  const demoOff = () => S().demo ? ` disabled title="${DEMO_TIP}"` : '';
   const GROUPS = {
     builds: ['Project build folders', 'node_modules, target and other folders a project rebuilds'],
     caches: ['Package caches', 'What npm, Homebrew, pip and friends downloaded once'],
@@ -667,7 +667,6 @@
   function onAction(b) {
     if (!b) return;
     const { act = b.dataset.stAction, v, path } = b.dataset;
-    if (S().demo && DEMO_OFF.has(act === 'pane' ? v : act)) return; // the server says no to these in the demo
     if (act === 'pane') {
       if (ui.pane === 'apps' && v !== 'apps') window.DevDockUninstall?.unmount();
       if (ui.pane === 'dupes' && v !== 'dupes') window.DevDockDupes?.unmount();
@@ -697,7 +696,7 @@
       renderClean();
     }
     else if (act === 'review') review();
-    else if (act === 'autoclean' && !S().demo) DevDockViews.jobs.create({ tpl: 'clean', cleaner: DevDockViews.jobs.cleanerForStorage(v) });
+    else if (act === 'autoclean') DevDockViews.jobs.create({ tpl: 'clean', cleaner: DevDockViews.jobs.cleanerForStorage(v) });
     else if (act === 'hidden') toggleHidden(b.dataset.sec);
     else if (act === 'thinSnapshots') thinSnapshots();
     else if (act === 'fda') {
@@ -866,13 +865,13 @@
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
     if (s.demo) {
-      line.html = `<span>Static preview</span><button class="hbtn" data-act="scan" disabled>${I.scan} Scan</button>`;
+      line.html = `<span>Static preview</span><button class="hbtn" data-act="scan"${demoOff()}>${I.scan} Scan</button>`;
     } else if (sc.running) {
       const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
       line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmtBytes(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
         <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
     } else {
-      line.html = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
+      line.html = sc.at ? `<span>${I.clock} Scanned ${{ today: new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), yesterday: 'yesterday' }[ago(Date.now() - sc.at)] ?? ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
         : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
     }
     const rc = view.querySelector('#stReclaim');
@@ -991,7 +990,7 @@
       <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
-        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}"${S().demo ? ' disabled title="Disabled in demo"' : ''}>Clean automatically…</button>` : ''}</div></div>
+        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}"${demoOff()}>Clean automatically…</button>` : ''}</div></div>
       <b class="st-item-size">${i.shared ? `${fmtBytes(i.size + i.shared)}<em title="Other folders share ${esc(fmtBytes(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmtBytes(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmtBytes(i.size)}</b></label>`;
   }
 
@@ -1059,7 +1058,7 @@
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
     const ask = ov.querySelector('#stRvAsk'), go = ov.querySelector('#stRvGo');
-    if (S().demo) for (const b of [ask, go]) if (b) { b.disabled = true; b.title = 'Disabled in demo'; } // like Scan: nothing runs
+    if (S().demo) for (const b of [ask, go]) if (b) { b.disabled = true; b.title = DEMO_TIP; } // like Scan: nothing runs
     if (ask) ask.onclick = async () => {
       const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
       ask.disabled = go.disabled = true;

@@ -274,6 +274,7 @@ impl Storage {
     }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        if c.demo && demo_refuses(name) { return Err(ApiErr::bad("Not in the demo")); }
         match name {
             "scan" | "stop" if c.demo => Ok(json!({})),
             "volumes" if c.demo => Ok(json!([])),
@@ -1083,6 +1084,12 @@ fn settle(items: &mut Vec<Item>) {
     }
 }
 
+/// What the demo never does: anything that touches a real path, app, setting or the cleaner
+fn demo_refuses(name: &str) -> bool {
+    matches!(name, "reveal" | "trash" | "trashCheck" | "run" | "stopClean" | "uninstall" | "appOpen" | "apps" | "fdaNow"
+        | "dupes" | "dupesTrash" | "dupesReveal" | "dupesLook" | "fda" | "thinSnapshots")
+}
+
 /// The demo map as a real Tree, so view() answers it like a scan. A name with slashes
 /// ("/HOME", shifted to your home) is a chain of folders.
 fn demo_tree() -> Arc<Tree> {
@@ -1091,10 +1098,19 @@ fn demo_tree() -> Arc<Tree> {
         fn add(nodes: &mut Vec<crate::walk::Node>, mut parent: u32, v: &Value) {
             let size = v["s"].as_u64().unwrap_or(0);
             if v["d"] != 1 { nodes[parent as usize].big.push((v.str_of("n").into(), size)); return; }
+            let files = v["f"].as_u64().unwrap_or(0);
             let names: Vec<&str> = v.str_of("n").split('/').filter(|s| !s.is_empty()).collect();
-            for name in names {
+            for (j, name) in names.iter().enumerate() {
+                let last = j + 1 == names.len();
+                // a folder on the way to your home holds just it: its sizes, never its folding;
+                // one already there (a sibling of that name) takes it in
+                if let Some(&k) = nodes[parent as usize].kids.iter().find(|&&k| &*nodes[k as usize].name == *name).filter(|_| !last) {
+                    nodes[k as usize].size += size; nodes[k as usize].files += files;
+                    parent = k;
+                    continue;
+                }
                 let i = nodes.len() as u32;
-                nodes.push(crate::walk::Node { name: name.into(), parent, size, files: v["f"].as_u64().unwrap_or(0), folded: v["fold"] == 1, ..Default::default() });
+                nodes.push(crate::walk::Node { name: (*name).into(), parent, size, files, folded: last && v["fold"] == 1, ..Default::default() });
                 nodes[parent as usize].kids.push(i);
                 parent = i;
             }
@@ -1797,6 +1813,12 @@ fn purgeable(free: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn demo_refuses_side_effects() {
+        for a in ["reveal", "trash", "run", "uninstall", "dupesTrash", "fda", "thinSnapshots"] { assert!(super::demo_refuses(a), "{a}"); }
+        for a in ["tree", "clean", "volumes", "scan", "stop"] { assert!(!super::demo_refuses(a), "{a}"); }
+    }
+
     #[test]
     fn demo_storage_adds_up() {
         let t = super::demo_tree();

@@ -39,7 +39,10 @@ pub fn get(key: &str) -> Value { shift(&data()[key], now_ms() as f64, &home().to
 /// scan time changes, so its times must hold still
 pub fn get_frozen(key: &str) -> Value {
     static AT: OnceLock<f64> = OnceLock::new();
-    shift(&data()[key], *AT.get_or_init(|| now_ms() as f64), &home().to_string_lossy())
+    static DONE: OnceLock<std::sync::Mutex<HashMap<String, Value>>> = OnceLock::new();
+    let at = *AT.get_or_init(|| now_ms() as f64);
+    DONE.get_or_init(Default::default).lock().unwrap().entry(key.to_string())
+        .or_insert_with(|| shift(&data()[key], at, &home().to_string_lossy())).clone()
 }
 
 pub fn table() -> Arc<Table> { Arc::new(Table::new()) }

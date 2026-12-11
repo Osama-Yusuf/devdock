@@ -1,5 +1,8 @@
 //! Evidence for the difference between Data volume usage and the readable scan.
-use super::{run, Duration, Path, DATA};
+use super::volumes::{container_of, DATA};
+use crate::util::run;
+use std::path::Path;
+use std::time::Duration;
 use crate::walk::{Denied, Tree};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,7 +179,7 @@ pub(super) fn swap() -> Value {
 fn root_container() -> Option<String> {
     let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(c"/".as_ptr(), &mut sf) } != 0 { return None; }
-    let n = super::container_of(&unsafe { std::ffi::CStr::from_ptr(sf.f_mntfromname.as_ptr()) }.to_string_lossy());
+    let n = container_of(&unsafe { std::ffi::CStr::from_ptr(sf.f_mntfromname.as_ptr()) }.to_string_lossy());
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| format!("disk{n}"))
 }
 
@@ -211,7 +214,7 @@ mod tests {
         assert_eq!(names, ["Macintosh HD", "Preboot", "Recovery"]);
         assert_eq!(v[2]["role"], "Recovery");
         assert_eq!(volumes_from("").as_array().unwrap().len(), 0);
-        assert_eq!(super::super::container_of("/dev/disk3s1s1"), "3");
+        assert_eq!(container_of("/dev/disk3s1s1"), "3");
     }
 
     #[test]

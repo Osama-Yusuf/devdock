@@ -149,9 +149,13 @@ impl Coding {
         get().ok_or_else(|| ApiErr::gone("That agent is gone"))
     }
 
+    pub(super) fn quiet(name: &str) -> bool {
+        name == "worktrees"
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let here = || Ok(json!({ "here": true }));
-        match name {
+        source_action! { name;
             // Jump: the terminal tab it lives in. { here: true } when there's none to go to (DevDock opens it itself)
             "focus" => {
                 let a = self.find(c, p).await?;
@@ -194,7 +198,6 @@ impl Coding {
                 }
                 Ok(json!({}))
             }
-            _ => Err(crate::sources::unknown()),
         }
     }
 }

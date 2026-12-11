@@ -5,7 +5,7 @@
 //! lists the runs from those files, so a run survives DevDock restarting, and anyone can attach
 //! to watch it. Off until enabled in Settings; never in demo mode.
 use crate::runner::adapters::{agent, jstr, take16, last16, truthy, AGENTS};
-use crate::sources::{unknown, TermSpec};
+use crate::sources::TermSpec;
 use crate::state::Ctx;
 use crate::util::{bin_dirs, dirname, find_bin, home, now_ms, run, secs, ApiErr, ApiResult, Get};
 use serde_json::{json, Map, Value};
@@ -317,8 +317,12 @@ impl Agents {
         Ok(json!({}))
     }
 
+    pub(super) fn quiet(name: &str) -> bool {
+        name == "models"
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        match name {
+        source_action! { name;
             "start" => self.start(c, p).await,
             "models" => Ok(models().await),
             "reply" => self.reply(c, p).await,
@@ -330,7 +334,6 @@ impl Agents {
                 self.cache.lock().unwrap().remove(&id);
                 Ok(json!({}))
             }
-            _ => Err(unknown()),
         }
     }
 

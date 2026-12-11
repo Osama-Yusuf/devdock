@@ -14,6 +14,7 @@
 //! (one 40ms spawn per scan while the page is open). Info.plist is read with uninstall::plist_json,
 //! once per bundle. Quit is the Apple Event an app gets from the Dock, so it can ask to save;
 //! macOS asks once per app whether DevDock may send it. Force quit is SIGKILL.
+use super::action_body::{decode, ProcessSelection};
 use crate::state::Ctx;
 use crate::util::{basename, home, pid_of, round1, run, secs, ApiErr, ApiResult};
 use regex_lite::Regex;
@@ -160,7 +161,10 @@ fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 /// kill(2): a process that's already gone counts as stopped
 pub(super) fn signal(pid: i32, sig: i32) -> ApiResult<()> {
     if unsafe { libc::kill(pid, sig) } == 0 { return Ok(()); }
-    let e = std::io::Error::last_os_error();
+    signal_error(std::io::Error::last_os_error())
+}
+
+fn signal_error(e: std::io::Error) -> ApiResult<()> {
     match e.raw_os_error() {
         Some(libc::ESRCH) => Ok(()),
         Some(libc::EPERM) => Err(bad("macOS won't let DevDock stop that process")),
@@ -168,12 +172,21 @@ pub(super) fn signal(pid: i32, sig: i32) -> ApiResult<()> {
     }
 }
 
+fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> ApiResult<()> {
+    crate::procs::with_selected(pid, started, || signal(pid, sig))
+}
+
+#[cfg(test)]
+#[test]
+fn signal_after_exit_counts_as_stopped() {
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    signal(child.id() as i32, libc::SIGTERM).unwrap();
+}
+
 fn gone(pid: i32) -> bool { (unsafe { libc::kill(pid, 0) }) != 0 }
 
 fn s(v: &Value, k: &str) -> Option<String> { v[k].as_str().map(String::from) }
-
-/// The pid the page sent, as the string the list uses
-fn pid_param(p: &Value) -> String { pid_of(&p["pid"]).map(|x| x.to_string()).unwrap_or_default() }
 
 impl Apps {
     async fn bundle_info(&self, p: Option<&str>) -> Info {
@@ -248,7 +261,7 @@ impl Apps {
             ps.sort();
             ps.dedup();
             out.push(json!({
-                "name": a.name, "pid": a.pid, "kind": a.kind, "bundleId": a.bundle_id, "path": a.path, "build": a.build,
+                "name": a.name, "pid": a.pid, "kind": a.kind, "startedAt": proc(&a.pid).started_at, "bundleId": a.bundle_id, "path": a.path, "build": a.build,
                 "arch": a.arch, "front": a.front, "launchedAt": a.launched_at,
                 "version": info.version.or_else(|| a.build.clone()), "electron": info.electron, "hasIcon": info.icon.is_some(),
                 "system": system(a.path.as_deref(), a.bundle_id.as_deref(), a.kind),
@@ -276,18 +289,19 @@ impl Apps {
         self.fresh(c, |l| l.iter().find(|a| a["pid"] == json!(pid)).cloned()).await.ok_or_else(|| ApiErr::gone("That app is gone"))
     }
 
-    async fn quit(&self, a: &Value) -> ApiResult<()> {
-        let pid = a["pid"].as_str().unwrap_or("");
-        if me(pid) { return Err(bad("That's DevDock itself")); }
-        let n: i32 = pid.parse().map_err(|_| bad("Invalid PID"))?;
-        let Some(bundle) = a["bundleId"].as_str() else { return signal(n, libc::SIGTERM) };
-        let r = run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await;
+    async fn quit(a: &Value, n: i32, selected: Option<i64>,
+                  event: impl AsyncFnOnce(&str) -> crate::util::Out) -> ApiResult<()> {
+        if me(&n.to_string()) { return Err(bad("That's DevDock itself")); }
+        let started = selected.or(a["startedAt"].as_i64());
+        let Some(bundle) = a["bundleId"].as_str() else { return signal_selected(n, started, libc::SIGTERM) };
+        if selected.is_some() { crate::procs::check_selected(n, selected)?; }
+        let r = event(bundle).await;
         if r.code == 0 { return Ok(()); }
         let name = a["name"].as_str().unwrap_or("");
         // -1743: the user said no to DevDock controlling it; -128: it asked to save and was cancelled
         if r.stderr.contains("-1743") { return Err(ApiErr::new(403, format!("DevDock isn't allowed to control {name}. Allow it in System Settings > Privacy & Security > Automation, or force quit."))); }
         if r.stderr.contains("-128") { return Err(ApiErr::new(409, format!("{name} didn't quit"))); }
-        signal(n, libc::SIGTERM) // no scripting support: the same as `kill`
+        signal_selected(n, started, libc::SIGTERM) // no scripting support: the same as `kill`
     }
 
     async fn open(a: &Value) {
@@ -295,39 +309,63 @@ impl Apps {
         let _ = run("/usr/bin/open", &args, secs(10)).await;
     }
 
-    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        let pid = pid_param(p);
-        match name {
-            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a).await?; }
-            "forceQuit" => {
+    pub(super) async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        source_action! { name;
+            "quit" | "restart" => self.quit_selected(c, decode(p)?, name == "restart").await,
+            "forceQuit" => self.force_quit(c, decode(p)?).await,
+            "kill" => self.kill(c, decode(p)?).await,
+            "show" | "reveal" => {
+                let pid = pid_of(&p["pid"]).map(|n| n.to_string()).unwrap_or_default();
                 let a = self.app(c, &pid).await?;
-                if me(&pid) { return Err(bad("That's DevDock itself")); }
-                for x in a["processes"].as_array().into_iter().flatten().filter(|x| x["own"] == json!(true)) {
-                    if let Some(n) = x["pid"].as_str().and_then(|s| s.parse().ok()) { signal(n, libc::SIGKILL)?; }
+                if name == "show" { Self::open(&a).await; }
+                else if let Some(path) = a["path"].as_str() { run("/usr/bin/open", &["-R", path], secs(10)).await; }
+                Ok(json!({}))
+            }
+        }
+    }
+
+    async fn quit_selected(&self, c: &Ctx, selection: ProcessSelection, restart: bool) -> ApiResult<Value> {
+        let pid = selection.pid()?;
+        let a = self.app(c, &pid.to_string()).await?;
+        Self::quit(&a, pid, selection.started, async |bundle| {
+            run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await
+        }).await?;
+        if restart {
+            for _ in 0..40 {
+                if gone(pid) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            if !gone(pid) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }
+            Self::open(&a).await;
+        }
+        Ok(json!({}))
+    }
+
+    async fn force_quit(&self, c: &Ctx, selection: ProcessSelection) -> ApiResult<Value> {
+        let main = selection.pid()?;
+        let a = self.app(c, &main.to_string()).await?;
+        let started = selection.started.or(a["startedAt"].as_i64());
+        signal_selected(main, started, libc::SIGKILL)?;
+        for row in a["processes"].as_array().into_iter().flatten().filter(|row| row["own"] == true) {
+            if let Some(pid) = pid_of(&row["pid"]) {
+                if pid == main { continue; }
+                let identity = row["startedAt"].as_i64();
+                if let Err(err) = signal_selected(pid, identity, libc::SIGKILL) {
+                    if !matches!(err.status, 404 | 410) { return Err(err); }
                 }
             }
-            "kill" => {
-                if me(&pid) { return Err(bad("That's DevDock itself")); }
-                let known = self.fresh(c, |l| l.iter().any(|a| a["processes"].as_array().is_some_and(|ps| ps.iter().any(|x| x["pid"] == json!(pid)))).then_some(())).await;
-                if known.is_none() { return Err(ApiErr::gone("That process is gone")); }
-                signal(pid.parse().unwrap(), if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
-            }
-            "show" => { let a = self.app(c, &pid).await?; Self::open(&a).await; }
-            "reveal" => {
-                let a = self.app(c, &pid).await?;
-                if let Some(path) = a["path"].as_str() { let _ = run("/usr/bin/open", &["-R", path], secs(10)).await; }
-            }
-            // quit, wait for it to go, open it again
-            "restart" => {
-                let a = self.app(c, &pid).await?;
-                self.quit(&a).await?;
-                let n: i32 = pid.parse().unwrap_or(0);
-                for _ in 0..40 { if gone(n) { break; } tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
-                if !gone(n) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }
-                Self::open(&a).await;
-            }
-            _ => return Err(crate::sources::unknown()),
         }
+        Ok(json!({}))
+    }
+
+    async fn kill(&self, c: &Ctx, selection: ProcessSelection) -> ApiResult<Value> {
+        let pid = selection.pid()?;
+        let key = pid.to_string();
+        if me(&key) { return Err(bad("That's DevDock itself")); }
+        let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
+            .find(|row| row["pid"] == key).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
+        let sig = if selection.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
+        signal_selected(pid, selection.started.or(row["startedAt"].as_i64()), sig)?;
         Ok(json!({}))
     }
 
@@ -356,6 +394,24 @@ pub async fn png_icon(src: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stale_app_selection_leaves_the_process_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = crate::state::test_ctx(dir.path());
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id().to_string();
+        let started = crate::procs::start_time(child.id() as i32).map(|s| s as i64 * 1000);
+        *c.sources.apps.last.lock().unwrap() = vec![json!({"pid":pid,"startedAt":started,
+            "processes":[{"pid":pid,"own":true,"startedAt":started}]})];
+        for action in ["kill", "forceQuit", "quit", "restart"] {
+            let error = c.sources.action(&c, "apps", action, &json!({"pid":pid, "started":-1})).await.unwrap_err();
+            assert_eq!(error.status, 404, "{action}");
+            assert!(child.try_wait().unwrap().is_none(), "{action}");
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 
     #[test]
     fn xpc_services_count_as_the_apps_but_what_it_started_doesnt() {
@@ -402,4 +458,52 @@ mod tests {
         assert!(v.iter().any(|a| a.kind == "app"), "no windowed apps parsed");
         assert!(v.iter().all(|a| a.pid.parse::<i32>().is_ok()));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn force_quit_continues_past_gone_and_unidentifiable_helpers() {
+    use std::process::Command;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
+    let mut main = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+    let mut helper = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+    let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
+    exited.wait().unwrap();
+    let row = |pid: u32, started: Option<i64>| json!({"pid":pid.to_string(), "startedAt":started, "own":true});
+    let started = |pid: u32| crate::procs::start_time(pid as i32).map(|t| t as i64 * 1000);
+    let app = json!({"pid":main.id().to_string(), "startedAt":started(main.id()), "processes":[
+        row(main.id(), started(main.id())), row(exited.id(), Some(1000)),
+        row(exited.id(), None), row(helper.id(), started(helper.id()))
+    ]});
+    c.sources.apps.last.lock().unwrap().push(app);
+    c.sources.apps.force_quit(&c, decode(&json!({"pid":main.id()})).unwrap()).await.unwrap();
+    assert_eq!(main.wait().unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(helper.wait().unwrap().signal(), Some(libc::SIGKILL));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn uninstall_can_quit_a_listed_bundle_without_start_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
+    c.sources.apps.last.lock().unwrap().push(json!({"pid":"999999", "bundleId":"dev.fixture"}));
+    let app = c.sources.apps.app(&c, "999999").await.unwrap();
+    Apps::quit(&app, 999999, None, async |bundle| {
+        assert_eq!(bundle, "dev.fixture");
+        crate::util::Out::default()
+    }).await.unwrap();
+    let err = Apps::quit(&app, 999999, None, async |_| {
+        crate::util::Out { code: 1, ..Default::default() }
+    }).await.unwrap_err();
+    assert_eq!(err.status, 410);
+}
+
+#[cfg(test)]
+#[test]
+fn permission_denied_has_the_app_signal_message() {
+    let err = signal_error(std::io::Error::from_raw_os_error(libc::EPERM)).unwrap_err();
+    assert_eq!(err.status, 400);
+    assert_eq!(err.msg, "macOS won't let DevDock stop that process");
 }

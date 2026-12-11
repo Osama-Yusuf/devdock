@@ -277,7 +277,7 @@ pub fn group(rows: &[Row], ports: &[Value], agents: &[Value], apps: &[Value], by
         let own: Vec<i32> = a["processes"].as_array().into_iter().flatten().filter(|p| p["own"] == json!(true)).filter_map(|p| pid(&p["pid"])).collect();
         let pids = claim(own, &mut taken);
         if pids.is_empty() { continue; }
-        out.push((json!({ "key": format!("a:{}", a.str_of("bundleId").to_string() + a.str_of("path")), "kind": "app", "pid": a["pid"], "name": a["name"],
+        out.push((json!({ "key": format!("a:{}", a.str_of("bundleId").to_string() + a.str_of("path")), "kind": "app", "pid": a["pid"], "startedAt": a["startedAt"], "name": a["name"],
             "bundleId": a["bundleId"], "path": a["path"], "hasIcon": a["hasIcon"] }), pids));
     }
     let mut rest: HashMap<(bool, String), Vec<i32>> = HashMap::new();

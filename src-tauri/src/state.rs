@@ -82,9 +82,18 @@ pub fn port_changes(before: &[Value], after: &[Value]) -> Vec<(String, String)> 
 pub fn ctx() -> &'static Ctx { CTX.get().expect("state::init runs first") }
 
 pub fn init(res: PathBuf, data: PathBuf, settings_file: PathBuf, demo: bool) -> &'static Ctx {
+    CTX.get_or_init(|| build_ctx(res, data, settings_file, demo))
+}
+
+#[cfg(test)]
+pub(crate) fn test_ctx(dir: &std::path::Path) -> Ctx {
+    build_ctx(dir.into(), dir.into(), dir.join("settings.json"), false)
+}
+
+fn build_ctx(res: PathBuf, data: PathBuf, settings_file: PathBuf, demo: bool) -> Ctx {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (version, build) = build_info(&res);
-    CTX.get_or_init(|| Ctx {
+    Ctx {
         demo, res, data, version, build,
         settings: Settings::load(settings_file),
         table: RwLock::new(Arc::new(Table::new())),
@@ -100,7 +109,7 @@ pub fn init(res: PathBuf, data: PathBuf, settings_file: PathBuf, demo: bool) -> 
         http: reqwest::Client::builder().user_agent("DevDock").timeout(Duration::from_secs(10)).build().expect("https client"),
         sources: crate::sources::Sources::default(),
         usage: Default::default(),
-    })
+    }
 }
 
 /// Version from the bundle, build from build.json (written at build time) or "dev"

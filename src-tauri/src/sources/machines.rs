@@ -76,20 +76,23 @@ fn random_hex(n: usize) -> String {
 // become short strings, lists are capped, so nothing a hostile server sends reaches the UI or
 // the rules in a shape we didn't expect.
 
-/// JS's Number(x), finite or 0
-fn n(x: &Value) -> f64 {
+/// Coerce numbers, booleans, trimmed decimal or hex strings, and single-scalar arrays.
+/// Other inputs and non-finite results become zero.
+fn finite_number(x: &Value) -> f64 {
     let v = match x {
         Value::Number(v) => v.as_f64().unwrap_or(0.0),
         Value::Bool(b) => *b as u8 as f64,
         Value::String(s) => {
             let t = s.trim();
             if t.is_empty() { 0.0 }
-            else if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { i64::from_str_radix(h, 16).map(|v| v as f64).unwrap_or(f64::NAN) }
+            else if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                if h.bytes().all(|b| b.is_ascii_hexdigit()) { i64::from_str_radix(h, 16).map(|v| v as f64).unwrap_or(f64::NAN) } else { f64::NAN }
+            }
             else if t.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) { t.parse().unwrap_or(f64::NAN) }
             else { f64::NAN }
         }
         Value::Array(a) if a.is_empty() => 0.0,
-        Value::Array(a) if a.len() == 1 && !a[0].is_object() && !a[0].is_array() => n(&a[0]),
+        Value::Array(a) if a.len() == 1 && !a[0].is_object() && !a[0].is_array() => finite_number(&a[0]),
         _ => f64::NAN,
     };
     if v.is_finite() { v } else { 0.0 }
@@ -98,11 +101,14 @@ fn n(x: &Value) -> f64 {
 fn num(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() < 9e15 { json!(x as i64) } else { json!(x) }
 }
-fn nv(x: &Value) -> Value { num(n(x)) }
-fn int(x: &Value) -> f64 { n(x).trunc() }
-fn t(x: &Value, max: usize) -> Value { json!(x.as_str().map(|s| s.chars().take(max).collect::<String>()).unwrap_or_default()) }
-/// A list of records, capped; anything that isn't a record is dropped
-fn l(x: &Value, max: usize, f: impl Fn(&Value) -> Value) -> Value {
+/// Encode the coerced number using the same integer representation as the snapshot.
+fn json_number(x: &Value) -> Value { num(finite_number(x)) }
+fn int(x: &Value) -> f64 { finite_number(x).trunc() }
+/// Keep at most `max` Unicode scalar values. Non-strings become empty strings.
+fn bounded_text(x: &Value, max: usize) -> Value { json!(x.as_str().map(|s| s.chars().take(max).collect::<String>()).unwrap_or_default()) }
+/// Inspect the first `max` array entries and convert only objects and arrays.
+/// A non-array input produces an empty list.
+fn bounded_records(x: &Value, max: usize, f: impl Fn(&Value) -> Value) -> Value {
     json!(x.as_array().map(|a| a.iter().take(max).filter(|o| o.is_object() || o.is_array()).map(&f).collect::<Vec<_>>()).unwrap_or_default())
 }
 fn obj(x: &Value) -> Option<&Value> { x.is_object().then_some(x) }
@@ -111,40 +117,40 @@ pub fn clean(b: &Value) -> Option<Value> {
     let b = obj(b)?;
     let mut o = Map::new();
     o.insert("updater".into(), json!(b["updater"] == json!(true)));
-    o.insert("version".into(), t(&b["version"], 32));
-    o.insert("at".into(), nv(&b["at"]));
-    o.insert("uptime".into(), nv(&b["uptime"]));
+    o.insert("version".into(), bounded_text(&b["version"], 32));
+    o.insert("at".into(), json_number(&b["at"]));
+    o.insert("uptime".into(), json_number(&b["uptime"]));
     o.insert("scope".into(), json!(obj(&b["scope"]).map(|x| ["processes", "ports", "containers", "actions", "terminal"].iter()
         .map(|k| (k.to_string(), json!(x[*k] == json!(true)))).collect::<Map<_, _>>()).unwrap_or_default()));
     if let Some(h) = obj(&b["host"]) {
-        o.insert("host".into(), json!({ "hostname": t(&h["hostname"], 64), "os": t(&h["os"], 16), "distro": t(&h["distro"], 64), "distroId": t(&h["distroId"], 16),
-            "kernel": t(&h["kernel"], 64), "arch": t(&h["arch"], 16), "cpuModel": t(&h["cpuModel"], 96), "cores": nv(&h["cores"]), "memTotal": nv(&h["memTotal"]),
-            "bootTime": nv(&h["bootTime"]), "virt": t(&h["virt"], 16), "model": t(&h["model"], 96), "machineId": t(&h["machineId"], 64) }));
+        o.insert("host".into(), json!({ "hostname": bounded_text(&h["hostname"], 64), "os": bounded_text(&h["os"], 16), "distro": bounded_text(&h["distro"], 64), "distroId": bounded_text(&h["distroId"], 16),
+            "kernel": bounded_text(&h["kernel"], 64), "arch": bounded_text(&h["arch"], 16), "cpuModel": bounded_text(&h["cpuModel"], 96), "cores": json_number(&h["cores"]), "memTotal": json_number(&h["memTotal"]),
+            "bootTime": json_number(&h["bootTime"]), "virt": bounded_text(&h["virt"], 16), "model": bounded_text(&h["model"], 96), "machineId": bounded_text(&h["machineId"], 64) }));
     }
     if let Some(c) = obj(&b["cpu"]) {
-        let load: Vec<Value> = c["load"].as_array().map(|a| a.iter().take(3).map(nv).collect()).unwrap_or_default();
-        o.insert("cpu".into(), json!({ "usage": nv(&c["usage"]), "load": load }));
+        let load: Vec<Value> = c["load"].as_array().map(|a| a.iter().take(3).map(json_number).collect()).unwrap_or_default();
+        o.insert("cpu".into(), json!({ "usage": json_number(&c["usage"]), "load": load }));
     }
     if let Some(m) = obj(&b["mem"]) {
-        let mut mem = json!({ "total": nv(&m["total"]), "used": nv(&m["used"]), "available": nv(&m["available"]), "swapTotal": nv(&m["swapTotal"]), "swapUsed": nv(&m["swapUsed"]) });
-        if !m["cache"].is_null() { mem["cache"] = nv(&m["cache"]); }
+        let mut mem = json!({ "total": json_number(&m["total"]), "used": json_number(&m["used"]), "available": json_number(&m["available"]), "swapTotal": json_number(&m["swapTotal"]), "swapUsed": json_number(&m["swapUsed"]) });
+        if !m["cache"].is_null() { mem["cache"] = json_number(&m["cache"]); }
         o.insert("mem".into(), mem);
     }
-    let bounded = |x: &Value, cap: f64| num(n(x).clamp(0.0, cap));
+    let bounded = |x: &Value, cap: f64| num(finite_number(x).clamp(0.0, cap));
     let bytes = |x: &Value| bounded(x, 9_007_199_254_740_991.0);
     let stamp = |x: &Value| bounded(x, 253_402_300_799.0);
-    o.insert("services".into(), l(&b["services"], 40, |v| json!({ "name": t(&v["name"], 256), "mem": bytes(&v["mem"]),
+    o.insert("services".into(), bounded_records(&b["services"], 40, |v| json!({ "name": bounded_text(&v["name"], 256), "mem": bytes(&v["mem"]),
         "cpu": bounded(&v["cpu"], 6_553_600.0), "pids": bounded(&v["pids"], i32::MAX as f64) })));
     o.insert("diskIO".into(), obj(&b["diskIO"]).map(|v| json!({"read": bytes(&v["read"]), "write": bytes(&v["write"])})).unwrap_or(Value::Null));
     o.insert("dockerDisk".into(), obj(&b["dockerDisk"]).map(|v| Value::Object(["images","containers","buildCache"].into_iter()
         .map(|k| (k.into(), json!({"total": bytes(&v[k]["total"]), "reclaimable": bytes(&v[k]["reclaimable"])}))).collect())).unwrap_or(Value::Null));
-    o.insert("disks".into(), l(&b["disks"], 32, |d| json!({ "mount": t(&d["mount"], 128), "fs": t(&d["fs"], 32), "total": nv(&d["total"]), "used": nv(&d["used"]) })));
-    o.insert("net".into(), l(&b["net"], 32, |i| json!({ "name": t(&i["name"], 32), "rx": nv(&i["rx"]), "tx": nv(&i["tx"]),
-        "addrs": i["addrs"].as_array().map(|a| a.iter().take(16).map(|x| t(x, 64)).collect::<Vec<_>>()).unwrap_or_default() })));
-    o.insert("processes".into(), l(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "ppid": bounded(&p["ppid"], i32::MAX as f64), "start": stamp(&p["start"]), "name": t(&p["name"], 64), "user": t(&p["user"], 32), "cpu": nv(&p["cpu"]), "mem": nv(&p["mem"]) })));
-    o.insert("ports".into(), l(&b["ports"], 256, |p| {
-        let mut v = json!({ "port": num(int(&p["port"])), "proto": t(&p["proto"], 8), "addr": t(&p["addr"], 64), "user": t(&p["user"], 32), "name": t(&p["name"], 64) });
-        v["unit"] = t(&p["unit"], 128);
+    o.insert("disks".into(), bounded_records(&b["disks"], 32, |d| json!({ "mount": bounded_text(&d["mount"], 128), "fs": bounded_text(&d["fs"], 32), "total": json_number(&d["total"]), "used": json_number(&d["used"]) })));
+    o.insert("net".into(), bounded_records(&b["net"], 32, |i| json!({ "name": bounded_text(&i["name"], 32), "rx": json_number(&i["rx"]), "tx": json_number(&i["tx"]),
+        "addrs": i["addrs"].as_array().map(|a| a.iter().take(16).map(|x| bounded_text(x, 64)).collect::<Vec<_>>()).unwrap_or_default() })));
+    o.insert("processes".into(), bounded_records(&b["processes"], 64, |p| json!({ "pid": num(int(&p["pid"])), "ppid": bounded(&p["ppid"], i32::MAX as f64), "start": stamp(&p["start"]), "name": bounded_text(&p["name"], 64), "user": bounded_text(&p["user"], 32), "cpu": json_number(&p["cpu"]), "mem": json_number(&p["mem"]) })));
+    o.insert("ports".into(), bounded_records(&b["ports"], 256, |p| {
+        let mut v = json!({ "port": num(int(&p["port"])), "proto": bounded_text(&p["proto"], 8), "addr": bounded_text(&p["addr"], 64), "user": bounded_text(&p["user"], 32), "name": bounded_text(&p["name"], 64) });
+        v["unit"] = bounded_text(&p["unit"], 128);
         let pid = int(&p["pid"]);
         if pid != 0.0 {
             v["pid"] = num(pid);
@@ -154,12 +160,12 @@ pub fn clean(b: &Value) -> Option<Value> {
         }
         v
     }));
-    o.insert("containers".into(), l(&b["containers"], 256, |c| json!({ "id": t(&c["id"], 128), "name": t(&c["name"], 128), "image": t(&c["image"], 200),
-        "state": json!(t(&c["state"], 16).as_str().unwrap().chars().filter(|x| x.is_ascii_lowercase()).collect::<String>()), "status": t(&c["status"], 64),
-        "ports": l(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": t(&p["type"], 8), "ip": t(&p["ip"], 64) })),
-        "created": nv(&c["created"]), "finishedAt": stamp(&c["finishedAt"]), "project": t(&c["project"], 64), "service": t(&c["service"], 64), "dir": t(&c["dir"], 256),
-        "cpu": nv(&c["cpu"]), "mem": nv(&c["mem"]), "limit": nv(&c["limit"]), "rx": nv(&c["rx"]), "tx": nv(&c["tx"]) })));
-    o.insert("errors".into(), json!(b["errors"].as_array().map(|a| a.iter().take(16).map(|e| t(e, 200)).collect::<Vec<_>>()).unwrap_or_default()));
+    o.insert("containers".into(), bounded_records(&b["containers"], 256, |c| json!({ "id": bounded_text(&c["id"], 128), "name": bounded_text(&c["name"], 128), "image": bounded_text(&c["image"], 200),
+        "state": json!(bounded_text(&c["state"], 16).as_str().unwrap().chars().filter(|x| x.is_ascii_lowercase()).collect::<String>()), "status": bounded_text(&c["status"], 64),
+        "ports": bounded_records(&c["ports"], 256, |p| json!({ "publicPort": num(int(&p["publicPort"])), "type": bounded_text(&p["type"], 8), "ip": bounded_text(&p["ip"], 64) })),
+        "created": json_number(&c["created"]), "finishedAt": stamp(&c["finishedAt"]), "project": bounded_text(&c["project"], 64), "service": bounded_text(&c["service"], 64), "dir": bounded_text(&c["dir"], 256),
+        "cpu": json_number(&c["cpu"]), "mem": json_number(&c["mem"]), "limit": json_number(&c["limit"]), "rx": json_number(&c["rx"]), "tx": json_number(&c["tx"]) })));
+    o.insert("errors".into(), json!(b["errors"].as_array().map(|a| a.iter().take(16).map(|e| bounded_text(e, 200)).collect::<Vec<_>>()).unwrap_or_default()));
     Some(Value::Object(o))
 }
 
@@ -701,8 +707,12 @@ impl Machines {
         }))
     }
 
+    pub(super) fn quiet(name: &str) -> bool {
+        matches!(name, "usage" | "portHealth" | "portPhone")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        match name {
+        source_action! { name;
             "sshTarget" => {
                 let mut list = load(&c.data);
                 let m = find(&mut list, p.str_of("id"))?;
@@ -784,7 +794,6 @@ impl Machines {
                 find(&mut list, &id)?;
                 self.forget(c, list, &id)
             }
-            _ => Err(crate::sources::unknown()),
         }
     }
 
@@ -836,7 +845,7 @@ impl Machines {
         let master = self.master(c).await?;
         let host = match &p["host"] { Value::String(s) => s.trim().to_string(), Value::Null => String::new(), v => v.to_string() };
         if !re(HOST).is_match(&host) { return Err(bad("Type the machine's hostname or IP, like nas.local or 192.168.1.20")); }
-        let port = match p.get("port") { None | Some(Value::Null) => 7337.0, Some(v) => n(v) };
+        let port = match p.get("port") { None | Some(Value::Null) => 7337.0, Some(v) => finite_number(v) };
         if !(port > 0.0 && port < 65536.0) || port.fract() != 0.0 { return Err(bad("Port must be 1 to 65535")); }
         let scope = p.get("scope").filter(|s| s.is_object()).cloned().unwrap_or(json!({}));
         let truthy = |v: &Value| !matches!(v, Value::Null | Value::Bool(false)) && v != &json!(0) && v != &json!("");
@@ -1102,9 +1111,9 @@ fn pair_proof_ok(token: &str, agent_fp: &str, master_fp: &str, proof: &str) -> b
 }
 
 fn record(st: &mut Live, s: &Value, now: i64) {
-    let (rx, tx) = s["net"].as_array().into_iter().flatten().fold((0.0, 0.0), |(r, t), i| (r + n(&i["rx"]), t + n(&i["tx"])));
-    let total = n(&s["mem"]["total"]);
-    st.hist.push(Hist { t: now, cpu: n(&s["cpu"]["usage"]), mem: if total > 0.0 { n(&s["mem"]["used"]) / total * 100.0 } else { 0.0 }, rx, tx });
+    let (rx, tx) = s["net"].as_array().into_iter().flatten().fold((0.0, 0.0), |(r, t), i| (r + finite_number(&i["rx"]), t + finite_number(&i["tx"])));
+    let total = finite_number(&s["mem"]["total"]);
+    st.hist.push(Hist { t: now, cpu: finite_number(&s["cpu"]["usage"]), mem: if total > 0.0 { finite_number(&s["mem"]["used"]) / total * 100.0 } else { 0.0 }, rx, tx });
     st.hist.retain(|h| now - h.t <= KEEP);
 }
 
@@ -1115,7 +1124,7 @@ fn watch_procs(st: &mut Live, s: &Value, now: i64) {
     let ctrs = s["containers"].as_array().into_iter().flatten().filter(|c| c.str_of("state") == "running").map(|c| (format!("c:{}", c.str_of("id")), c));
     for (key, p) in procs.chain(ctrs) {
         let l = st.procs.entry(key.clone()).or_default();
-        l.push(Sample { t: now, cpu: n(&p["cpu"]), mem: n(&p["mem"]) / 1048576.0 });
+        l.push(Sample { t: now, cpu: finite_number(&p["cpu"]), mem: finite_number(&p["mem"]) / 1048576.0 });
         l.retain(|x| now - x.t <= KEEP);
         seen.insert(key);
     }
@@ -1157,9 +1166,9 @@ fn attention(m: &Value, st: &mut Live, status: &str, now: i64) -> Vec<Value> {
         add("crash", "critical", c.str_of("id").into(), json!({ "subject": { "id": c["id"], "name": c["name"], "image": c["image"] }, "status": c["status"], "value": super::home::restarting_count(c.str_of("status")) }));
     }
     for d in arr("disks") {
-        let total = n(&d["total"]);
-        let pct = if total != 0.0 { n(&d["used"]) / total * 100.0 } else { 0.0 };
-        if pct >= 85.0 { add("disk", if pct >= 95.0 { "critical" } else { "warning" }, d.str_of("mount").into(), json!({ "subject": { "mount": d["mount"] }, "value": pct, "free": total - n(&d["used"]) })); }
+        let total = finite_number(&d["total"]);
+        let pct = if total != 0.0 { finite_number(&d["used"]) / total * 100.0 } else { 0.0 };
+        if pct >= 85.0 { add("disk", if pct >= 95.0 { "critical" } else { "warning" }, d.str_of("mount").into(), json!({ "subject": { "mount": d["mount"] }, "value": pct, "free": total - finite_number(&d["used"]) })); }
     }
     // sustained for 5 minutes, not a spike
     let held = |f: fn(&Hist) -> f64, min: f64| -> Option<Vec<f64>> {
@@ -1309,11 +1318,13 @@ mod tests {
         assert!(s.get("extra").is_none());
         assert_eq!(clean(&json!("junk")), None);
         assert_eq!(clean(&json!({ "processes": vec![json!({ "pid": 2 }); 600] })).unwrap()["processes"].as_array().unwrap().len(), 64);
-        assert_eq!(n(&json!("12")), 12.0);
-        assert_eq!(n(&json!(" 0x1A ")), 26.0);
-        assert_eq!(n(&json!(true)), 1.0);
-        assert_eq!(n(&json!(f64::MAX)), f64::MAX);
-        assert_eq!(n(&json!("Infinity")), 0.0);
+        assert_eq!(finite_number(&json!("12")), 12.0);
+        assert_eq!(finite_number(&json!(" 0x1A ")), 26.0);
+        assert_eq!(finite_number(&json!("0x-1A")), 0.0);
+        assert_eq!(finite_number(&json!("0x+1A")), 0.0);
+        assert_eq!(finite_number(&json!(true)), 1.0);
+        assert_eq!(finite_number(&json!(f64::MAX)), f64::MAX);
+        assert_eq!(finite_number(&json!("Infinity")), 0.0);
     }
 
     #[test]
@@ -1522,4 +1533,20 @@ mod tests {
             pin::client(&master, Some("00")).expect("the master key loads into rustls");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_coercion_keeps_singleton_numbers_and_caps_before_filtering() {
+    let services = [vec![json!(false); 39], vec![json!([]), json!({"name":"late"})]].concat();
+    let s = clean(&json!({
+        "version": "é".repeat(33), "uptime": [" 0X20 "], "at": [[5]],
+        "cpu": {"usage": [true], "load": ["3e2", {}, "NaN", 4]},
+        "services": services
+    })).unwrap();
+    assert_eq!(s["version"], "é".repeat(32));
+    assert_eq!(s["uptime"], 32);
+    assert_eq!(s["at"], 0);
+    assert_eq!(s["cpu"], json!({"usage":1,"load":[300,0,0]}));
+    assert_eq!(s["services"], json!([{"name":"","mem":0,"cpu":0,"pids":0}]));
 }

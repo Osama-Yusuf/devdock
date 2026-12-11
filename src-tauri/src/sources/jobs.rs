@@ -373,8 +373,12 @@ impl Jobs {
         Ok(json!({ "jobs": jobs, "schedulers": if cron { json!(["launchd", "cron"]) } else { json!(["launchd"]) } }))
     }
 
+    pub(super) fn quiet(name: &str) -> bool {
+        matches!(name, "detail" | "reveal" | "probe" | "which" | "complete" | "dryrun" | "pick" | "try" | "log")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
+        let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = source_action! { name;
             "detail" => return self.detail(c, p).await,
             "reveal" => return self.reveal(c, p).await,
             "probe" => return Ok(self.probe(c)),
@@ -394,7 +398,6 @@ impl Jobs {
             }
             "tryStop" => { if let Some(pg) = *TRY_PG.lock().unwrap() { unsafe { libc::killpg(pg, libc::SIGKILL); } } return Ok(json!({})); }
             "create" => Self::create, "save" => Self::save, "toggle" => Self::toggle, "delete" => Self::delete, "run" => Self::run_now, "bulk" => Self::bulk,
-            _ => return Err(super::unknown()),
         };
         // demo mode never gets here (server.rs refuses jobs writes), but say no twice
         if c.demo { return Err(ApiErr::new(403, "Disabled in demo mode")); }

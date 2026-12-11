@@ -9,6 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+// All sources return the same error for an unrecognized action.
+macro_rules! source_action {
+    ($name:expr; $($arms:tt)*) => {
+        match $name {
+            $($arms)*
+            _ => return Err($crate::sources::unknown()),
+        }
+    };
+}
+
+mod action_body;
 pub mod agents;
 pub mod apps;
 pub mod coding;
@@ -81,22 +92,36 @@ impl Sources {
     }
 
     pub async fn action(&self, c: &Ctx, id: &str, name: &str, p: &Value) -> ApiResult<Value> {
+        let p = p.is_object().then_some(p).ok_or_else(|| ApiErr::bad("Invalid action body"));
         let r = match id {
-            "sessions" => self.sessions.action(c, name, p).await,
-            "containers" => self.containers.action(c, name, p).await,
-            "apps" => self.apps.action(c, name, p).await,
-            "coding" => self.coding.action(c, name, p).await,
-            "agents" => self.agents.action(c, name, p).await,
-            "home" => self.home.action(c, name, p).await,
-            "machines" => self.machines.action(c, name, p).await,
-            "storage" => self.storage.action(c, name, p).await,
-            "jobs" => self.jobs.action(c, name, p).await,
-            "k8s" => self.k8s.action(c, name, p).await,
-            _ => Err(ApiErr::gone("Unknown action")),
+            "sessions" => self.sessions.action(c, name, p?).await,
+            "containers" => self.containers.action(c, name, p?).await,
+            "apps" => self.apps.action(c, name, p?).await,
+            "coding" => self.coding.action(c, name, p?).await,
+            "agents" => self.agents.action(c, name, p?).await,
+            "home" => self.home.action(c, name, p.map_err(|e| home::Home::body_error(name, e))?).await,
+            "machines" => self.machines.action(c, name, p?).await,
+            "storage" => self.storage.action(c, name, p?).await,
+            "jobs" => self.jobs.action(c, name, p?).await,
+            "k8s" => self.k8s.action(c, name, p?).await,
+            _ => p.and_then(|_| Err(unknown())),
         };
-        // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes" | "chooseFolder") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs" && matches!(name, "detail" | "reveal" | "probe" | "which" | "complete" | "dryrun" | "pick" | "try" | "log") || id == "k8s" && name != "probe") { self.poke(id); }
+        self.refresh_after_action(id, name);
         r
+    }
+
+    fn refresh_after_action(&self, id: &str, name: &str) {
+        let quiet = match id {
+            "home" => home::Home::quiet(name),
+            "machines" => machines::Machines::quiet(name),
+            "storage" => storage::Storage::quiet(name),
+            "agents" => agents::Agents::quiet(name),
+            "coding" => coding::Coding::quiet(name),
+            "jobs" => jobs::Jobs::quiet(name),
+            "k8s" => k8s::K8s::quiet(name),
+            _ => false,
+        };
+        if !quiet { self.poke(id); }
     }
 
     pub async fn terminal(&self, c: &Ctx, id: &str, p: &Value) -> ApiResult<Option<TermSpec>> {
@@ -185,5 +210,49 @@ mod tests {
         assert_eq!(&*msg, r#"{"type":"source","id":"apps","data":[2]}"#);
         assert!(s.changed("apps", json!([2])).is_none());
         assert_eq!(s.latest(), [msg]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_notifications_for_each_source_action() {
+    use futures_util::FutureExt;
+
+    // The two lists on each row give actions that wake the poller and actions that leave it asleep.
+    let cases = [
+        ("sessions", "kill rename show unknown", ""),
+        ("containers", "stack locateCompose canShell stopK8s start stop restart removeContainer removeImage removeVolume prune unknown", ""),
+        ("apps", "quit forceQuit kill show reveal restart unknown", ""),
+        ("coding", "focus worktreeRemove stop unknown", "worktrees"),
+        ("agents", "start reply stop dismiss unknown", "models"),
+        ("limits", "unknown", ""),
+        ("home", "kill reveal usageClear usageReveal unknown", "top usage usageInfo netKeep"),
+        ("machines", "sshTarget pinPort nearby add act sessions sshCheck customize picture repair confirm remove unknown", "usage portHealth portPhone"),
+        ("storage", "scan stop thinSnapshots run stopClean trash uninstall dupes dupesTrash fda unknown", "tree clean reveal freed volumes chooseFolder trashCheck dupesLook dupesReveal fdaNow appOpen apps"),
+        ("jobs", "name tryStop create save toggle delete run bulk unknown", "detail reveal probe which complete dryrun pick try log"),
+        ("k8s", "probe unknown", "object fetch namespaces"),
+    ];
+    assert_eq!(cases.map(|(id, _, _)| id), IDS);
+    let sources = Sources::default();
+    for (id, yes, no) in cases {
+        for (expected, actions) in [(true, yes), (false, no)] {
+            for action in actions.split_whitespace() {
+                sources.refresh_after_action(id, action);
+                let notified = sources.pokes[idx(id).unwrap()].notified().now_or_never();
+                assert_eq!(notified.is_some(), expected, "{id}/{action}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_dispatch_uses_the_same_refresh_policy() {
+    use futures_util::FutureExt;
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
+    for (name, refresh) in [("stopClean", true), ("trashCheck", false), ("unknown", true)] {
+        assert!(c.sources.action(&c, "storage", name, &json!({"step":42, "path":42})).await.is_err());
+        assert_eq!(c.sources.pokes[idx("storage").unwrap()].notified().now_or_never().is_some(), refresh);
     }
 }

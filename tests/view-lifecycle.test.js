@@ -247,6 +247,22 @@ test('dashboard functions can run as soon as their owning script loads', async (
   assert.equal(document.getElementById('settingsModal').style.display, 'none');
 });
 
+test('chip and theme icons retain their exact SVG markup', () => {
+  const { context, document, run } = dashboard();
+  assert.equal(run('CHIP_ICO.folder'),
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>');
+  assert.equal(run('CHIP_ICO.branch'),
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10a6 6 0 0 1-6 6H8"/></svg>');
+  const icon = document.getElementById('themeIcon');
+  Object.defineProperty(icon, 'innerHTML', { writable: true });
+  context.setTheme('light');
+  assert.equal(icon.innerHTML,
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></svg>');
+  context.setTheme('dark');
+  assert.equal(icon.innerHTML,
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>');
+});
+
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
   const { context, document, replies, counts, run } = dashboard();
   const tabs = ['home', 'servers', 'sessions', 'containers', 'apps', 'coding', 'machines', 'storage', 'jobs'];

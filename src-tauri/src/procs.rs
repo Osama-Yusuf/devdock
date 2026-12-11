@@ -189,11 +189,14 @@ fn signal_identity(pid: i32) -> Option<(u32, Option<i64>)> {
 
 /// Re-read the kernel table immediately before acting on a displayed PID.
 pub fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> crate::util::ApiResult<()> {
-    let current = || signal_identity(pid);
-    signal_if_current(pid, started, current, || {
+    with_selected(pid, started, || {
         if unsafe { libc::kill(pid, sig) } == 0 { Ok(()) }
         else { Err(crate::util::ApiErr::new(500, format!("Couldn't signal {pid}: {}", std::io::Error::last_os_error()))) }
     })
+}
+
+pub(crate) fn with_selected(pid: i32, started: Option<i64>, send: impl FnOnce() -> crate::util::ApiResult<()>) -> crate::util::ApiResult<()> {
+    signal_if_current(pid, started, || signal_identity(pid), send)
 }
 
 fn signal_if_current(pid: i32, started: Option<i64>, current: impl FnOnce() -> Option<(u32, Option<i64>)>,

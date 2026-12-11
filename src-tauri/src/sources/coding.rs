@@ -187,13 +187,20 @@ impl Coding {
                 Ok(json!({}))
             }
             "stop" => {
-                let a = self.find(c, p).await?;
-                stop_agent(&a, p)?;
+                match self.find(c, p).await {
+                    Ok(a) => stop_agent(&a, p)?,
+                    Err(_) if pid_of(&p["pid"]).is_some_and(process_exited) => {}
+                    Err(e) => return Err(e),
+                }
                 Ok(json!({}))
             }
             _ => Err(crate::sources::unknown()),
         }
     }
+}
+
+fn process_exited(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
 }
 
 fn stop_agent(a: &Value, p: &Value) -> ApiResult<()> {
@@ -204,7 +211,8 @@ fn stop_agent(a: &Value, p: &Value) -> ApiResult<()> {
         Value::String(s) => s.parse().ok(),
         value => value.as_i64(),
     };
-    crate::procs::signal_selected(pid, started, sig)
+    crate::procs::with_selected(pid, started, || super::apps::signal(pid, sig))
+        .or_else(|e| if process_exited(pid) { Ok(()) } else { Err(e) })
 }
 
 #[cfg(test)]
@@ -231,6 +239,14 @@ mod tests {
         let _ = child.kill();
         child.wait().unwrap();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn round3_exited_agent_is_already_stopped() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let agent = json!({ "pid": child.id(), "startedAt": 1 });
+        child.wait().unwrap();
+        stop_agent(&agent, &json!({})).unwrap();
     }
 
     fn table(rows: &[(i32, i32, &str)]) -> Table {

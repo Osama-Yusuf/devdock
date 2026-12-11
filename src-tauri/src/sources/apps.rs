@@ -158,7 +158,7 @@ fn round3_only_protects_application_helpers() {
 fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }
 
 /// kill(2): a process that's already gone counts as stopped
-fn signal(pid: i32, sig: i32) -> ApiResult<()> {
+pub(super) fn signal(pid: i32, sig: i32) -> ApiResult<()> {
     if unsafe { libc::kill(pid, sig) } == 0 { return Ok(()); }
     let e = std::io::Error::last_os_error();
     match e.raw_os_error() {

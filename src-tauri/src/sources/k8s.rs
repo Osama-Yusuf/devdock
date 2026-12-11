@@ -2,6 +2,7 @@
 //! Read-only, and the kubeconfig is never written: the chosen context and namespace live here and go
 //! out as --context / -n by each fetch. kubectl runs only when a page asks: no polling, no shared selection.
 use crate::state::Ctx;
+use crate::sources::Action;
 use crate::util::{find_bin, home, now_ms, run, ApiErr, ApiResult, Get};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -483,17 +484,13 @@ impl K8s {
         Ok(json!({ "object": v, "events": events }))
     }
 
-    pub(super) fn refreshes(action: &str) -> bool {
-        action == "probe"
-    }
-
     /// fetch {kind, context?, namespace?, refresh?}: one scan, its rows in the answer.
     /// namespaces {context}: that context's list, fresh. probe: the page opened Containers; republish kubectl and contexts.
-    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
         match name {
-            "object" => self.object(c, p).await,
-            "probe" => { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } Ok(json!({})) }
-            "fetch" if c.demo => {
+            "object" => Action::quiet(self.object(c, p)),
+            "probe" => Action::refresh(async move { let mut b = self.bin.lock().unwrap(); if b.1.is_none() { b.0 = 0; } Ok(json!({})) }),
+            "fetch" if c.demo => Action::quiet(async move {
                 let d = crate::demo::get("k8s");
                 let kind = KINDS.iter().find(|k| p["kind"] == k.0).map_or("pods", |k| k.0);
                 let ctx = p["context"].as_str().filter(|x| !x.is_empty()).unwrap_or(d["context"].as_str().unwrap_or(""));
@@ -512,17 +509,17 @@ impl K8s {
                     out["fail"] = fail(&o, ctx);
                 }
                 Ok(out)
-            }
-            "namespaces" if c.demo => Ok(json!({ "namespaces": crate::demo::get("k8s")["namespaces"] })),
-            "fetch" | "namespaces" => {
+            }),
+            "namespaces" if c.demo => Action::quiet(async move { Ok(json!({ "namespaces": crate::demo::get("k8s")["namespaces"] })) }),
+            "fetch" | "namespaces" => Action::quiet(async move {
                 let Some(kc) = self.kubectl() else { return Ok(json!({ "error": "kubectl not found", "fail": fail(&crate::util::Out { code: -1, stderr: "kubectl not found".into(), ..Default::default() }, "") })) };
                 let _one = self.scan_lock.lock().await;
                 if name == "fetch" { return Ok(self.fetch(&kc, p).await); }
                 let ctx = match self.resolve(&kc, p["context"].as_str().unwrap_or("")).await { Ok(x) => x.0, Err(f) => return Ok(json!({ "nsError": f["detail"] })) };
                 self.ns.lock().unwrap().remove(&ctx);
                 Ok(match self.namespaces(&kc, &ctx).await { Ok(n) => json!({ "namespaces": n }), Err(e) => json!({ "namespaces": null, "nsError": e }) })
-            }
-            _ => Err(super::unknown()),
+            }),
+            _ => Action::refresh(async move { Err(super::unknown()) }),
         }
     }
 }

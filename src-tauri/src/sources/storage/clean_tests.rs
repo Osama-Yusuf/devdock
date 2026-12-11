@@ -189,7 +189,7 @@ async fn stop_while_waiting_for_snapshots_keeps_previous_scan() {
     let _thinning = storage.snapshot_lock.lock().await;
     let mut finishing = std::pin::pin!(storage.finish_scan(Some(Arc::new((*tree).clone())), vec![]));
     assert!(futures_util::poll!(&mut finishing).is_pending());
-    storage.action(c, "stop", &json!({})).await.unwrap();
+    storage.action(c, "stop", &json!({})).operation.await.unwrap();
     assert!(!timeout(Duration::from_secs(1), finishing).await.unwrap());
     let st = storage.st.lock().unwrap();
     assert!(!st.running && !storage.week.load(Ordering::Relaxed));
@@ -290,7 +290,7 @@ async fn stop_reaps_hanging_tool_and_its_child() {
     );
     let task = tokio::spawn(async move {
         storage
-            .action(c, "run", &json!({"id":"fixture-hang","step":"mine"}))
+            .action(c, "run", &json!({"id":"fixture-hang","step":"mine"})).operation
             .await
     });
     wait_for_file("processes").await;
@@ -302,7 +302,7 @@ async fn stop_reaps_hanging_tool_and_its_child() {
     assert_eq!(pids.len(), 2);
     assert_eq!(
         storage
-            .action(c, "stopClean", &json!({"step":"other"}))
+            .action(c, "stopClean", &json!({"step":"other"})).operation
             .await
             .unwrap()["active"],
         false
@@ -310,7 +310,7 @@ async fn stop_reaps_hanging_tool_and_its_child() {
     timeout(Duration::from_secs(2), async {
         assert_eq!(
             storage
-                .action(c, "stopClean", &json!({"step":"mine"}))
+                .action(c, "stopClean", &json!({"step":"mine"})).operation
                 .await
                 .unwrap()["active"],
             true
@@ -361,7 +361,7 @@ async fn failed_step_reports_reason_and_next_step_succeeds() {
     );
     let run = |id| async move {
         storage
-            .action(c, "run", &json!({"id":id,"step":"mine"}))
+            .action(c, "run", &json!({"id":id,"step":"mine"})).operation
             .await
     };
     let error = run("fixture-prune").await.unwrap_err().msg;
@@ -542,11 +542,11 @@ async fn early_stop_prevents_spawn_and_is_scoped_to_its_step() {
     let storage = &c.sources.storage;
     tool(c, "fixture-mark", r#"echo ran > "$HOME/ran""#);
     storage
-        .action(c, "stopClean", &json!({"step":"early"}))
+        .action(c, "stopClean", &json!({"step":"early"})).operation
         .await
         .unwrap();
     let result = storage
-        .action(c, "run", &json!({"step":"early","id":"fixture-mark"}))
+        .action(c, "run", &json!({"step":"early","id":"fixture-mark"})).operation
         .await
         .unwrap();
     assert_eq!(result["stopped"], true);
@@ -555,7 +555,7 @@ async fn early_stop_prevents_spawn_and_is_scoped_to_its_step() {
     assert_eq!(item.size, 1234);
     assert!(item.blocked.is_none());
     storage
-        .action(c, "run", &json!({"step":"other","id":"fixture-mark"}))
+        .action(c, "run", &json!({"step":"other","id":"fixture-mark"})).operation
         .await
         .unwrap();
     assert!(home().join("ran").is_file());
@@ -578,7 +578,7 @@ async fn stop_grants_grace_then_kills_a_term_ignoring_descendant() {
     );
     let task = tokio::spawn(async move {
         storage
-            .action(c, "run", &json!({"id":"fixture-group","step":"group"}))
+            .action(c, "run", &json!({"id":"fixture-group","step":"group"})).operation
             .await
     });
     wait_for_file("stubborn").await;
@@ -835,7 +835,7 @@ async fn quick_look_restarted_runs_once_and_skips_symlinks() {
     std::os::unix::fs::symlink(h.join(".gradle"), h.join("code")).unwrap();
     let s = &c.sources.storage;
     s.quick_look(c);
-    s.action(c, "stop", &json!({})).await.unwrap();
+    s.action(c, "stop", &json!({})).operation.await.unwrap();
     s.quick_look(c);
     let (mut seen, mut last) = (vec![], 0);
     timeout(Duration::from_secs(20), async {

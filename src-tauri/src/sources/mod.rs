@@ -44,6 +44,23 @@ pub struct TermSpec {
     pub keep: bool,
 }
 
+/// Dispatch selects the operation and its poller policy together. Keep the
+/// policy even when executing the operation returns an error.
+pub(super) struct Action<'a> {
+    refresh: bool,
+    operation: futures_util::future::BoxFuture<'a, ApiResult<Value>>,
+}
+
+impl<'a> Action<'a> {
+    fn refresh(operation: impl Future<Output = ApiResult<Value>> + Send + 'a) -> Self {
+        Self { refresh: true, operation: Box::pin(operation) }
+    }
+
+    fn quiet(operation: impl Future<Output = ApiResult<Value>> + Send + 'a) -> Self {
+        Self { refresh: false, operation: Box::pin(operation) }
+    }
+}
+
 #[derive(Default)]
 pub struct Sources {
     pub sessions: sessions::Sessions,
@@ -82,35 +99,30 @@ impl Sources {
     }
 
     pub async fn action(&self, c: &Ctx, id: &str, name: &str, p: &Value) -> ApiResult<Value> {
-        let r = match id {
-            "sessions" => self.sessions.action(c, name, p).await,
-            "containers" => self.containers.action(c, name, p).await,
-            "apps" => self.apps.action(c, name, p).await,
-            "coding" => self.coding.action(c, name, p).await,
-            "agents" => self.agents.action(c, name, p).await,
-            "home" => self.home.action(c, name, p).await,
-            "machines" => self.machines.action(c, name, p).await,
-            "storage" => self.storage.action(c, name, p).await,
-            "jobs" => self.jobs.action(c, name, p).await,
-            "k8s" => self.k8s.action(c, name, p).await,
-            _ => Err(ApiErr::gone("Unknown action")),
-        };
-        self.refresh_after_action(id, name);
-        r
+        let action = self.dispatch(c, id, name, p);
+        self.finish(id, action).await
     }
 
-    fn refresh_after_action(&self, id: &str, name: &str) {
-        let refresh = match id {
-            "home" => home::Home::refreshes(name),
-            "machines" => machines::Machines::refreshes(name),
-            "storage" => storage::Storage::refreshes(name),
-            "agents" => agents::Agents::refreshes(name),
-            "coding" => coding::Coding::refreshes(name),
-            "jobs" => jobs::Jobs::refreshes(name),
-            "k8s" => k8s::K8s::refreshes(name),
-            _ => true,
-        };
-        if refresh { self.poke(id); }
+    async fn finish(&self, id: &str, action: Action<'_>) -> ApiResult<Value> {
+        let result = action.operation.await;
+        if action.refresh { self.poke(id); }
+        result
+    }
+
+    fn dispatch<'a>(&'a self, c: &'a Ctx, id: &str, name: &'a str, p: &'a Value) -> Action<'a> {
+        match id {
+            "sessions" => Action::refresh(self.sessions.action(c, name, p)),
+            "containers" => Action::refresh(self.containers.action(c, name, p)),
+            "apps" => Action::refresh(self.apps.action(c, name, p)),
+            "coding" => self.coding.action(c, name, p),
+            "agents" => self.agents.action(c, name, p),
+            "home" => self.home.action(c, name, p),
+            "machines" => self.machines.action(c, name, p),
+            "storage" => self.storage.action(c, name, p),
+            "jobs" => self.jobs.action(c, name, p),
+            "k8s" => self.k8s.action(c, name, p),
+            _ => Action::refresh(async { Err(unknown()) }),
+        }
     }
 
     pub async fn terminal(&self, c: &Ctx, id: &str, p: &Value) -> ApiResult<Option<TermSpec>> {
@@ -203,9 +215,11 @@ mod tests {
 }
 
 #[cfg(test)]
-#[test]
-fn refresh_notifications_for_each_source_action() {
+#[tokio::test]
+async fn refresh_notifications_for_each_source_action() {
     use futures_util::FutureExt;
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
 
     // The two lists on each row give actions that wake the poller and actions that leave it asleep.
     let cases = [
@@ -222,12 +236,14 @@ fn refresh_notifications_for_each_source_action() {
         ("k8s", "probe unknown", "object fetch namespaces"),
     ];
     assert_eq!(cases.map(|(id, _, _)| id), IDS);
-    let sources = Sources::default();
     for (id, yes, no) in cases {
         for (expected, actions) in [(true, yes), (false, no)] {
             for action in actions.split_whitespace() {
-                sources.refresh_after_action(id, action);
-                let notified = sources.pokes[idx(id).unwrap()].notified().now_or_never();
+                // Exercise dispatch and notification without running the selected side effect.
+                let selected = c.sources.dispatch(&c, id, action, &Value::Null);
+                let stub = Action { operation: Box::pin(async { Err(unknown()) }), ..selected };
+                let _ = c.sources.finish(id, stub).await;
+                let notified = c.sources.pokes[idx(id).unwrap()].notified().now_or_never();
                 assert_eq!(notified.is_some(), expected, "{id}/{action}");
             }
         }

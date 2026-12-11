@@ -239,7 +239,7 @@ async fn tail(
             .map_err(|e| ApiErr::new(500, format!("{name}: {e}")))?;
         if n == 0 {
             if let Some(start) = line_start {
-                reclaimed = super::docker_reclaimed(&kept[start..]).or(reclaimed);
+                reclaimed = super::cleanup::docker_reclaimed(&kept[start..]).or(reclaimed);
             }
             return Ok(Output {
                 text: String::from_utf8_lossy(&kept).into_owned(),
@@ -250,7 +250,7 @@ async fn tail(
             kept.extend_from_slice(part);
             if part.ends_with(b"\n") {
                 if let Some(start) = line_start {
-                    reclaimed = super::docker_reclaimed(&kept[start..]).or(reclaimed);
+                    reclaimed = super::cleanup::docker_reclaimed(&kept[start..]).or(reclaimed);
                 }
                 line_start = Some(kept.len());
             }

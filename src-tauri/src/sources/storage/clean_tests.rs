@@ -1,6 +1,24 @@
-use super::*;
+//! Fixture-based tests for storage cleanup and accounting.
+use super::cleanup::{LOG, docker_reclaimed, freed_log, run_thinning};
+use super::findings::{How, Item, findings, settle};
+use super::hidden::Snapshots;
+use super::map::{MAP, rescan_marks, save_rescan_mark};
+use super::remove::{
+    STAGING_ATTR, delete, delete_with, remove_staged, rename_exclusive_with, stage_delete,
+    stage_delete_with,
+};
+use super::state::Storage;
+use super::tool;
+use crate::state::Ctx;
+use crate::util::{find_bin, home, now_ms};
+use crate::walk::{self, Progress, Tree};
+use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
 // home() and the application context are process-wide. Give each case a fresh

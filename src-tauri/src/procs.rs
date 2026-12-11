@@ -51,7 +51,14 @@ fn ticks_to_ns(t: u64) -> u64 {
     (t as u128 * n as u128 / d as u128) as u64
 }
 
+#[cfg(test)]
+thread_local! {
+    static PIDINFO_CALLS: std::cell::RefCell<Option<Vec<c_int>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn pidinfo<T>(pid: i32, flavor: c_int) -> Option<T> {
+    #[cfg(test)]
+    PIDINFO_CALLS.with_borrow_mut(|trace| { if let Some(calls) = trace { calls.push(flavor); } });
     let mut v: T = unsafe { zeroed() };
     let size = size_of::<T>() as c_int;
     let n = unsafe { libc::proc_pidinfo(pid, flavor, 0, &mut v as *mut T as *mut c_void, size) };
@@ -175,9 +182,14 @@ pub fn start_time(pid: i32) -> Option<u64> {
 /// One process, or None when it exited mid-read
 pub fn read(pid: i32) -> Option<Proc> { Reader::default().read(pid) }
 
+fn signal_identity(pid: i32) -> Option<(u32, Option<i64>)> {
+    let bsd: libc::proc_bsdshortinfo = pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO)?;
+    Some((bsd.pbsi_uid, start_time(pid).map(|s| s as i64 * 1000)))
+}
+
 /// Re-read the kernel table immediately before acting on a displayed PID.
 pub fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> crate::util::ApiResult<()> {
-    let current = || read(pid).map(|p| (p.uid, p.started.map(|s| s as i64 * 1000)));
+    let current = || signal_identity(pid);
     signal_if_current(pid, started, current, || {
         if unsafe { libc::kill(pid, sig) } == 0 { Ok(()) }
         else { Err(crate::util::ApiErr::new(500, format!("Couldn't signal {pid}: {}", std::io::Error::last_os_error()))) }
@@ -478,4 +490,14 @@ fn selection_without_source_identity_returns_410() {
     let uid = unsafe { libc::getuid() };
     let result = signal_if_current(999_999, None, || Some((uid, Some(2000))), || Ok(()));
     assert_eq!(result.unwrap_err().status, 410);
+}
+
+#[cfg(test)]
+#[test]
+fn signal_identity_only_requests_short_bsd_info() {
+    let pid = std::process::id() as i32;
+    PIDINFO_CALLS.replace(Some(Vec::new()));
+    let identity = signal_identity(pid);
+    assert_eq!(PIDINFO_CALLS.take().unwrap(), [libc::PROC_PIDT_SHORTBSDINFO]);
+    assert_eq!(identity, Some((unsafe { libc::getuid() }, start_time(pid).map(|s| s as i64 * 1000))));
 }

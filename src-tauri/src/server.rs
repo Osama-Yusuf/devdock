@@ -91,7 +91,7 @@ pub fn router() -> Router {
         .route("/api/history", delete(clear_history))
         .route("/api/history/{port}", delete(forget_history))
         .route("/api/runtimes", get(runtimes))
-        .fallback(get(|req| static_file(ctx().res.join("public"), req)))
+        .fallback(static_assets(ctx().res.join("public")))
         .layer(axum::extract::DefaultBodyLimit::max(1 << 20)) // machine pictures arrive as small data URLs
         .layer(middleware::from_fn(guard))
 }
@@ -156,12 +156,17 @@ async fn read_file(path: std::path::PathBuf, root: Option<&std::path::Path>) -> 
     r
 }
 
-async fn static_file(root: std::path::PathBuf, req: Request) -> Response {
+fn static_assets(root: std::path::PathBuf) -> axum::routing::MethodRouter {
+    let root = root.canonicalize().ok();
+    get(move |req| static_file(root.clone(), req))
+}
+
+async fn static_file(root: Option<std::path::PathBuf>, req: Request) -> Response {
     let p = percent_decode(req.uri().path().strip_prefix('/').unwrap_or(req.uri().path()));
     if std::path::Path::new(&p).is_absolute() || p.split('/').any(|s| s.starts_with('.')) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Ok(root) = tokio::fs::canonicalize(root).await else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(root) = root else { return StatusCode::NOT_FOUND.into_response() };
     let mut path = root.join(&p);
     if p.is_empty() || p.ends_with('/') { path = path.join("index.html"); }
     read_file(path, Some(&root)).await
@@ -180,7 +185,7 @@ async fn static_fallback_confines_plain_and_compressed_assets() {
         std::os::unix::fs::symlink(&outside, public.join(name)).unwrap();
     }
     std::fs::write(public.join("bundle.js.gz"), b"packed").unwrap();
-    let app = Router::new().fallback(get(move |req| static_file(public.clone(), req)));
+    let app = Router::new().fallback(static_assets(public));
     for uri in ["/../outside".into(), "/%2e%2e/outside".into(), format!("/{outside}", outside = outside.display()),
                 format!("/{}", outside.display().to_string().replace('/', "%2F")), "/..%2Foutside".into(),
                 "/link".into(), "/linked".into()] {
@@ -190,6 +195,22 @@ async fn static_fallback_confines_plain_and_compressed_assets() {
     let response = app.oneshot(Request::builder().uri("/bundle.js").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn static_root_is_resolved_at_router_build() {
+    use tower::ServiceExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let public = fixture.path().join("public");
+    let link = fixture.path().join("current");
+    std::fs::create_dir(&public).unwrap();
+    std::fs::write(public.join("asset"), "bundled").unwrap();
+    std::os::unix::fs::symlink(public, &link).unwrap();
+    let app = Router::new().fallback(static_assets(link.clone()));
+    std::fs::remove_file(link).unwrap();
+    let response = app.oneshot(Request::builder().uri("/asset").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 fn percent_decode(s: &str) -> String {

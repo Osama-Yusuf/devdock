@@ -1482,15 +1482,26 @@ const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Librar
 /// Renamed out of the way first: if DevDock stops halfway, the project sees its build folder
 /// gone (one install brings it back), never a half-deleted one that breaks in odd ways
 fn delete(p: &Path) -> std::io::Result<()> {
-    static DELETING: Mutex<()> = Mutex::new(());
-    let _guard = DELETING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(parent) = p.parent() { reclaim_staging(parent); }
-    let tmp = stage_delete(p)?;
-    let remove = || {
-        if tmp.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(&tmp) }
-        else { std::fs::remove_file(&tmp) }
+    delete_with(p, remove_staged)
+}
+
+fn remove_staged(tmp: &Path) -> std::io::Result<()> {
+    if tmp.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(tmp) }
+    else { std::fs::remove_file(tmp) }
+}
+
+fn delete_with(p: &Path, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    // Only the first clean in each parent needs to look for earlier sessions' staging.
+    static CHECKED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    let (tmp, check_parent) = {
+        let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = stage_delete(p)?;
+        let parent = p.parent().filter(|dir| checked.insert(dir.to_path_buf()));
+        (tmp, parent)
     };
-    remove().inspect_err(|_| {
+    if let Some(parent) = check_parent { reclaim_staging(parent); }
+    remove(&tmp).inspect_err(|_| {
         if rename_exclusive(&tmp, p).is_ok() { let _ = xattr::remove(p, STAGING_ATTR); }
     })
 }
@@ -1504,7 +1515,10 @@ fn reclaim_staging(parent: &Path) {
         let name = name.to_string_lossy();
         let Some((original, suffix)) = name.rsplit_once(".devdock-deleting-") else { continue };
         let Some((pid, serial)) = suffix.split_once('-') else { continue };
-        if !original.starts_with('.') || original.len() < 2 || pid.parse::<u32>().is_err() || serial.parse::<u64>().is_err() { continue; }
+        if !original.starts_with('.') || original.len() < 2 || serial.parse::<u64>().is_err() { continue; }
+        let Some(owner) = pid.parse::<i32>().ok().filter(|p| *p > 0) else { continue };
+        // Another DevDock instance can still be removing or rolling back this directory.
+        if unsafe { libc::kill(owner, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) { continue; }
         if entry.file_type().is_ok_and(|t| t.is_dir()) &&
             xattr::get(entry.path(), STAGING_ATTR).ok().flatten().as_deref() == Some(b"1") {
             let _ = std::fs::remove_dir_all(entry.path());

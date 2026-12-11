@@ -887,8 +887,10 @@ fn delete_reclaims_only_tagged_staging() {
     let tagged = stage_delete(&build).unwrap();
     assert!(tagged.file_name().unwrap().to_string_lossy().starts_with(".build.devdock-deleting-"));
     assert_eq!(xattr::get(&tagged, "com.devdock.staging").unwrap().as_deref(), Some(&b"1"[..]));
+    let exited = root.path().join(".build.devdock-deleting-2147483647-1");
+    fs::rename(tagged, &exited).unwrap();
     delete(&target).unwrap();
-    assert!(!tagged.exists());
+    assert!(!exited.exists());
     assert_eq!(fs::read(untagged.join("file")).unwrap(), b"content");
 }
 
@@ -959,4 +961,23 @@ fn round3_legacy_leftover_is_offered_for_manual_clean() {
     assert_eq!(item.title, "Leftover from an interrupted DevDock clean");
     assert!(!item.pick);
     assert!(path.is_dir());
+}
+
+#[test]
+fn parallel_delete_can_finish_while_another_removes_its_tree() {
+    use std::sync::mpsc;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let (done, finished) = mpsc::channel();
+    std::thread::scope(|threads| {
+        delete_with(&first, |staged| {
+            threads.spawn(move || done.send(delete(&second)).unwrap());
+            finished.recv_timeout(Duration::from_secs(3)).expect("second delete blocked").unwrap();
+            assert!(staged.is_dir());
+            remove_staged(staged)
+        }).unwrap();
+    });
 }

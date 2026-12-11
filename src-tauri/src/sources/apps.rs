@@ -343,7 +343,9 @@ impl Apps {
         for row in a["processes"].as_array().into_iter().flatten().filter(|row| row["own"] == true) {
             if let Some(pid) = pid_of(&row["pid"]) {
                 let identity = if pid == main { started } else { row["startedAt"].as_i64() };
-                crate::procs::signal_selected(pid, identity, libc::SIGKILL)?;
+                if let Err(err) = signal_selected(pid, identity, libc::SIGKILL) {
+                    if pid == main || !matches!(err.status, 404 | 410) { return Err(err); }
+                }
             }
         }
         Ok(json!({}))
@@ -449,4 +451,27 @@ mod tests {
         assert!(v.iter().any(|a| a.kind == "app"), "no windowed apps parsed");
         assert!(v.iter().all(|a| a.pid.parse::<i32>().is_ok()));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn force_quit_continues_past_gone_and_unidentifiable_helpers() {
+    use std::process::Command;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let c = crate::state::test_ctx(dir.path());
+    let mut main = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+    let mut helper = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+    let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
+    exited.wait().unwrap();
+    let row = |pid: u32, started: Option<i64>| json!({"pid":pid.to_string(), "startedAt":started, "own":true});
+    let started = |pid: u32| crate::procs::start_time(pid as i32).map(|t| t as i64 * 1000);
+    let app = json!({"pid":main.id().to_string(), "startedAt":started(main.id()), "processes":[
+        row(main.id(), started(main.id())), row(exited.id(), Some(1000)),
+        row(exited.id(), None), row(helper.id(), started(helper.id()))
+    ]});
+    c.sources.apps.last.lock().unwrap().push(app);
+    c.sources.apps.force_quit(&c, decode(&json!({"pid":main.id()})).unwrap()).await.unwrap();
+    assert_eq!(main.wait().unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(helper.wait().unwrap().signal(), Some(libc::SIGKILL));
 }

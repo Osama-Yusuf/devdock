@@ -80,8 +80,19 @@ async fn activate_rex(execute: impl AsyncFn(&str, &[&str], std::time::Duration) 
 }
 
 async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<RexTab> {
-    let bin = block.and_then(|_| Mux::Rex.bin());
-    show_rex(s, block, bin.as_deref(), run).await
+    let bin = Mux::Rex.bin();
+    // A whole session (Sessions' Show in Rex): its active tab and pane, as the server has them.
+    let active = match (block, &bin) {
+        (None, Some(bin)) => active_block(&run(bin, &["session", "inspect", &s.id, "--json", "--autostart=false"], secs(3)).await.stdout),
+        _ => None,
+    };
+    show_rex(s, block.or(active.as_deref()), bin.as_deref(), run).await
+}
+
+fn active_block(inspect: &str) -> Option<String> {
+    let d: Value = serde_json::from_str(inspect).ok()?;
+    let w = d["windows"].as_array()?.iter().find(|w| w["window_id"] == d["active_window_id"])?;
+    Some(w["focused_block_id"].as_str()?.to_owned())
 }
 
 // The Rex.app on this Mac: a connected app client on the local unix socket. Remote apps
@@ -98,10 +109,10 @@ fn local_rex_app(clients: &str) -> Option<String> {
 enum RexTab { Selected, RemoteControlOff, Unknown }
 
 // Rex.app's refusal reads "... is not accepting actions. Turn on Remote Control in its Settings
-// under General." A connected app that never answers is the same setting, seen from outside.
+// under General." Only that text: a timeout could be anything, and wrong advice is worse than none.
 fn remote_control_off(stderr: &str) -> bool {
     let e = stderr.to_lowercase();
-    ["not accepting actions", "remote control", "timed out", "deadline exceeded", "timeout"].iter().any(|k| e.contains(k))
+    e.contains("not accepting actions") || e.contains("remote control")
 }
 
 async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<RexTab> {
@@ -452,6 +463,14 @@ mod tests {
         assert_eq!(herdr_viewer_id("build", false, sessions.iter()), None);
     }
 
+    #[test]
+    fn rex_session_show_uses_its_active_pane() {
+        let inspect = json!({"session_id": "session:s", "active_window_id": "window:2", "windows": [
+            {"window_id": "window:1", "focused_block_id": "block:1"}, {"window_id": "window:2", "focused_block_id": "block:2"}]}).to_string();
+        assert_eq!(active_block(&inspect).as_deref(), Some("block:2"));
+        assert_eq!(active_block(""), None);
+    }
+
     #[tokio::test]
     async fn rex_jump_selects_tab_then_activates_rex() {
         let sid = "session:01a23081-c06f-72c3-a19b-e4e20fd47af1";
@@ -501,8 +520,7 @@ mod tests {
         }
         // refusal or a silent app: flag it; anything else is not about Remote Control
         assert!(remote_control_off("Rex.app is NOT accepting actions."));
-        assert!(remote_control_off("timed out"));
-        for other in ["", "unknown client", "connection refused"] { assert!(!remote_control_off(other)); }
+        for other in ["", "timed out", "unknown client", "connection refused"] { assert!(!remote_control_off(other)); }
         let two = json!({"clients": [{"client_id": "a", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"},
             {"client_id": "b", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"}]}).to_string();
         assert_eq!(local_rex_app(&two), None);

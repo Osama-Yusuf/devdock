@@ -1307,7 +1307,8 @@
         runtimes,
         showOtherProcesses: $('showOther').checked,
         notifications: notifs,
-        rexHintOff: !$('rexHintToggle').checked,
+        // live value unless this toggle changed: a "Don't show again" since the modal opened stays
+        rexHintOff: what?.target?.id === 'rexHintToggle' ? !$('rexHintToggle').checked : !!currentSettings.rexHintOff,
         groupingDepth: newDepth,
         showHistory: $('showHistoryToggle').checked,
         showExport: $('showExportToggle').checked,

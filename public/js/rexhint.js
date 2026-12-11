@@ -7,7 +7,6 @@
       if (shown || settings?.rexHintOff || result?.tab !== false || result.reason !== 'remote-control') return false;
       return (shown = true);
     },
-    reset() { shown = false; }, // tests
     show(save) {
       const t = document.createElement('div');
       t.className = 'toast toast-info rex-hint';

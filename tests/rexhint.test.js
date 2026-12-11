@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const RexHint = require('../public/js/rexhint.js');
+const fresh = () => { delete require.cache[require.resolve('../public/js/rexhint.js')]; return require('../public/js/rexhint.js'); };
 
 const refused = { tab: false, reason: 'remote-control' };
 
 test('rex hint: only for the Remote Control refusal, once per launch', () => {
-  RexHint.reset();
+  const RexHint = fresh();
   assert.equal(RexHint.take({}, {}), false);
   assert.equal(RexHint.take({ here: true }, {}), false);
   assert.equal(RexHint.take({ tab: false, reason: 'other' }, {}), false);
@@ -15,7 +15,7 @@ test('rex hint: only for the Remote Control refusal, once per launch', () => {
 });
 
 test('rex hint: "Don\'t show again" setting silences it', () => {
-  RexHint.reset();
+  const RexHint = fresh();
   assert.equal(RexHint.take(refused, { rexHintOff: true }), false);
   assert.equal(RexHint.take(refused, { rexHintOff: false }), true);
 });

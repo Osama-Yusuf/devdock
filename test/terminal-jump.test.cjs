@@ -7,15 +7,20 @@ const { runInNewContext } = require('node:vm');
 function loadView(name, data) {
   const nodes = {};
   const views = {};
+  const rows = new Map();
   const file = join(__dirname, '../public/js/views', name + '.js');
   runInNewContext(readFileSync(file, 'utf8'), {
-    DevDockViews: views, DevDock: { sourceData: { [name]: data } },
+    DevDockViews: views, DevDock: { tab: name, sourceData: { [name]: data } },
+    Live: { regions: () => ({
+      list(entries) { rows.clear(); for (const [key, html] of entries) rows.set(key, html); return ''; },
+      render(node, shell) { node.html = shell; },
+    }) },
     document: { getElementById: id => (nodes[id] ||= {}) },
     searchInput: { value: '' }, esc: String, setViewResult() {},
     branchChip: () => '', agentStateHTML: () => '',
     DevDockPatterns: { find: () => [], filter: (_, rows) => rows },
   });
-  return { view: views[name], nodes };
+  return { view: views[name], rows };
 }
 
 test('Jump needs an app or a supported session with an ID', () => {
@@ -34,11 +39,11 @@ test('Jump needs an app or a supported session with an ID', () => {
 test('Show in terminal is offered only for an attached viewer', () => {
   const session = { key: 'herdr:t1', name: 'work', mux: 'herdr', state: 'running',
     canOpen: true, canShow: true, agents: [], ports: [] };
-  const { view, nodes } = loadView('sessions', { sessions: [session], muxes: [] });
+  const { view, rows } = loadView('sessions', { sessions: [session], muxes: [] });
   for (const attached of [true, false, null]) {
     session.attached = attached;
     view.render();
-    assert.equal(nodes.sessionsView.html.includes('Show in terminal'), attached === true);
-    assert.match(nodes.sessionsView.html, /Open here/);
+    assert.equal(rows.get(session.key).includes('Show in terminal'), attached === true);
+    assert.match(rows.get(session.key), /Open here/);
   }
 });

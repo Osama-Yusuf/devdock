@@ -159,7 +159,7 @@
     const sc = s.scan || {}, b = el.querySelector('b'), k = el.querySelector('span');
     if (sc.at > 0 || s.clean > 0) {
       // all Storage found (its Clean list, shared bytes out), with the pre-picked safe part beside it
-      const found = s.found ?? s.clean;
+      const found = s.found ?? s.clean ?? 0;
       countTo(b, found, fmtBytes);
       el.classList.add('ob-ready');
       k.textContent = !found ? 'nothing to clean right now' : sc.running ? 'you could free · checking again…'

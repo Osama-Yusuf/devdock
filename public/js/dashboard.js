@@ -13,7 +13,6 @@
     let healthMap = {};
     let runtimeDefs = {};
     let currentSettings = {};
-    let ws = null;
     let groupingDepth = 1;
 
     // View state survives refresh (per-window convenience, so localStorage)
@@ -175,10 +174,16 @@
       else showToast(d?.error || 'Failed to open editor', 'warn');
     }
 
+    const connection = createDashboardConnection({
+      onPorts: data => handlePortsData(data, true),
+      onTerminal: data => handleTermMessage(data),
+      onUpdate: data => showUpdate(data),
+    });
+    var { connectWebSocket, handleSourceData } = connection;
     var { openSession, attachTmux, handleTermMessage } = createDashboardTerminal({
       getSettings: () => currentSettings,
-      isConnected: () => ws?.readyState === 1,
-      send: message => ws.send(JSON.stringify(message)),
+      isConnected: connection.isConnected,
+      send: connection.send,
     });
 
     // ── Logs ──────────────────────────────────────────────────────────
@@ -1046,34 +1051,6 @@
       }
     }
 
-    function connectWebSocket() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${location.host}`);
-      ws.onopen = () => { $('offlineBadge').style.display = 'none'; };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'ports') handlePortsData(data, true);
-          if (data.type === 'source') handleSourceData(data);
-          if (data.type?.startsWith('term-')) handleTermMessage(data);
-          if (data.type === 'update') showUpdate(data);
-          if (data.type === 'reaped') {
-            const ports = data.reaped.map(r => ':' + r.port).join(', ');
-            notify('Idle servers stopped', `Auto-killed ${data.reaped.length}: ${ports}`);
-          }
-        } catch {}
-      };
-
-      ws.onclose = () => {
-        $('offlineBadge').style.display = '';
-        // Reconnect after 2s
-        setTimeout(connectWebSocket, 2000);
-      };
-
-      ws.onerror = () => ws.close();
-    }
-
     // ── Settings modal ───────────────────────────────────────────────
     async function openSettings() {
       const [sRes, rRes] = await Promise.all([fetch('/api/settings'), fetch('/api/runtimes')]);
@@ -1576,13 +1553,6 @@
         return [{ label: `Kill ${pids.length}`, danger: true, run: () => killPids(items.map(i => i.raw), `Kill ${pids.length} process${pids.length > 1 ? 'es' : ''}?`) }];
       },
     };
-    function handleSourceData(m) {
-      DevDock.sourceData[m.id] = m.data;
-      // k8s data belongs to the Containers tab's Kubernetes mode
-      if (m.id === DevDock.tab || m.id === 'k8s' && DevDock.tab === 'containers' && DevDockViews.containers?.k8sMode()) renderActiveView(true);
-      document.dispatchEvent(new CustomEvent('devdock:source', { detail: m.id }));
-    }
-
     // ── Event listeners ──────────────────────────────────────────────
     function updateClearBtn() {
       clearBtn.style.display = (searchInput.value || (DevDock.tab === 'servers' && runtimeFilter.value !== 'all')) ? '' : 'none';

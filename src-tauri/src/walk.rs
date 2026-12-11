@@ -188,15 +188,20 @@ struct Shared {
 /// Walk `root`, staying on its volume and leaving out `skip` (absolute paths)
 pub fn walk(root: &str, skip: &[String], prog: &Progress) -> Tree {
     // reading is bound by the SSD: past ~12 threads they only wait on each other in the kernel
-    walk_with(root, skip, prog, threads(), false)
+    walk_with(root, skip, &[], prog, threads(), false)
 }
 
-/// A walk of part of the disk: a clone's partners may be outside it, so none counts as freed here
-pub fn walk_partial(root: &str, prog: &Progress) -> Tree { walk_with(root, &[], prog, threads(), true) }
+/// `walk`, with folders in `open` (absolute paths) itemized though their name would fold them,
+/// each folder inside them folded instead
+pub fn walk_open(root: &str, skip: &[String], open: &[String], prog: &Progress) -> Tree { walk_with(root, skip, open, prog, threads(), false) }
+
+/// A walk of part of the disk on at most `n` threads: a clone's partners may be outside it,
+/// so none counts as freed here
+pub fn walk_partial(root: &str, prog: &Progress, n: usize) -> Tree { walk_with(root, &[], &[], prog, n.min(threads()), true) }
 
 fn threads() -> usize { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12) }
 
-fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize, partial: bool) -> Tree {
+fn walk_with(root: &str, skip: &[String], open: &[String], prog: &Progress, n: usize, partial: bool) -> Tree {
     let dev = std::fs::metadata(root).map(|m| std::os::unix::fs::MetadataExt::dev(&m) as i32).unwrap_or(0);
     let sh = Shared {
         nodes: Mutex::new(vec![Node::default()]),
@@ -206,8 +211,9 @@ fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize, partial: bo
         denied: Mutex::default(),
     };
     let skip: HashSet<&str> = skip.iter().map(|s| s.as_str()).collect();
+    let open: HashSet<&str> = open.iter().map(|s| s.as_str()).collect();
     std::thread::scope(|s| {
-        for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, prog)); }
+        for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, &open, prog)); }
     });
     let mut nodes = sh.nodes.into_inner().unwrap();
     place_shared(&mut nodes, sh.shared.into_inner().unwrap(), partial);
@@ -223,7 +229,7 @@ fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize, partial: bo
     Tree { nodes, show: root.trim_end_matches('/').to_string(), denied: Some(sh.denied.into_inner().unwrap()) }
 }
 
-fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
+fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, itemize: &HashSet<&str>, prog: &Progress) {
     let mut buf = vec![0u8; 256 << 10];
     loop {
         let (id, path, folded) = {
@@ -260,9 +266,7 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
                         let skipped = open && skip.contains(full.as_str());
                         if skipped { sh.denied.lock().unwrap().push(Denied { path: full.clone(), estimate: 0 }); }
                         let closed = !open || skipped;
-                        // ~/.gradle is Gradle's own cache, not a project's: open, so storage.rs finds
-                        // ~/.gradle/caches, with each folder in it one node
-                        let fold = if path.ends_with(gradle()) { true } else { fold(&name) && !full.ends_with(gradle()) };
+                        let fold = if itemize.contains(path.trim_end_matches('/')) { true } else { fold(&name) && !itemize.contains(full.as_str()) };
                         nodes.push(Node { name: name.into(), parent: id, mtime, closed, folded: fold, ..Default::default() });
                         nodes[id as usize].kids.push(child);
                         if !closed { more.push((child, full, fold)); }
@@ -439,11 +443,6 @@ fn place_shared(nodes: &mut [Node], mut s: Names, partial: bool) {
 
 /// Folders with thousands of small parts that nobody browses: sized whole, not itemized,
 /// which keeps the map to a fraction of the folders on a developer's disk
-fn gradle() -> &'static str {
-    static G: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    G.get_or_init(|| format!("{}/.gradle", crate::util::home().to_string_lossy()))
-}
-
 fn fold(name: &str) -> bool {
     matches!(name, "node_modules" | ".git" | ".venv" | "venv" | "__pycache__" | ".next" | ".nuxt" | ".turbo" | ".gradle" | "Pods" | ".build" | "site-packages")
         || [".app", ".framework", ".xcarchive", ".simruntime", ".photoslibrary", ".bundle", ".plugin"].iter().any(|e| name.ends_with(e))
@@ -711,10 +710,10 @@ mod links {
             ["c", "a", "b/deep"].iter().all(|d| std::process::Command::new("cp").arg("-c").arg(&src).arg(r.join(format!("{d}/c{i}"))).status().is_ok_and(|s| s.success()))
         });
         let root = r.to_string_lossy().into_owned();
-        let first = walk_with(&root, &[], &Progress::default(), 1, false);
+        let first = walk_with(&root, &[], &[], &Progress::default(), 1, false);
         let want = sizes(&first);
         for n in [1, 2, 8, 12, 1, 12] {
-            assert_eq!(sizes(&walk_with(&root, &[], &Progress::default(), n, false)), want, "{n} threads");
+            assert_eq!(sizes(&walk_with(&root, &[], &[], &Progress::default(), n, false)), want, "{n} threads");
         }
         let n = |p: &str| &first.nodes[first.find(&format!("{root}/{p}")).unwrap() as usize];
         let own = |p: &str| { let x = n(p); x.size - x.kids.iter().map(|k| first.nodes[*k as usize].size).sum::<u64>() };
@@ -739,9 +738,14 @@ mod links {
         let all = 8 * 8192 * 4 + 8 * (2 << 20) + (7 << 20) + if cloned { 10 * (2 << 20) } else { 0 };
         assert!((all..all + (1 << 20)).contains(&first.nodes[0].size), "{} vs {all}", first.nodes[0].size);
         if cloned { assert_eq!(n("a").files, 10, "a clone is still a file in its own folder"); }
+        // a folder named to fold, itemized when asked, each folder in it folded instead
+        fs::create_dir_all(r.join("solo/.gradle/caches/x")).unwrap();
+        let g = walk_open(&root, &[], &[format!("{root}/solo/.gradle")], &Progress::default());
+        let caches = &g.nodes[g.find(&format!("{root}/solo/.gradle/caches")).unwrap() as usize];
+        assert!(caches.folded && caches.kids.is_empty());
         // a partial walk (storage.rs quick_look) can't see a clone's partners elsewhere: none freed
         if cloned {
-            let p = walk_partial(&format!("{root}/c"), &Progress::default());
+            let p = walk_partial(&format!("{root}/c"), &Progress::default(), 2);
             assert!(p.nodes[0].shared >= 10 * (2 << 20), "{}", p.nodes[0].shared);
         }
     }

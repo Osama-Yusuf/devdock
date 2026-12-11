@@ -22,6 +22,8 @@ const DAY: i64 = 86_400_000;
 /// a project folder untouched this long has build folders worth offering
 const STALE: i64 = 30 * DAY;
 const MIN_ITEM: u64 = 20 << 20;
+/// the quick look's walker threads, so the full scan beside it keeps most of the disk
+const QUICK_THREADS: usize = 2;
 const LOG: &str = "storage-log.jsonl";
 /// the last scan, so a restart opens on it instead of an empty map
 const MAP: &str = "storage-map.bin";
@@ -107,7 +109,7 @@ pub struct Storage {
     vprog: Arc<Progress>,
     /// onboarding's quick look: running, what it found so far (it counts up), and the one look
     /// that may write here: a newer one stops the old, whose late results go nowhere
-    quick: Mutex<(bool, u64, Arc<Progress>)>,
+    quick: Mutex<Quick>,
     /// the mounted disks, listed at most every 30s
     /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
     vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
@@ -133,6 +135,10 @@ struct St {
     parts: Option<(i64, Value)>,
     restored: bool,
 }
+
+/// Onboarding's quick look (Storage::quick_look)
+#[derive(Default)]
+struct Quick { running: bool, found: u64, prog: Arc<Progress> }
 
 /// One thing the Clean list offers
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +203,7 @@ impl Storage {
             parts["other"] = other.into();
         }
         self.vol_let_go(now_ms() - 5 * 60_000);
-        let quick = { let q = self.quick.lock().unwrap(); json!({ "running": q.0, "found": q.1 }) };
+        let quick = { let q = self.quick.lock().unwrap(); json!({ "running": q.running, "found": q.found }) };
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
         let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
@@ -218,7 +224,7 @@ impl Storage {
         }))
     }
 
-    pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running || self.quick.lock().unwrap().0 }
+    pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running || self.quick.lock().unwrap().running }
 
     /// The mounted disks, listed at most every 30s and only when the page asks
     async fn volumes(&self, fresh: bool) -> Vec<Value> {
@@ -319,7 +325,7 @@ impl Storage {
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
                 self.prog.stop.store(true, Ordering::Relaxed);
-                self.quick.lock().unwrap().2.stop.store(true, Ordering::Relaxed);
+                self.quick.lock().unwrap().prog.stop.store(true, Ordering::Relaxed);
                 self.scan_stopped.notify_waiters();
                 Ok(json!({}))
             }
@@ -588,15 +594,16 @@ impl Storage {
     /// the full scan finds there: "at least". Read-only, like the scan.
     fn quick_look(&self, c: &'static Ctx) {
         let prog = Arc::new(Progress::default());
-        { let mut q = self.quick.lock().unwrap(); q.2.stop.store(true, Ordering::Relaxed); *q = (true, 0, prog.clone()); }
+        { let mut q = self.quick.lock().unwrap(); q.prog.stop.store(true, Ordering::Relaxed); *q = Quick { running: true, found: 0, prog: prog.clone() }; }
         tokio::spawn(async move {
             let me = &c.sources.storage;
             // still the current look, not stopped: only then does it publish
-            let live = || { let q = me.quick.lock().unwrap(); Arc::ptr_eq(&q.2, &prog) && !prog.stop.load(Ordering::Relaxed) };
-            let set = |running: bool, total: u64| { let mut q = me.quick.lock().unwrap(); if Arc::ptr_eq(&q.2, &prog) { (q.0, q.1) = (running, total); } c.sources.poke("storage"); };
+            let live = || { let q = me.quick.lock().unwrap(); Arc::ptr_eq(&q.prog, &prog) && !prog.stop.load(Ordering::Relaxed) };
+            let set = |running: bool, total: u64| { let mut q = me.quick.lock().unwrap(); if Arc::ptr_eq(&q.prog, &prog) { (q.running, q.found) = (running, total); } c.sources.poke("storage"); };
             let h = home().to_string_lossy().into_owned();
             let hdev = std::fs::metadata(&h).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok();
-            let mut dock = Some(tokio::spawn(docker()));
+            // tests: no docker from outside the fixture
+            let mut dock = (!cfg!(test)).then(|| tokio::spawn(docker()));
             // the package caches first (a number in a second or two), Xcode last before projects (simctl is slow)
             let mut roots: Vec<String> = CACHES.iter().map(|x| format!("{h}/{}", x.1)).filter(|p| !p.starts_with(&format!("{h}/Library/Caches/"))).collect();
             roots.extend([format!("{h}/Library/Caches"), format!("{h}/Library/Developer")]);
@@ -608,9 +615,13 @@ impl Storage {
                 if dock.as_ref().is_some_and(|d| d.is_finished()) { total += docker_freed(dock.take().unwrap().await.unwrap_or_default()); }
                 if !quick_root(&root, hdev, &h, &mut seen) { continue; }
                 let (r, p) = (root.clone(), prog.clone());
-                let Ok(t) = tokio::task::spawn_blocking(move || walk::walk_partial(&r, &p)).await else { continue };
+                let Ok(t) = tokio::task::spawn_blocking(move || walk::walk_partial(&r, &p, QUICK_THREADS)).await else { continue };
                 let mut items = findings(&t, &h, now_ms(), &[], |b| find_bin(b).is_some());
-                if root.ends_with("/Library/Developer") { let (d, s) = tokio::join!(derived_data(&t, &h), simulators(&t, &h)); items.extend(d); items.extend(s); }
+                if root.ends_with("/Library/Developer") {
+                    // Stop drops simctl (kill_on_drop) and ends the walk in sims_free
+                    let gone = async { while !prog.stop.load(Ordering::Relaxed) { tokio::time::sleep(Duration::from_millis(100)).await; } };
+                    tokio::select! { (d, s) = async { tokio::join!(derived_data(&t, &h), simulators(&t, &h, prog.clone())) } => { items.extend(d); items.extend(s); }, _ = gone => break }
+                }
                 if !live() { break; }
                 settle(&mut items);
                 // links and clones that may have names outside this walk count at its top (walk_partial):
@@ -628,7 +639,9 @@ impl Storage {
         // Restore may still be rebuilding the clean list. Only the tree is needed here.
         let previous = self.st.lock().unwrap().tree.clone();
         let previous = previous.or_else(|| Tree::load(&data.join(MAP)).map(|(t, _)| Arc::new(t)));
-        let mut tree = walk::walk(root, skip, &self.prog);
+        // ~/.gradle is Gradle's own cache, not a project's .gradle: itemized, so ~/.gradle/caches is listed
+        let open = [format!("{}{}/.gradle", if root == DATA { DATA } else { "" }, home().to_string_lossy())];
+        let mut tree = walk::walk_open(root, skip, &open, &self.prog);
         if root == DATA { tree.show.clear(); }
         if let Some(old) = previous { hidden::estimate_folders(&mut tree, &old); }
         tree
@@ -648,6 +661,8 @@ impl Storage {
         let skipped = tree.as_ref().and_then(|t| t.denied.as_ref()).map(|paths| Skipped::from_paths(paths, &home()));
         let mut st = self.st.lock().unwrap();
         st.running = false;
+        // the full list is out: onboarding reads it now, the quick look has nothing to add
+        { let mut q = self.quick.lock().unwrap(); q.prog.stop.store(true, Ordering::Relaxed); q.running = false; }
         st.disk = None;
         if let (Some(t), Some((_lock, snaps))) = (tree, evidence) {
             if !self.prog.stop.load(Ordering::Relaxed) {
@@ -1029,7 +1044,7 @@ impl Storage {
     async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();
         // independent lookups (apps, plutil, simctl, docker): side by side, then in the same order as before
-        let (running, derived, sims, dock) = tokio::join!(running(c), derived_data(t, &h), simulators(t, &h), docker());
+        let (running, derived, sims, dock) = tokio::join!(running(c), derived_data(t, &h), simulators(t, &h, Arc::new(Progress::default())), docker());
         let mut items = findings(t, &h, now, &running, |b| find_bin(b).is_some());
         items.extend(derived);
         items.extend(sims);
@@ -1308,13 +1323,13 @@ async fn derived_data(t: &Tree, h: &str) -> Vec<Item> {
 }
 
 /// Simulators Xcode no longer has a runtime for
-async fn simulators(t: &Tree, h: &str) -> Vec<Item> {
+async fn simulators(t: &Tree, h: &str, prog: Arc<Progress>) -> Vec<Item> {
     if find_bin("xcrun").is_none() || !Path::new(&format!("{h}/Library/Developer/CoreSimulator/Devices")).exists() { return vec![]; }
     let o = run("/usr/bin/xcrun", &["simctl", "list", "devices", "unavailable", "-j"], Duration::from_secs(20)).await;
     let v: Value = serde_json::from_str(&o.stdout).unwrap_or_default();
     let udids: Vec<String> = v["devices"].as_object().map(|m| m.values().flat_map(|a| a.as_array().cloned().unwrap_or_default()).filter_map(|d| d["udid"].as_str().map(String::from)).collect()).unwrap_or_default();
     if udids.is_empty() { return vec![]; }
-    let (size, shared) = sims_free(t, h, &udids).await;
+    let (size, shared) = sims_free(t, h, &udids, prog).await;
     vec![Item {
         id: "xcode:unavailable".into(), group: "xcode", title: format!("{} simulators with no runtime", udids.len()), path: None, size, shared,
         how: How::Command(vec!["xcrun".into(), "simctl".into(), "delete".into(), "unavailable".into()]),
@@ -1325,12 +1340,12 @@ async fn simulators(t: &Tree, h: &str) -> Vec<Item> {
 /// What deleting these devices together frees, and what they hold beyond that. One device's
 /// `size` misses blocks shared only with another one going too, and adding up their `shared`
 /// counts a block once per device: so the devices are walked again as one, the rest left out.
-async fn sims_free(t: &Tree, h: &str, udids: &[String]) -> (u64, u64) {
+async fn sims_free(t: &Tree, h: &str, udids: &[String], prog: Arc<Progress>) -> (u64, u64) {
     let base = format!("{h}/Library/Developer/CoreSimulator/Devices");
     let Some(bi) = t.find(&base) else { return (0, 0) };
     let skip: Vec<String> = t.nodes[bi as usize].kids.iter().map(|k| &*t.nodes[*k as usize].name).filter(|n| !udids.iter().any(|u| u == n)).map(|n| format!("{base}/{n}")).collect();
     let mine: Vec<String> = udids.iter().map(|u| format!("{base}/{u}")).collect();
-    let Ok(w) = tokio::task::spawn_blocking(move || walk::walk(&base, &skip, &Progress::default())).await else { return (0, 0) };
+    let Ok(w) = tokio::task::spawn_blocking(move || walk::walk(&base, &skip, &prog)).await else { return (0, 0) };
     // all they hold: each device's own, plus what's shared between them (counted at the top);
     // of that, hard links with names elsewhere aren't freed (the top's `shared`)
     let held = mine.iter().filter_map(|p| w.find(p)).map(|i| w.nodes[i as usize].size).sum::<u64>() + w.nodes[0].pooled;
@@ -1840,7 +1855,7 @@ mod tests {
         fs::hard_link(d.join("OLD2/data/kept"), d.join("KEEP/data/kept")).unwrap();
         let tree = walk::walk(&t.to_string_lossy(), &[], &Progress::default());
         let hs = h.to_string_lossy().into_owned();
-        let (frees, shared) = sims_free(&tree, &hs, &["OLD1".into(), "OLD2".into()]).await;
+        let (frees, shared) = sims_free(&tree, &hs, &["OLD1".into(), "OLD2".into()], Default::default()).await;
         let near = |x: u64, want: u64| (want..want + 64 * 1024).contains(&x);
         assert!(near(frees, 8 * mb), "own + the pair both hold: {frees}");
         assert!(near(shared, 7 * mb), "kept by a device that stays: {shared}");

@@ -822,7 +822,7 @@ async fn quick_look_restarted_runs_once_and_skips_symlinks() {
     let (mut seen, mut last) = (vec![], 0);
     timeout(Duration::from_secs(20), async {
         loop {
-            let (running, n, _) = s.quick.lock().unwrap().clone();
+            let (running, n) = { let q = s.quick.lock().unwrap(); (q.running, q.found) };
             assert!(n >= last, "the number only grows: {last} then {n}");
             last = n;
             seen.push(running);
@@ -831,8 +831,7 @@ async fn quick_look_restarted_runs_once_and_skips_symlinks() {
         }
     }).await.unwrap();
     sleep(Duration::from_millis(300)).await; // a stale look, if any, would write now
-    let (running, n, _) = s.quick.lock().unwrap().clone();
+    let (running, n) = { let q = s.quick.lock().unwrap(); (q.running, q.found) };
     assert!(!running);
-    let n = n - docker_freed(docker().await); // a docker found outside the fixture PATH adds its own
     assert!((25 << 20..26 << 20).contains(&n), "the cache once, not again through ~/code: {n}");
 }

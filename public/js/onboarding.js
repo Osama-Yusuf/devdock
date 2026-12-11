@@ -168,14 +168,10 @@
       // storage.rs quick_look: the Clean rules over just caches, Xcode and project folders, in
       // a second or two; a floor on what the full scan finds, so "at least"
       const q = s.quick || {};
-      if (q.found > 0) {
-        countTo(b, q.found, fmtBytes);
-        el.classList.add('ob-ready');
-        k.textContent = q.running ? 'at least, you could free · still looking' : 'at least, you could free · the full scan goes on in Storage';
-      } else { // nothing quick (yet, or skipped): the full scan's own progress
-        countTo(b, sc.bytes || 0, fmtBytes);
-        k.textContent = 'checked so far · read-only, then what you could free';
-      }
+      // only what can be freed goes in the big slot, so it never jumps down; bytes read stay small
+      if (q.found > 0) { countTo(b, q.found, fmtBytes); el.classList.add('ob-ready'); } else say(b, '—');
+      k.textContent = q.found > 0 ? `at least, you could free${q.running ? ' · still looking' : ''}`
+        : `you could free · ${fmtBytes(sc.bytes || 0)} checked so far, read-only`;
     } else if (s.demo || !fresh || !picked.has('storage')) {
       say(b, '—');
       k.textContent = picked.has('storage') ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';

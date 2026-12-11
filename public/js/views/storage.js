@@ -510,7 +510,7 @@
         </div>
         <div class="st-side">
           <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
-            <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go"><span id="stFound"></span>Review <i>→</i></span>
+            <span class="st-reclaim-k">${I.spark} <span id="stReclaimK">Safe to clean</span></span><b id="stReclaimN"></b><span class="st-reclaim-go"><span id="stFound"></span>Review <i>→</i></span>
           </button>
           <button class="st-freed" id="stFreed" data-act="freed" hidden></button>
         </div>
@@ -872,9 +872,11 @@
     }
     const rc = view.querySelector('#stReclaim');
     rc.hidden = !s.clean && !s.found;
-    // the whole Clean list, so onboarding's "you could free" adds up here
-    view.querySelector('#stFound').textContent = s.found > s.clean ? `of ${fmtBytes(s.found)} found · ` : '';
-    countTo(view.querySelector('#stReclaimN'), s.clean || 0, big);
+    // the whole Clean list, so onboarding's "you could free" adds up here; nothing picked: just that
+    const none = !s.clean;
+    view.querySelector('#stReclaimK').textContent = none ? 'Found' : 'Safe to clean';
+    view.querySelector('#stFound').textContent = !none && s.found > s.clean ? `of ${fmtBytes(s.found)} found · ` : '';
+    countTo(view.querySelector('#stReclaimN'), (none ? s.found : s.clean) || 0, big);
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     // every scan gets the radar; a rescan shows it over the old map, dimmed

@@ -67,8 +67,16 @@ fn checked(out: Out, message: &str) -> ApiResult<()> {
 
 async fn show_app(host: &str, exact: bool, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
     if exact { return Ok(()); }
-    let name = if host == "Rex Server" { "Rex" } else { host };
-    checked(execute("/usr/bin/open", &["-a", name], secs(10)).await, "Could not show the terminal app")
+    if matches!(host, "Rex" | "Rex Server") { return activate_rex(execute).await; }
+    checked(execute("/usr/bin/open", &["-a", host], secs(10)).await, "Could not show the terminal app")
+}
+
+const REX_APP: &str = "com.superlogical.rex";
+
+// By bundle id first: "Rex" also names the server's helper app.
+async fn activate_rex(execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
+    if execute("/usr/bin/open", &["-b", REX_APP], secs(10)).await.code == 0 { return Ok(()); }
+    checked(execute("/usr/bin/open", &["-a", "Rex"], secs(10)).await, "Could not show Rex")
 }
 
 async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
@@ -76,20 +84,47 @@ async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
     show_rex(s, block, bin.as_deref(), run).await
 }
 
+// The Rex.app on this Mac: a connected app client on the local unix socket. Remote apps
+// connect over the network, so their success would say nothing about the screen in front of the user.
+fn local_rex_app(clients: &str) -> Option<String> {
+    let d: Value = serde_json::from_str(clients).ok()?;
+    let mut apps = d["clients"].as_array()?.iter().filter(|c| c["info"]["kind"] == "app" && c["info"]["platform"] == "macos"
+        && c["principal"]["transport"] == "unix" && c["connection_state"] == "connected");
+    let one = apps.next()?["client_id"].as_str()?.to_owned();
+    apps.next().is_none().then_some(one)
+}
+
 async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
     let id = &s.id;
     let pane = block.and_then(|block| s.rex_windows.get_key_value(block));
+    let mut selected = false;
     if let (Some(bin), Some((block, window))) = (bin, pane) {
         let tab = execute(bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await;
         if tab.code == 0 {
-            execute(bin, &["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block], secs(10)).await;
+            // A failed pane focus still leaves the right tab worth selecting.
+            let pane_args = ["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block];
+            let (_, clients) = tokio::join!(execute(bin, &pane_args, secs(10)),
+                execute(bin, &["client", "ls", "--json", "--autostart=false"], secs(3)));
+            // The app keeps its own selected tab, so server focus alone leaves it where it was.
+            // Only this client action picks the tab, and it needs Rex's Remote Control setting.
+            let app = (clients.code == 0).then(|| local_rex_app(&clients.stdout)).flatten();
+            // With Remote Control off this costs up to 1.5s per jump.
+            if let Some(app) = app {
+                let (session, window) = (format!("session_id={id}"), format!("window_id={window}"));
+                selected = execute(bin, &["-C", &app, "do", "--autostart=false", "--timeout=1.5s", "session.select", &session, &window], secs(3)).await.code == 0;
+            }
         }
     }
-    // The CLI updates the server layout. 'show' also selects the session in the local Mac app and raises it.
-    let shown = execute("/usr/bin/osascript", &["-e", "on run argv",
-        "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
-        "-e", "end run", id], secs(10)).await.code == 0;
-    show_app("Rex", shown, execute).await
+    // 'show' brings the session's window forward (unminimized), on the tab the app last showed:
+    // the one just selected, if session.select worked.
+    let script = format!("tell application id \"{REX_APP}\" to show (first session whose id ends with (\"/\" & item 1 of argv))");
+    let shown = execute("/usr/bin/osascript", &["-e", "on run argv", "-e", &script, "-e", "end run", id], secs(10)).await.code == 0;
+    // Rex raising itself from an Apple event loses to DevDock under macOS cooperative
+    // activation and lands second in the window order, so activate it from here every time.
+    match activate_rex(execute).await {
+        Err(e) if selected || shown => { eprintln!("rex jump: session on screen, activation failed: {e:?}"); Ok(()) }
+        r => r,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -406,29 +441,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rex_shows_session_after_tab_or_block_focus_fails() {
-        let s = Raw { id: "session:s".into(), rex_windows: [("b".into(), "w".into())].into(), ..Default::default() };
-        for (tab, block) in [(1, 0), (0, 1)] {
-            for (show, activate) in [(0, 1), (1, 0), (1, 1)] {
-                let result = show_rex(&s, Some("b"), Some("rex"), async |file, args, _| {
-                    let code = match file {
-                        "rex" if args[0] == "focus" => tab,
-                        "rex" if args[0] == "block" && tab == 0 => block,
-                        "/usr/bin/osascript" => {
-                            assert_eq!(args.last(), Some(&"session:s"));
-                            show
-                        }
-                        "/usr/bin/open" if show != 0 => {
-                            assert_eq!(args, ["-a", "Rex"]);
-                            activate
-                        }
-                        _ => panic!("unexpected command"),
-                    };
-                    Out { code, ..Default::default() }
-                }).await;
-                assert_eq!(result.is_ok(), show == 0 || activate == 0);
-            }
+    async fn rex_jump_selects_tab_then_activates_rex() {
+        let sid = "session:01a23081-c06f-72c3-a19b-e4e20fd47af1";
+        let s = Raw { id: sid.into(), rex_windows: [("block:b".into(), "window:w".into())].into(), ..Default::default() };
+        let app = |id: &str, transport: &str| json!({"client_id": id, "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": transport}, "connection_state": "connected"});
+        let local = json!({"clients": [app("client:remote", "tcp"), {"client_id": "client:cli", "principal": {"transport": "unix"}}, app("client:mac", "unix"), {"client_id": "client:gone", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "disconnected"}]}).to_string();
+        // (focus, block, do, show, open -b, open -a) exit codes -> calls made, jump result
+        let sel = vec!["focus", "block", "client", "do", "osascript", "open"];
+        let short = vec!["focus", "osascript", "open"];
+        let both = vec!["focus", "osascript", "open", "open"];
+        for (focus, block, select, show, open_b, open_a, want, ok) in [
+            (0, 0, 0, 0, 0, 0, sel.clone(), true),
+            (0, 0, 0, 1, 1, 1, [&sel[..], &["open"]].concat(), true),
+            (0, 1, 0, 0, 0, 0, sel.clone(), true),
+            (0, 0, 1, 0, 0, 0, sel.clone(), true),
+            (0, 0, 1, 1, 1, 1, [&sel[..], &["open"]].concat(), false),
+            (1, 0, 0, 0, 0, 0, short.clone(), true),
+            (1, 0, 0, 1, 0, 0, short.clone(), true),
+            (1, 0, 0, 1, 1, 0, both.clone(), true),
+            (1, 0, 0, 0, 1, 1, both.clone(), true),
+            (1, 0, 0, 1, 1, 1, both.clone(), false),
+        ] {
+            let calls = std::sync::Mutex::new(vec![]);
+            let result = show_rex(&s, Some("block:b"), Some("rex"), async |file, args, _| {
+                let name = if file == "rex" { if args[0] == "-C" { args[2] } else { args[0] } } else { basename(file) };
+                calls.lock().unwrap().push(name.to_owned());
+                let (code, stdout) = match name {
+                    "focus" => (focus, String::new()),
+                    "block" => (block, String::new()),
+                    "client" => (0, local.clone()),
+                    "do" => {
+                        assert_eq!(args[..2], ["-C", "client:mac"]);
+                        assert_eq!(args[5..], ["session.select", &format!("session_id={sid}"), "window_id=window:w"]);
+                        (select, String::new())
+                    }
+                    "osascript" => { assert!(args[3].contains(REX_APP)); (show, String::new()) }
+                    "open" if args == ["-b", REX_APP] => (open_b, String::new()),
+                    "open" => { assert_eq!(args, ["-a", "Rex"]); (open_a, String::new()) }
+                    _ => (0, String::new()),
+                };
+                Out { code, stdout, ..Default::default() }
+            }).await;
+            assert_eq!(*calls.lock().unwrap(), want);
+            assert_eq!(result.is_ok(), ok);
         }
+        let two = json!({"clients": [{"client_id": "a", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"},
+            {"client_id": "b", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"}]}).to_string();
+        assert_eq!(local_rex_app(&two), None);
     }
 
     #[test]
@@ -461,12 +520,13 @@ mod tests {
 
     #[tokio::test]
     async fn missing_exact_target_raises_the_host_app() {
-        for (host, expected) in [("Rex Server", "Rex"), ("Rex", "Rex"), ("Herdr", "Herdr"), ("Terminal", "Terminal"),
+        for (host, expected) in [("Rex Server", "-b com.superlogical.rex"), ("Rex", "-b com.superlogical.rex"), ("Herdr", "Herdr"), ("Terminal", "Terminal"),
             ("iTerm2", "iTerm2"), ("kitty", "kitty"), ("WezTerm", "WezTerm"), ("Visual Studio Code", "Visual Studio Code")] {
             let called = std::cell::Cell::new(false);
             show_app(host, false, async |file, args, _| {
                 assert_eq!(file, "/usr/bin/open");
-                assert_eq!(args, ["-a", expected]);
+                let want = if expected.starts_with("-b") { expected.to_owned() } else { format!("-a {expected}") };
+                assert_eq!(args.join(" "), want);
                 called.set(true);
                 Out::default()
             }).await.unwrap();

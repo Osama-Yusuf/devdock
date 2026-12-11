@@ -945,3 +945,18 @@ fn round3_link_items_are_untagged_and_delete_even_when_dangling() {
 fn round3_staging_requires_a_file_name() {
     assert_eq!(stage_delete(Path::new("")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn round3_legacy_leftover_is_offered_for_manual_clean() {
+    let root = tempfile::tempdir().unwrap();
+    let h = root.path().to_str().unwrap();
+    let path = root.path().join("project/.target.devdock-deleting");
+    fs::create_dir_all(&path).unwrap();
+    let tree = walk::walk(h, &[], &Progress::default());
+    let mut items = findings(&tree, h, now_ms(), &[], |_| true);
+    settle(&mut items);
+    let item = items.iter().find(|i| i.path.as_deref() == path.to_str()).unwrap();
+    assert_eq!(item.title, "Leftover from an interrupted DevDock clean");
+    assert!(!item.pick);
+    assert!(path.is_dir());
+}

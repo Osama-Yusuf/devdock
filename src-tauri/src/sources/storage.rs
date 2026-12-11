@@ -1078,7 +1078,7 @@ fn docker_freed(mut d: Vec<Item>) -> u64 { settle(&mut d); d.iter().map(|i| i.si
 
 /// Listed by what an item holds, so shared ones stay; picked only if cleaning it frees enough
 fn settle(items: &mut Vec<Item>) {
-    items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+    items.retain(|i| i.group == "leftovers" || i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
     for i in items.iter_mut() {
         if i.size < MIN_ITEM && (i.shared > 0 || !matches!(i.how, How::Command(_))) { i.pick = false; }
     }
@@ -1178,6 +1178,16 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
 
     // project build folders: a marker file in the folder says what it builds into
     for (i, n) in t.nodes.iter().enumerate() {
+        if legacy_staging(&n.name) {
+            let path = t.path(i as u32);
+            if Path::new(&path).starts_with(h) && path != h {
+                let mut item = del("leftovers", path.clone(), "Leftover from an interrupted DevDock clean",
+                    path, "Inspect the contents before moving this folder to the Trash", false);
+                item.how = How::Trash;
+                out.push(item);
+            }
+            continue;
+        }
         if n.markers == 0 { continue; }
         let root = t.path(i as u32);
         if !root.starts_with(&format!("{h}/")) || root.starts_with(&format!("{h}/Library/")) { continue; }
@@ -1240,7 +1250,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let claimed: Vec<&str> = CACHES.iter().filter_map(|c| c.1.strip_prefix("Library/Caches/")).collect();
         for k in &t.nodes[ci as usize].kids {
             let kn = &t.nodes[*k as usize];
-            if kn.size + kn.shared < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
+            if legacy_staging(&kn.name) || kn.size + kn.shared < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
             // offered, not picked: an app's cache is usually just a cache, but DevDock can't know for sure
             let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", false);
             it.blocked = open_app(&kn.name, running);
@@ -1431,6 +1441,10 @@ pub fn docker_size(s: &str) -> u64 {
     let n: f64 = s[..i].parse().unwrap_or(0.0);
     let m = match &s[i..] { "kB" | "KB" => 1e3, "MB" => 1e6, "GB" => 1e9, "TB" => 1e12, _ => 1.0 };
     (n * m).round() as u64
+}
+
+fn legacy_staging(name: &str) -> bool {
+    name.strip_prefix('.').and_then(|s| s.strip_suffix(".devdock-deleting")).is_some_and(|s| !s.is_empty())
 }
 
 fn project_still_there(p: &Path) -> bool {

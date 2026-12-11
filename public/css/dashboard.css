@@ -2302,7 +2302,7 @@
 
     /* ── Storage tab (js/views/storage.js) ── */
     #storageView { --sev: var(--accent); --st-sys: #64748b; --st-hidden: #475569; --st-swap: #94a3b8; --st-free: color-mix(in srgb, var(--text-dim) 22%, transparent);
-      --st-builds: #60a5fa; --st-caches: #34d399; --st-xcode: #a78bfa; --st-apps: #fbbf24; --st-docker: #38bdf8; padding: 4px 0 90px; }
+      --st-leftovers: #94a3b8; --st-builds: #60a5fa; --st-caches: #34d399; --st-xcode: #a78bfa; --st-apps: #fbbf24; --st-docker: #38bdf8; padding: 4px 0 90px; }
     .st-hero { display: grid; grid-template-columns: 148px 1fr auto; gap: 24px; align-items: center; padding: 18px 20px; border: 1px solid var(--border-row); border-radius: 16px; background: var(--bg-card); }
     .st-gauge { position: relative; width: 148px; height: 148px; }
     .st-gauge svg { width: 100%; height: 100%; transform: rotate(-90deg); }

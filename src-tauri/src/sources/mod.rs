@@ -113,7 +113,7 @@ impl Sources {
         match id {
             "sessions" => Action::refresh(self.sessions.action(c, name, p)),
             "containers" => Action::refresh(self.containers.action(c, name, p)),
-            "apps" => Action::refresh(self.apps.action(c, name, p)),
+            "apps" => self.apps.action(c, name, p),
             "coding" => self.coding.action(c, name, p),
             "agents" => self.agents.action(c, name, p),
             "home" => self.home.action(c, name, p),

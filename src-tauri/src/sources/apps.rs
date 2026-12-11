@@ -14,8 +14,10 @@
 //! (one 40ms spawn per scan while the page is open). Info.plist is read with uninstall::plist_json,
 //! once per bundle. Quit is the Apple Event an app gets from the Dock, so it can ask to save;
 //! macOS asks once per app whether DevDock may send it. Force quit is SIGKILL.
+use super::action_body::{decode, ProcessSelection};
+use super::Action;
 use crate::state::Ctx;
-use crate::util::{basename, home, round1, run, secs, ApiErr, ApiResult};
+use crate::util::{basename, home, pid_of, round1, run, secs, ApiErr, ApiResult};
 use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -273,10 +275,7 @@ impl Apps {
         self.fresh(c, |l| l.iter().find(|a| a["pid"] == json!(pid)).cloned()).await.ok_or_else(|| ApiErr::gone("That app is gone"))
     }
 
-    async fn quit(&self, a: &Value, started: Option<i64>) -> ApiResult<()> {
-        let pid = a["pid"].as_str().unwrap_or("");
-        if me(pid) { return Err(bad("That's DevDock itself")); }
-        let n: i32 = pid.parse().map_err(|_| bad("Invalid PID"))?;
+    async fn quit(&self, a: &Value, n: i32, started: Option<i64>) -> ApiResult<()> {
         let Some(bundle) = a["bundleId"].as_str() else { return crate::procs::signal_selected(n, started, libc::SIGTERM) };
         crate::procs::with_selected(n, started, || Ok(()))?;
         let r = run("/usr/bin/osascript", &["-e", "on run argv", "-e", "tell application id (item 1 of argv) to quit", "-e", "end run", bundle], secs(8)).await;
@@ -293,49 +292,59 @@ impl Apps {
         let _ = run("/usr/bin/open", &args, secs(10)).await;
     }
 
-    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        self.selected_action(c, name, super::action_body::decode(p)?).await
+    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> Action<'a> {
+        match name {
+            "quit" | "restart" => Action::refresh(async move { self.quit_selected(c, decode(p)?, name == "restart").await }),
+            "forceQuit" => Action::refresh(async move { self.force_quit(c, decode(p)?).await }),
+            "kill" => Action::refresh(async move { self.kill(c, decode(p)?).await }),
+            "show" | "reveal" => Action::refresh(async move {
+                let pid = pid_of(&p["pid"]).map(|n| n.to_string()).unwrap_or_default();
+                let a = self.app(c, &pid).await?;
+                if name == "show" { Self::open(&a).await; }
+                else if let Some(path) = a["path"].as_str() { run("/usr/bin/open", &["-R", path], secs(10)).await; }
+                Ok(json!({}))
+            }),
+            _ => Action::refresh(async { Err(super::unknown()) }),
+        }
     }
 
-    async fn selected_action(&self, c: &Ctx, name: &str, p: super::action_body::ProcessSelection) -> ApiResult<Value> {
-        let pid = p.pid()?.to_string();
-        match name {
-            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a, p.started.or(a["startedAt"].as_i64())).await?; }
-            "forceQuit" => {
-                let a = self.app(c, &pid).await?;
-                if me(&pid) { return Err(bad("That's DevDock itself")); }
-                let main = pid.parse().map_err(|_| bad("Invalid PID"))?;
-                let started = p.started.or(a["startedAt"].as_i64());
-                crate::procs::with_selected(main, started, || Ok(()))?;
-                for x in a["processes"].as_array().into_iter().flatten().filter(|x| x["own"] == json!(true)) {
-                    if let Some(n) = x["pid"].as_str().and_then(|s| s.parse().ok()) { let identity = if n == main { started } else { x["startedAt"].as_i64() };
-                        crate::procs::signal_selected(n, identity, libc::SIGKILL)?; }
-                }
+    async fn quit_selected(&self, c: &Ctx, selection: ProcessSelection, restart: bool) -> ApiResult<Value> {
+        let pid = selection.pid()?;
+        let a = self.app(c, &pid.to_string()).await?;
+        self.quit(&a, pid, selection.started.or(a["startedAt"].as_i64())).await?;
+        if restart {
+            for _ in 0..40 {
+                if gone(pid) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
-            "kill" => {
-                if me(&pid) { return Err(bad("That's DevDock itself")); }
-                let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
-                    .find(|row| row["pid"] == pid).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
-                let n = pid.parse().map_err(|_| bad("Invalid PID"))?;
-                let started = p.started.or(row["startedAt"].as_i64());
-                crate::procs::signal_selected(n, started, if p.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
-            }
-            "show" => { let a = self.app(c, &pid).await?; Self::open(&a).await; }
-            "reveal" => {
-                let a = self.app(c, &pid).await?;
-                if let Some(path) = a["path"].as_str() { let _ = run("/usr/bin/open", &["-R", path], secs(10)).await; }
-            }
-            // quit, wait for it to go, open it again
-            "restart" => {
-                let a = self.app(c, &pid).await?;
-                self.quit(&a, p.started.or(a["startedAt"].as_i64())).await?;
-                let n: i32 = pid.parse().unwrap_or(0);
-                for _ in 0..40 { if gone(n) { break; } tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
-                if !gone(n) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }
-                Self::open(&a).await;
-            }
-            _ => return Err(crate::sources::unknown()),
+            if !gone(pid) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }
+            Self::open(&a).await;
         }
+        Ok(json!({}))
+    }
+
+    async fn force_quit(&self, c: &Ctx, selection: ProcessSelection) -> ApiResult<Value> {
+        let main = selection.pid()?;
+        let a = self.app(c, &main.to_string()).await?;
+        let started = selection.started.or(a["startedAt"].as_i64());
+        crate::procs::with_selected(main, started, || Ok(()))?;
+        for row in a["processes"].as_array().into_iter().flatten().filter(|row| row["own"] == true) {
+            if let Some(pid) = pid_of(&row["pid"]) {
+                let identity = if pid == main { started } else { row["startedAt"].as_i64() };
+                crate::procs::signal_selected(pid, identity, libc::SIGKILL)?;
+            }
+        }
+        Ok(json!({}))
+    }
+
+    async fn kill(&self, c: &Ctx, selection: ProcessSelection) -> ApiResult<Value> {
+        let pid = selection.pid()?;
+        let key = pid.to_string();
+        if me(&key) { return Err(bad("That's DevDock itself")); }
+        let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
+            .find(|row| row["pid"] == key).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
+        let sig = if selection.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
+        crate::procs::signal_selected(pid, selection.started.or(row["startedAt"].as_i64()), sig)?;
         Ok(json!({}))
     }
 
@@ -375,7 +384,7 @@ mod tests {
         *c.sources.apps.last.lock().unwrap() = vec![json!({"pid":pid,"startedAt":started,
             "processes":[{"pid":pid,"own":true,"startedAt":started}]})];
         for action in ["kill", "forceQuit", "quit", "restart"] {
-            let error = c.sources.apps.action(&c, action, &json!({"pid":pid, "started":-1})).await.unwrap_err();
+            let error = c.sources.action(&c, "apps", action, &json!({"pid":pid, "started":-1})).await.unwrap_err();
             assert_eq!(error.status, 404, "{action}");
             assert!(child.try_wait().unwrap().is_none(), "{action}");
         }

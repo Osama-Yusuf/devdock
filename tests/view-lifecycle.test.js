@@ -16,7 +16,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function dashboard() {
   const listeners = new Map(), observations = new Set(), timers = new Map(), collections = [];
   let nextId = 0;
-  const schedule = type => fn => { timers.set(++nextId, { type, fn }); return nextId; };
+  const schedule = type => (fn, delay) => { timers.set(++nextId, { type, fn, delay }); return nextId; };
   class Target {
     addEventListener(type, fn, options) {
       if (options?.signal?.aborted) return;
@@ -1976,4 +1976,135 @@ test('Jobs composer: pick cleaners, review, create sends only the picks for the 
   assert.equal(body.scheduler, 'launchd');
   assert.match(body.label, /^dev\.devdock\.clean-caches/);
   assert.ok(sent.some(([u, b]) => u.endsWith('/jobs/dryrun') && b.clean.cleaners.includes('npm')), 'the review was built server-side');
+});
+
+function connectDashboard(context) {
+  const sockets = [];
+  Object.assign(context.location, { protocol: 'https:', host: 'demo.test:1234' });
+  context.WebSocket = class {
+    constructor(url) { this.url = url; this.sent = []; this.readyState = 1; sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    receive(data) { this.onmessage({ data: JSON.stringify(data) }); }
+    close() { this.readyState = 3; this.onclose(); }
+  };
+  context.connectWebSocket();
+  return sockets;
+}
+
+test('socket routes snapshots and updates, shows disconnect and reconnects after 2s', () => {
+  const { context, document, timers } = dashboard();
+  const sockets = connectDashboard(context), socket = sockets[0];
+  assert.equal(socket.url, 'wss://demo.test:1234');
+  const events = [];
+  document.addEventListener('devdock:source', e => events.push(e.detail));
+  context.setTab('sessions');
+  context.DevDockViews.sessions.render = fromData => events.push(fromData);
+  socket.onmessage({ data: '{' });
+  socket.receive({ type: 'source', id: 'apps', data: { count: 3 } });
+  socket.receive({ type: 'source', id: 'sessions', data: { count: 4 } });
+  assert.deepEqual(events, ['apps', true, 'sessions']);
+  assert.equal(context.DevDock.sourceData.sessions.count, 4);
+  socket.receive({ type: 'ports', ports: [{ port: 3000 }] });
+  assert.equal(context.DevDock.portCount(), 1);
+  socket.receive({ type: 'update', state: 'ready', latest: '2.0' });
+  assert.equal(document.getElementById('updateBadge').textContent, 'Restart to update to 2.0');
+  socket.onerror();
+  assert.equal(document.getElementById('offlineBadge').style.display, '');
+  const retries = [...timers.values()].filter(t => t.type === 'timeout' && t.delay === 2000);
+  assert.equal(retries.length, 1);
+  retries[0].fn();
+  assert.equal(sockets.length, 2);
+  sockets[1].onopen();
+  assert.equal(document.getElementById('offlineBadge').style.display, 'none');
+});
+
+test('terminal replaces the previous session, ignores stale output and closes on detach', () => {
+  const { context, document } = dashboard();
+  const [socket] = connectDashboard(context), terms = [];
+  const modal = document.getElementById('termModal');
+  modal.style.display = 'none';
+  document.getElementById('termBox').clientHeight = 216;
+  context.Terminal = class {
+    constructor(options) {
+      this.options = options; this.output = [];
+      this._core = { _renderService: { dimensions: { css: { cell: { width: 8, height: 10 } } } } };
+      terms.push(this);
+    }
+    open(box) { this.box = box; }
+    focus() {}
+    resize(cols, rows) { Object.assign(this, { cols, rows }); }
+    onData(fn) { this.input = fn; }
+    onResize(fn) { this.resized = fn; }
+    write(data) { this.output.push(data); }
+    dispose() { this.disposed = true; }
+  };
+  context.openSession({ id: 'one' }, 'First');
+  terms[0].input('x');
+  terms[0].resized({ cols: 100, rows: 40 });
+  context.openSession({ id: 'two' }, 'Second', 'machines');
+  assert.deepEqual(socket.sent, [
+    { type: 'term-open', gen: 1, source: 'sessions', params: { id: 'one' }, cols: 48, rows: 20 },
+    { type: 'term-in', data: 'x' }, { type: 'term-resize', cols: 100, rows: 40 }, { type: 'term-close' },
+    { type: 'term-open', gen: 2, source: 'machines', params: { id: 'two' }, cols: 48, rows: 20 },
+  ]);
+  assert.ok(terms[0].disposed);
+  socket.receive({ type: 'term-out', gen: 1, data: 'old' });
+  socket.receive({ type: 'term-out', gen: 2, data: 'new' });
+  assert.deepEqual(terms[1].output, ['new']);
+  socket.receive({ type: 'term-exit', gen: 2, reason: 'Ended', code: 255 });
+  assert.equal(terms[1].options.disableStdin, true);
+  assert.match(terms[1].output.join(''), /exit code 255.*SSH may/s);
+  assert.equal(modal.style.display, 'flex');
+  socket.receive({ type: 'term-exit', gen: 2, reason: 'Detached' });
+  assert.equal(modal.style.display, 'none');
+  assert.ok(terms[1].disposed);
+  assert.deepEqual(socket.sent.at(-1), { type: 'term-close' });
+});
+
+test('settings load populates the modal and a change saves typed preferences', async () => {
+  const { context, document, replies } = dashboard();
+  const el = id => document.getElementById(id);
+  replies.set('/api/settings', { hiddenTabs: ['jobs'], groupingDepth: 3, notifications: false, tmuxOpen: 'terminal' });
+  replies.set('/api/editors', ['Code']);
+  await context.openSettings();
+  assert.equal(el('settingsModal').style.display, 'block');
+  assert.equal(el('groupingDepth').value, '3');
+  assert.equal(el('tmuxOpen').value, 'terminal');
+  assert.equal(el('autoUpdateToggle').checked, true);
+  const requests = [], fetch = context.fetch;
+  context.fetch = (url, opts) => { requests.push([url, opts]); return fetch(url, opts); };
+  el('usageDays').value = '7';
+  el('settingsModal').dispatchEvent({ type: 'change', target: el('usageDays') });
+  await settle();
+  const [url, opts] = requests[0], body = JSON.parse(opts.body);
+  assert.equal(url, '/api/settings');
+  assert.equal(opts.method, 'PUT');
+  assert.deepEqual([body.usageDays, body.groupingDepth, body.notifications, body.hiddenTabs], [7, 3, false, ['jobs']]);
+  assert.equal(document.documentElement.dataset.tabs, 'both');
+  assert.ok(requests.some(([path]) => path === '/api/ports'));
+  el('modalClose').dispatchEvent({ type: 'click' });
+  assert.equal(el('settingsModal').style.display, 'none');
+});
+
+test('tab switches notify leave before rendering and enter afterwards', () => {
+  const { context, document } = dashboard();
+  const calls = [];
+  for (const event of ['leave', 'enter']) {
+    document.addEventListener('devdock:' + event, e => calls.push([event, e.detail]));
+  }
+  context.DevDockViews.servers.leave = () => calls.push(['hook', 'servers']);
+  context.DevDockViews.sessions.render = () => calls.push(['render', 'sessions']);
+  context.setTab('sessions');
+  context.setTab('sessions');
+  assert.deepEqual(calls, [
+    ['leave', 'servers'], ['hook', 'servers'], ['render', 'sessions'], ['enter', 'sessions'], ['render', 'sessions'],
+  ]);
+});
+
+test('Jobs new-job button keeps the exact icon markup', () => {
+  const { context, document } = dashboard();
+  context.DevDock.sourceData.jobs = { jobs: [] };
+  context.setTab('jobs');
+  assert.equal(document.getElementById('viewTools').firstChild._parentHTML,
+    '<button class="btn-primary madd-icon" title="New job" aria-label="New job" onclick="DevDockViews.jobs.create()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>');
 });

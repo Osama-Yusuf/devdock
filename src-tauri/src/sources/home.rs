@@ -127,7 +127,7 @@ impl State {
             }
         }
         let server_subject = |s: &Value| -> Value {
-            let mut o = pick(s, &["pid", "runtime", "ports", "branch", "runtimeIcon", "runtimeColor"]);
+            let mut o = pick(s, &["pid", "startedAt", "runtime", "ports", "branch", "runtimeIcon", "runtimeColor"]);
             o.insert("kind".into(), json!("server"));
             let key = if truthy(&s["procName"]) { "procName" } else { "runtimeName" };
             if let Some(n) = s.get(key) { o.insert("name".into(), n.clone()); }
@@ -416,19 +416,16 @@ impl Home {
     /// A process from a panel: only yours, only one in the latest table, never DevDock
     async fn process(c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let pid = crate::util::pid_of(&p["pid"]).ok_or_else(|| ApiErr::bad("Invalid PID"))?;
-        let t = c.table();
-        let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
-        if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
         if name == "reveal" {
+            let t = c.table();
+            let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
+            if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
             if !proc.comm.starts_with('/') || !std::path::Path::new(&proc.comm).exists() { return Err(ApiErr::gone("Can't tell where it lives")); }
             run("/usr/bin/open", &["-R", &proc.comm], Duration::from_secs(10)).await;
             return Ok(json!({}));
         }
-        if pid == std::process::id() as i32 { return Err(ApiErr::bad("That's DevDock itself")); }
-        // the pid the page showed may have ended and been reused since
-        if let Some(s) = p["started"].as_i64() { if proc.started_at != Some(s) { return Err(ApiErr::gone("That process is gone")); } }
         let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-        if unsafe { libc::kill(pid, sig) } != 0 { return Err(ApiErr::new(500, format!("Couldn't stop {pid}: {}", std::io::Error::last_os_error()))); }
+        crate::procs::signal_selected(pid, p["started"].as_i64(), sig)?;
         c.poke_ports();
         Ok(json!({}))
     }

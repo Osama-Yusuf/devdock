@@ -231,22 +231,17 @@ fn pid_param(pid: &str) -> Result<i32, ApiErr> {
     pid_of(&json!(pid)).ok_or_else(|| ApiErr::bad("Invalid PID"))
 }
 
-async fn kill(Path(pid): Path<String>) -> R {
-    let n = pid_param(&pid)?;
-    if n == std::process::id() as i32 { return Err(ApiErr::bad("Refusing to kill DevDock itself")); }
-    if unsafe { libc::kill(n, libc::SIGTERM) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(ApiErr::new(500, format!("Failed to kill PID {pid}: {e}")));
-    }
+#[derive(serde::Deserialize)]
+struct Selection { started: Option<i64> }
+
+async fn kill(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
+    crate::procs::signal_selected(pid_param(&pid)?, selection.started, libc::SIGTERM)?;
     tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_millis(150)).await; ctx().poke_ports(); });
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("Process {pid} killed") })))
 }
 
-async fn restart(Path(pid): Path<String>) -> R {
-    let n = pid_param(&pid)?;
-    if unsafe { libc::kill(n, libc::SIGHUP) } != 0 {
-        return Err(ApiErr::new(500, format!("Failed to restart PID {pid}: {}", std::io::Error::last_os_error())));
-    }
+async fn restart(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
+    crate::procs::signal_selected(pid_param(&pid)?, selection.started, libc::SIGHUP)?;
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("SIGHUP sent to {pid}") })))
 }
 

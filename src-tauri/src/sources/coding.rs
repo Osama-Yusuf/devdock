@@ -187,12 +187,10 @@ impl Coding {
                 Ok(json!({}))
             }
             "stop" => {
-                let a = self.find(c, p).await?;
-                let pid: i32 = a["pid"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-                if unsafe { libc::kill(pid, sig) } != 0 {
-                    let e = std::io::Error::last_os_error();
-                    if e.raw_os_error() != Some(libc::ESRCH) { return Err(bad(e.to_string())); }
+                match self.find(c, p).await {
+                    Ok(a) => stop_agent(&a, p)?,
+                    Err(_) if pid_of(&p["pid"]).is_some_and(process_exited) => {}
+                    Err(e) => return Err(e),
                 }
                 Ok(json!({}))
             }
@@ -201,10 +199,56 @@ impl Coding {
     }
 }
 
+fn process_exited(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+}
+
+fn stop_agent(a: &Value, p: &Value) -> ApiResult<()> {
+    let pid = pid_of(&a["pid"]).ok_or_else(|| bad("Invalid PID"))?;
+    let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
+    let started = match &p["startedAt"] {
+        Value::Null => a["startedAt"].as_i64(),
+        Value::String(s) => s.parse().ok(),
+        value => value.as_i64(),
+    };
+    crate::procs::with_selected(pid, started, || super::apps::signal(pid, sig))
+        .or_else(|e| if process_exited(pid) { Ok(()) } else { Err(e) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::table::Proc;
+    #[test]
+    fn stop_rejects_reused_agent_pid() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let agent = json!({ "pid": child.id().to_string(), "startedAt": now_ms() });
+        let result = stop_agent(&agent, &json!({ "startedAt": 1 }));
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn round3_home_string_rejects_reused_agent_pid() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as i32;
+        let started = crate::procs::start_time(pid).unwrap() * 1000;
+        let agent = json!({ "pid": pid, "startedAt": started });
+        let result = stop_agent(&agent, &json!({ "startedAt": "1" }));
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn round3_exited_agent_is_already_stopped() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let agent = json!({ "pid": child.id(), "startedAt": 1 });
+        child.wait().unwrap();
+        stop_agent(&agent, &json!({})).unwrap();
+    }
+
     fn table(rows: &[(i32, i32, &str)]) -> Table {
         rows.iter().map(|(pid, ppid, comm)| (*pid, Proc { pid: *pid, ppid: *ppid, comm: comm.to_string(), ..Default::default() })).collect()
     }

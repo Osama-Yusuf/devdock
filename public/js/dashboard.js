@@ -124,13 +124,14 @@
     };
 
     // ── Kill / Restart ───────────────────────────────────────────────
-    async function killPids(pids, message) {
+    async function killPids(ports, message) {
       closeAllMenus();
-      pids = [...new Set(pids.map(String))];
+      const starts = new Map(ports.map(p => [String(p.pid), p.startedAt]));
+      const pids = [...starts.keys()];
       if (!pids.length) return false;
       if (!await confirmDialog(message, `PID${pids.length > 1 ? 's' : ''} ${pids.join(', ')}`)) return false;
       const results = await Promise.all(pids.map(pid =>
-        fetch(`/api/kill/${pid}`, { method: 'POST' }).then(r => r.ok).catch(() => false)));
+        signalPort('kill', pid, starts.get(pid)).then(r => r.ok).catch(() => false)));
       const failed = results.filter(ok => !ok).length;
       if (failed) showToast(`Killed ${pids.length - failed}, ${failed} failed`, 'warn');
       else showToast(pids.length > 1 ? `Killed ${pids.length} processes` : `Process ${pids[0]} killed`);
@@ -138,18 +139,23 @@
       return true;
     }
 
-    function killProcess(pid) { return killPids([pid], `Kill process ${pid}?`); }
+    function killProcess(pid, startedAt) { return killPids([{ pid, startedAt }], `Kill process ${pid}?`); }
 
     function killGroup(btn) {
       const group = btn.closest('tr').dataset.key.slice(2);
       const ports = getFilteredAndSortedPorts().filter(p => groupKeyFor(p) === group);
-      killPids(ports.map(p => p.pid), `Kill all ${ports.length} processes in ${group}?`);
+      killPids(ports, `Kill all ${ports.length} processes in ${group}?`);
     }
 
-    async function restartProcess(pid) {
+    function signalPort(action, pid, startedAt) {
+      const query = startedAt == null ? '' : `?started=${encodeURIComponent(startedAt)}`;
+      return fetch(`/api/${action}/${pid}${query}`, { method: 'POST' });
+    }
+
+    async function restartProcess(pid, startedAt) {
       closeAllMenus();
       try {
-        const res = await fetch(`/api/restart/${pid}`, { method: 'POST' });
+        const res = await signalPort('restart', pid, startedAt);
         if (res.ok) { showToast(`SIGHUP sent to ${pid}`); setTimeout(() => loadPorts(true), 1500); }
         else { showToast('Failed to restart', 'warn'); }
       } catch { showToast('Failed to restart', 'warn'); }
@@ -903,12 +909,12 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               Copy context for agent
             </button>
-            <button onclick="restartProcess('${p.pid}')">
+            <button onclick="restartProcess('${p.pid}', ${p.startedAt ?? 'null'})">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               Restart (SIGHUP)
             </button>
             <div class="actions-divider"></div>
-            <button class="danger" onclick="killProcess('${p.pid}')">
+            <button class="danger" onclick="killProcess('${p.pid}', ${p.startedAt ?? 'null'})">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
               Kill process
             </button>
@@ -1648,7 +1654,7 @@
       },
       bulk(items) {
         const pids = [...new Set(items.map(i => i.raw.pid))];
-        return [{ label: `Kill ${pids.length}`, danger: true, run: () => killPids(pids, `Kill ${pids.length} process${pids.length > 1 ? 'es' : ''}?`) }];
+        return [{ label: `Kill ${pids.length}`, danger: true, run: () => killPids(items.map(i => i.raw), `Kill ${pids.length} process${pids.length > 1 ? 'es' : ''}?`) }];
       },
     };
     function handleSourceData(m) {
@@ -1670,16 +1676,16 @@
     });
     $('idleBtn').addEventListener('click', () => {
       const idle = allPorts.filter(p => p.idle);
-      killPids(idle.map(p => p.pid), `Kill ${idle.length} idle server${idle.length > 1 ? 's' : ''}?`);
+      killPids(idle, `Kill ${idle.length} idle server${idle.length > 1 ? 's' : ''}?`);
     });
     $('orphanBtn').addEventListener('click', () => {
       const orphans = allPorts.filter(p => p.orphan);
-      killPids(orphans.map(p => p.pid), `Kill ${orphans.length} orphaned process${orphans.length > 1 ? 'es' : ''}?`);
+      killPids(orphans, `Kill ${orphans.length} orphaned process${orphans.length > 1 ? 'es' : ''}?`);
     });
     $('killFilteredBtn').addEventListener('click', () => {
       const ports = getFilteredAndSortedPorts();
       const what = searchInput.value ? `matching "${searchInput.value}"` : 'matching the filter';
-      killPids(ports.map(p => p.pid), `Kill all ${ports.length} processes ${what}?`);
+      killPids(ports, `Kill all ${ports.length} processes ${what}?`);
     });
     runtimeFilter.addEventListener('change', () => { renderTable(); updateClearBtn(); });
     clearBtn.addEventListener('click', () => {

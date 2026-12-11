@@ -131,7 +131,7 @@ function vitalsPanel(source) {
         '<div class="actions-divider"></div>', item('Stop', `${V}.kill('${g.pid}',false,${name})`, 'danger')],
       agent: [DevDockViews.coding?.canJump(g.pid) && item('Jump to it', `DevDockViews.coding.jump('${g.pid}')`),
         tabShown('coding') && item('Show in Coding agents', `revealRow('coding','g:${g.pid}',${name})`),
-        '<div class="actions-divider"></div>', item('Stop', `${V}.stopAgent('${g.pid}',${name})`, 'danger')],
+        '<div class="actions-divider"></div>', item('Stop', `${V}.stopAgent('${g.pid}',${name},${g.startedAt ?? 'null'})`, 'danger')],
       process: [g.path?.startsWith('/') && item('Show in Finder', `${V}.reveal('${g.pid}')`),
         item(`Copy PID${g.count > 1 ? 's' : ''}`, `copyText('${g.pids.join(' ')}','PID')`),
         '<div class="actions-divider"></div>', item(g.count > 1 ? `Quit all ${g.count}` : 'Quit', `${V}.killGroup(${key},false)`, 'danger'),
@@ -380,10 +380,10 @@ function vitalsPanel(source) {
       showToast(ok === pids.length ? `Stopped ${g.name}` : `Stopped ${ok} of ${pids.length}`, ok === pids.length ? undefined : 'warn');
       after(ok);
     },
-    async stopAgent(pid, name) {
+    async stopAgent(pid, name, startedAt) {
       closeAllMenus();
       if (!await confirmDialog(`Stop ${name}?`, `PID ${pid}`, 'Stop')) return;
-      after(await sourceAction('coding', 'stop', { pid }));
+      after(await sourceAction('coding', 'stop', { pid, startedAt }));
     },
   };
 }

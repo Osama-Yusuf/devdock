@@ -857,3 +857,127 @@ async fn quick_look_sizes_a_root_item_like_the_full_scan() {
     timeout(Duration::from_secs(20), async { while s.quick.lock().unwrap().running { sleep(Duration::from_millis(5)).await; } }).await.unwrap();
     assert_eq!(s.quick.lock().unwrap().found, want, "frees what the full scan says, held bytes kept");
 }
+
+#[test]
+fn delete_preserves_staging_sibling_on_retry() {
+    let Some(_) = in_fixture("delete_preserves_staging_sibling_on_retry") else { return };
+    let target = home().join("node_modules");
+    let sibling = home().join(".node_modules.devdock-deleting");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("keep"), b"mine").unwrap();
+    for _ in 0..2 {
+        fs::create_dir(&target).unwrap();
+        delete(&target).unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read(sibling.join("keep")).unwrap(), b"mine");
+    }
+}
+
+#[test]
+fn delete_reclaims_only_tagged_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let build = root.path().join("build");
+    let untagged = root.path().join(".build.devdock-deleting-42-2");
+    let target = root.path().join("out");
+    for dir in [&build, &untagged, &target] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("file"), "content").unwrap();
+    }
+    // Simulate a crash after staging and before removal.
+    let tagged = stage_delete(&build).unwrap();
+    assert!(tagged.file_name().unwrap().to_string_lossy().starts_with(".build.devdock-deleting-"));
+    assert_eq!(xattr::get(&tagged, "com.devdock.staging").unwrap().as_deref(), Some(&b"1"[..]));
+    let exited = root.path().join(".build.devdock-deleting-2147483647-1");
+    fs::rename(tagged, &exited).unwrap();
+    delete(&target).unwrap();
+    assert!(!exited.exists());
+    assert_eq!(fs::read(untagged.join("file")).unwrap(), b"content");
+}
+
+#[test]
+fn unsupported_exclusive_rename_checks_destination() {
+    let fixture = tempfile::tempdir().unwrap();
+    for errno in [libc::ENOTSUP, libc::EINVAL] {
+        let rename = |from: &Path, to: &Path| rename_exclusive_with(from, to, |_, _| Err(std::io::Error::from_raw_os_error(errno)));
+        let from = fixture.path().join("source");
+        let to = fixture.path().join("dest");
+        fs::create_dir(&from).unwrap();
+        std::os::unix::fs::symlink("absent", &to).unwrap();
+        assert_eq!(rename(&from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_link(&to).unwrap(), Path::new("absent"));
+        fs::remove_file(&to).unwrap();
+        rename(&from, &to).unwrap();
+        assert!(to.is_dir() && !from.exists());
+        fs::remove_dir(&to).unwrap();
+    }
+}
+
+#[test]
+fn round3_delete_accepts_unsupported_attributes() {
+    for errno in [libc::ENOTSUP, libc::ENOENT] {
+        let root = tempfile::tempdir().unwrap();
+        let item = root.path().join("build");
+        fs::create_dir(&item).unwrap();
+        let staged = stage_delete_with(&item, |_| Err(std::io::Error::from_raw_os_error(errno))).unwrap();
+        assert_eq!(xattr::get(&staged, STAGING_ATTR).unwrap(), None);
+        fs::remove_dir_all(staged).unwrap();
+    }
+}
+
+#[test]
+fn round3_link_items_are_untagged_and_delete_even_when_dangling() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let link = root.path().join("link");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), "content").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let staged = stage_delete(&link).unwrap();
+    assert_eq!(xattr::get(&staged, STAGING_ATTR).unwrap(), None);
+    fs::rename(staged, &link).unwrap();
+    delete(&link).unwrap();
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"content");
+    assert_eq!(xattr::get(&target, STAGING_ATTR).unwrap(), None);
+    std::os::unix::fs::symlink(root.path().join("absent"), &link).unwrap();
+    delete(&link).unwrap();
+    assert!(fs::symlink_metadata(&link).is_err());
+}
+
+#[test]
+fn round3_staging_requires_a_file_name() {
+    assert_eq!(stage_delete(Path::new("")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn round3_legacy_leftover_is_offered_for_manual_clean() {
+    let root = tempfile::tempdir().unwrap();
+    let h = root.path().to_str().unwrap();
+    let path = root.path().join("project/.target.devdock-deleting");
+    fs::create_dir_all(&path).unwrap();
+    let tree = walk::walk(h, &[], &Progress::default());
+    let mut items = findings(&tree, h, now_ms(), &[], |_| true);
+    settle(&mut items);
+    let item = items.iter().find(|i| i.path.as_deref() == path.to_str()).unwrap();
+    assert_eq!(item.title, "Leftover from an interrupted DevDock clean");
+    assert!(!item.pick);
+    assert!(path.is_dir());
+}
+
+#[test]
+fn parallel_delete_can_finish_while_another_removes_its_tree() {
+    use std::sync::mpsc;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let (done, finished) = mpsc::channel();
+    std::thread::scope(|threads| {
+        delete_with(&first, |staged| {
+            threads.spawn(move || done.send(delete(&second)).unwrap());
+            finished.recv_timeout(Duration::from_secs(3)).expect("second delete blocked").unwrap();
+            assert!(staged.is_dir());
+            remove_staged(staged)
+        }).unwrap();
+    });
+}

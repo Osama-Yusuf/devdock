@@ -91,7 +91,7 @@ pub fn router() -> Router {
         .route("/api/history", delete(clear_history))
         .route("/api/history/{port}", delete(forget_history))
         .route("/api/runtimes", get(runtimes))
-        .fallback(get(static_file))
+        .fallback(static_assets(ctx().res.join("public")))
         .layer(axum::extract::DefaultBodyLimit::max(1 << 20)) // machine pictures arrive as small data URLs
         .layer(middleware::from_fn(guard))
 }
@@ -132,10 +132,23 @@ fn mime(path: &std::path::Path) -> &'static str {
 
 /// A file; a big one may ship only gzipped (file.gz) and is sent as such
 async fn file(path: std::path::PathBuf) -> Response {
-    let (bytes, gz) = match tokio::fs::read(&path).await {
-        Ok(b) => (b, false),
-        Err(_) => match tokio::fs::read(format!("{}.gz", path.display())).await { Ok(b) => (b, true), Err(_) => return StatusCode::NOT_FOUND.into_response() },
+    read_file(path, None).await
+}
+
+async fn read_file(path: std::path::PathBuf, root: Option<&std::path::Path>) -> Response {
+    let read = |candidate: std::path::PathBuf| async move {
+        let resolved = if let Some(root) = root {
+            let resolved = tokio::fs::canonicalize(candidate).await.ok()?;
+            if !resolved.starts_with(root) { return None; }
+            resolved
+        } else { candidate };
+        tokio::fs::read(resolved).await.ok()
     };
+    let (bytes, gz) = if let Some(bytes) = read(path.clone()).await {
+        (bytes, false)
+    } else if let Some(bytes) = read(format!("{}.gz", path.display()).into()).await {
+        (bytes, true)
+    } else { return StatusCode::NOT_FOUND.into_response() };
     let mut r = Response::new(Body::from(bytes));
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime(&path)));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -143,13 +156,87 @@ async fn file(path: std::path::PathBuf) -> Response {
     r
 }
 
-async fn static_file(req: Request) -> Response {
-    let p = req.uri().path().trim_start_matches('/');
-    let p = percent_decode(p);
-    if p.split('/').any(|s| s == ".." || s.starts_with('.')) { return StatusCode::NOT_FOUND.into_response(); }
-    let mut path = ctx().res.join("public").join(&p);
+fn static_assets(root: std::path::PathBuf) -> axum::routing::MethodRouter {
+    let resolved = root.canonicalize().map_err(|error| {
+        eprintln!("Couldn't resolve static root {}: {error}. Retrying on requests.", root.display());
+        root
+    });
+    get(move |req| {
+        let root = resolved.clone();
+        async move {
+            let root = match root {
+                Ok(path) => Some(path),
+                Err(path) => tokio::fs::canonicalize(path).await.ok(),
+            };
+            static_file(root, req).await
+        }
+    })
+}
+
+async fn static_file(root: Option<std::path::PathBuf>, req: Request) -> Response {
+    let p = percent_decode(req.uri().path().strip_prefix('/').unwrap_or(req.uri().path()));
+    if std::path::Path::new(&p).is_absolute() || p.split('/').any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(root) = root else { return StatusCode::NOT_FOUND.into_response() };
+    let mut path = root.join(&p);
     if p.is_empty() || p.ends_with('/') { path = path.join("index.html"); }
-    file(path).await
+    read_file(path, Some(&root)).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn static_fallback_confines_plain_and_compressed_assets() {
+    use tower::ServiceExt;
+    let fixture = tempfile::Builder::new().prefix("devdock-assets-").tempdir().unwrap();
+    let public = fixture.path().join("public");
+    std::fs::create_dir(&public).unwrap();
+    let outside = fixture.path().join("outside");
+    std::fs::write(&outside, b"private").unwrap();
+    for name in ["link", "linked.gz"] {
+        std::os::unix::fs::symlink(&outside, public.join(name)).unwrap();
+    }
+    std::fs::write(public.join("bundle.js.gz"), b"packed").unwrap();
+    let app = Router::new().fallback(static_assets(public));
+    for uri in ["/../outside".into(), "/%2e%2e/outside".into(), format!("/{outside}", outside = outside.display()),
+                format!("/{}", outside.display().to_string().replace('/', "%2F")), "/..%2Foutside".into(),
+                "/link".into(), "/linked".into()] {
+        let response = app.clone().oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let response = app.oneshot(Request::builder().uri("/bundle.js").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn static_root_is_resolved_at_router_build() {
+    use tower::ServiceExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let public = fixture.path().join("public");
+    let link = fixture.path().join("current");
+    std::fs::create_dir(&public).unwrap();
+    std::fs::write(public.join("asset"), "bundled").unwrap();
+    std::os::unix::fs::symlink(public, &link).unwrap();
+    let app = Router::new().fallback(static_assets(link.clone()));
+    std::fs::remove_file(link).unwrap();
+    let response = app.oneshot(Request::builder().uri("/asset").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn round3_late_static_root_becomes_available() {
+    use tower::ServiceExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let public = fixture.path().join("public");
+    let app = Router::new().fallback(static_assets(public.clone()));
+    let request = || Request::builder().uri("/asset").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(request()).await.unwrap().status(), StatusCode::NOT_FOUND);
+    std::fs::create_dir(&public).unwrap();
+    std::fs::write(public.join("asset"), "available").unwrap();
+    assert_eq!(app.oneshot(request()).await.unwrap().status(), StatusCode::OK);
 }
 
 fn percent_decode(s: &str) -> String {
@@ -191,22 +278,25 @@ fn pid_param(pid: &str) -> Result<i32, ApiErr> {
     pid_of(&json!(pid)).ok_or_else(|| ApiErr::bad("Invalid PID"))
 }
 
-async fn kill(Path(pid): Path<String>) -> R {
-    let n = pid_param(&pid)?;
-    if n == std::process::id() as i32 { return Err(ApiErr::bad("Refusing to kill DevDock itself")); }
-    if unsafe { libc::kill(n, libc::SIGTERM) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(ApiErr::new(500, format!("Failed to kill PID {pid}: {e}")));
-    }
+#[derive(serde::Deserialize)]
+struct Selection { started: Option<i64> }
+
+fn signal_port(pid: &str, selection: Selection, sig: i32) -> Result<(), ApiErr> {
+    let pid = pid_param(pid)?;
+    let started = selection.started.or_else(|| {
+        ctx().ports().iter().find(|row| pid_of(&row["pid"]) == Some(pid))?["startedAt"].as_i64()
+    });
+    crate::procs::signal_selected(pid, started, sig)
+}
+
+async fn kill(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
+    signal_port(&pid, selection, libc::SIGTERM)?;
     tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_millis(150)).await; ctx().poke_ports(); });
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("Process {pid} killed") })))
 }
 
-async fn restart(Path(pid): Path<String>) -> R {
-    let n = pid_param(&pid)?;
-    if unsafe { libc::kill(n, libc::SIGHUP) } != 0 {
-        return Err(ApiErr::new(500, format!("Failed to restart PID {pid}: {}", std::io::Error::last_os_error())));
-    }
+async fn restart(Path(pid): Path<String>, axum::extract::Query(selection): axum::extract::Query<Selection>) -> R {
+    signal_port(&pid, selection, libc::SIGHUP)?;
     Ok(Json(json!({ "success": true, "pid": pid, "message": format!("SIGHUP sent to {pid}") })))
 }
 

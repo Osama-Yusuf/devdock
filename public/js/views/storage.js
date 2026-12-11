@@ -121,6 +121,7 @@
   const DEMO_TIP = 'Disabled in demo';
   const demoOff = () => S().demo ? ` disabled title="${DEMO_TIP}"` : '';
   const GROUPS = {
+    leftovers: ['Interrupted cleans', 'Folders left behind by an earlier clean'],
     builds: ['Project build folders', 'node_modules, target and other folders a project rebuilds'],
     caches: ['Package caches', 'What npm, Homebrew, pip and friends downloaded once'],
     xcode: ['Xcode', 'Build data, old device support and simulator leftovers'],
@@ -963,7 +964,7 @@
       const total = list.reduce((a, i) => a + i.size, 0), sel = list.filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0);
       const open = openGroups.has(g), all = list.filter(i => !i.blocked).every(i => picked.has(i.id));
       return `<section class="st-group${open ? ' open' : ''}" style="--g:var(--st-${g})">
-        <header data-act="group" data-v="${g}"><span class="st-gicon">${I[g]}</span>
+        <header data-act="group" data-v="${g}"><span class="st-gicon">${I[g] || I.folder}</span>
           <div class="st-gtext"><b>${GROUPS[g][0]}</b><span>${GROUPS[g][1]}</span></div>
           <div class="st-gsize">${sel ? `<b>${big(sel)}</b>` : '<b class="st-none">None picked</b>'}<span>of ${fmtBytes(total)} · ${list.length} item${list.length > 1 ? 's' : ''}</span></div>
           <span class="st-chev">${I.up}</span></header>

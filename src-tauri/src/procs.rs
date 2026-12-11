@@ -175,6 +175,55 @@ pub fn start_time(pid: i32) -> Option<u64> {
 /// One process, or None when it exited mid-read
 pub fn read(pid: i32) -> Option<Proc> { Reader::default().read(pid) }
 
+fn signal_identity(pid: i32) -> Option<(u32, Option<i64>)> {
+    let bsd: libc::proc_bsdshortinfo = pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO)?;
+    Some((bsd.pbsi_uid, start_time(pid).map(|s| s as i64 * 1000)))
+}
+
+/// Re-read the kernel table immediately before acting on a displayed PID.
+pub fn signal_selected(pid: i32, started: Option<i64>, sig: i32) -> crate::util::ApiResult<()> {
+    with_selected(pid, started, || {
+        if unsafe { libc::kill(pid, sig) } == 0 { Ok(()) }
+        else { Err(crate::util::ApiErr::new(500, format!("Couldn't signal {pid}: {}", std::io::Error::last_os_error()))) }
+    })
+}
+
+pub(crate) fn with_selected(pid: i32, started: Option<i64>, send: impl FnOnce() -> crate::util::ApiResult<()>) -> crate::util::ApiResult<()> {
+    signal_if_current(pid, started, || signal_identity(pid), send)
+}
+
+fn signal_if_current(pid: i32, started: Option<i64>, current: impl FnOnce() -> Option<(u32, Option<i64>)>,
+                     send: impl FnOnce() -> crate::util::ApiResult<()>) -> crate::util::ApiResult<()> {
+    use crate::util::ApiErr;
+    let started = started.ok_or_else(|| ApiErr::new(410, "That process is no longer identifiable in the latest table"))?;
+    if crate::sources::apps::me(&pid.to_string()) { return Err(ApiErr::bad("That's DevDock itself")); }
+    let (uid, current_start) = current().ok_or_else(|| ApiErr::gone("That process is gone"))?;
+    if uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
+    if current_start != Some(started) { return Err(ApiErr::gone("That process is gone")); }
+    // kill takes a PID, so exit and reuse between this check and the syscall remain possible.
+    send()
+}
+
+#[cfg(test)]
+#[test]
+fn stale_selection_never_calls_signal_sender() {
+    let uid = unsafe { libc::getuid() };
+    let me = std::process::id() as i32;
+    let pid = 999_999;
+    for (pid, started, current) in [
+        (pid, Some(1000), Some((uid, Some(2000)))),
+        (pid, Some(1000), Some((uid, None))),
+        (pid, Some(1000), None),
+        (pid, Some(1000), Some((uid ^ 1, Some(1000)))),
+        (me, Some(1000), Some((uid, Some(1000)))),
+    ] {
+        assert!(signal_if_current(pid, started, || current, || panic!("signaled rejected PID")).is_err());
+    }
+    let mut sent = false;
+    signal_if_current(pid, Some(2000), || Some((uid, Some(2000))), || { sent = true; Ok(()) }).unwrap();
+    assert!(sent);
+}
+
 /// Every process we can see, keyed by pid
 pub fn snapshot() -> HashMap<i32, Proc> { Reader::default().snapshot() }
 
@@ -420,4 +469,29 @@ mod bench {
         warm.borrow_mut().snapshot();
         t("snapshot, warm", &|| { warm.borrow_mut().snapshot(); });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn signal_protects_devdocks_parent() {
+    let parent = unsafe { libc::getppid() };
+    let current = Some((unsafe { libc::getuid() }, Some(1000)));
+    let err = signal_if_current(parent, Some(1000), || current, || Ok(())).unwrap_err();
+    assert_eq!(err.msg, "That's DevDock itself");
+}
+
+#[cfg(test)]
+#[test]
+fn selection_without_source_identity_returns_410() {
+    let uid = unsafe { libc::getuid() };
+    let result = signal_if_current(999_999, None, || Some((uid, Some(2000))), || Ok(()));
+    assert_eq!(result.unwrap_err().status, 410);
+}
+
+#[cfg(test)]
+#[test]
+fn signal_identity_reports_owner_and_start_time() {
+    let pid = std::process::id() as i32;
+    let identity = signal_identity(pid);
+    assert_eq!(identity, Some((unsafe { libc::getuid() }, start_time(pid).map(|s| s as i64 * 1000))));
 }

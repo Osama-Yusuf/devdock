@@ -63,7 +63,7 @@
   const SRC = { server: ['servers', 'Ports', s => `${s.pid}:`], agent: ['coding', 'Coding agents', s => `g:${s.pid}`], container: ['containers', 'Containers', s => `c:${s.id}`] };
   const showBtn = s => { const src = SRC[s?.kind]; return src && tabShown(src[0]) ? `<button class="hbtn" data-tab="${src[0]}" data-key="${esc(src[2](s))}" data-name="${esc(s.name || '')}"
     onclick="revealRow(this.dataset.tab, this.dataset.key, this.dataset.name)">${ICON.jump}Show in ${src[1]}</button>` : ''; };
-  const stopBtn = (subjects, label = 'Stop', cls = 'danger') => btn(label, `DevDockViews.home.stop('${subjects.map(s => `${s.kind[0]}${s.pid}`).join(',')}')`, ICON.stop, cls);
+  const stopBtn = (subjects, label = 'Stop', cls = 'danger') => btn(label, `DevDockViews.home.stop('${subjects.map(s => `${s.kind[0]}${s.pid}${s.startedAt == null ? '' : `:${s.startedAt}`}`).join(',')}')`, ICON.stop, cls);
 
   function card(it) {
     const s = it.subject;
@@ -385,12 +385,15 @@
 
   async function stop(refs) {
     closeAllMenus();
-    const list = refs.split(',').map(r => ({ kind: r[0] === 'a' ? 'agent' : 'server', pid: r.slice(1) }));
+    const list = refs.split(',').map(r => {
+      const [pid, startedAt] = r.slice(1).split(':');
+      return { kind: r[0] === 'a' ? 'agent' : 'server', pid, startedAt: startedAt == null ? undefined : Number(startedAt) };
+    });
     const what = list.length === 1 ? `${list[0].kind} ${list[0].pid}` : `${list.length} processes`;
     if (!await confirmDialog(`Stop ${what}?`, `PID${list.length > 1 ? 's' : ''} ${list.map(s => s.pid).join(', ')}`, 'Stop')) return;
     let ok = 0;
     for (const s of list) {
-      if (s.kind === 'agent' ? await sourceAction('coding', 'stop', { pid: s.pid }) : await fetch(`/api/kill/${s.pid}`, { method: 'POST' }).then(r => r.ok).catch(() => false)) ok++;
+      if (s.kind === 'agent' ? await sourceAction('coding', 'stop', { pid: s.pid, startedAt: s.startedAt }) : await signalPort('kill', s.pid, s.startedAt).then(r => r.ok).catch(() => false)) ok++;
     }
     showToast(ok === list.length ? `Stopped ${what}` : `Stopped ${ok} of ${list.length}`, ok === list.length ? undefined : 'warn');
   }

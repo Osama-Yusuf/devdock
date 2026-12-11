@@ -214,10 +214,9 @@ impl Ctx {
     fn reap_idle(&self) {
         let s = self.settings.get();
         if s["autoKillIdle"] != json!(true) || s["idleAfterHours"].as_f64().unwrap_or(0.0) <= 0.0 || self.demo { return; }
-        let me = std::process::id() as i32;
         let reaped: Vec<Value> = self.ports().into_iter().filter(|p| p["idle"] == json!(true) && p["favorite"] != json!(true)).filter_map(|p| {
             let pid: i32 = p["pid"].as_str()?.parse().ok()?;
-            (pid != me && unsafe { libc::kill(pid, libc::SIGTERM) } == 0).then(|| json!({ "port": p["port"], "pid": p["pid"], "path": p["scriptPath"] }))
+            crate::procs::signal_selected(pid, p["startedAt"].as_i64(), libc::SIGTERM).is_ok().then(|| json!({ "port": p["port"], "pid": p["pid"], "path": p["scriptPath"] }))
         }).collect();
         if reaped.is_empty() { return; }
         let ports: Vec<String> = reaped.iter().map(|r| format!(":{}", r["port"])).collect();

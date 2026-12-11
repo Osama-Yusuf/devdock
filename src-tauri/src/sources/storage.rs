@@ -1078,7 +1078,7 @@ fn docker_freed(mut d: Vec<Item>) -> u64 { settle(&mut d); d.iter().map(|i| i.si
 
 /// Listed by what an item holds, so shared ones stay; picked only if cleaning it frees enough
 fn settle(items: &mut Vec<Item>) {
-    items.retain(|i| i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
+    items.retain(|i| i.group == "leftovers" || i.size + i.shared >= MIN_ITEM || matches!(i.how, How::Command(_)) && i.size + i.shared > 0);
     for i in items.iter_mut() {
         if i.size < MIN_ITEM && (i.shared > 0 || !matches!(i.how, How::Command(_))) { i.pick = false; }
     }
@@ -1178,6 +1178,16 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
 
     // project build folders: a marker file in the folder says what it builds into
     for (i, n) in t.nodes.iter().enumerate() {
+        if legacy_staging(&n.name) {
+            let path = t.path(i as u32);
+            if Path::new(&path).starts_with(h) && path != h {
+                let mut item = del("leftovers", path.clone(), "Leftover from an interrupted DevDock clean",
+                    path, "Inspect the contents before moving this folder to the Trash", false);
+                item.how = How::Trash;
+                out.push(item);
+            }
+            continue;
+        }
         if n.markers == 0 { continue; }
         let root = t.path(i as u32);
         if !root.starts_with(&format!("{h}/")) || root.starts_with(&format!("{h}/Library/")) { continue; }
@@ -1240,7 +1250,7 @@ pub fn findings(t: &Tree, h: &str, now: i64, running: &[(String, String)], has: 
         let claimed: Vec<&str> = CACHES.iter().filter_map(|c| c.1.strip_prefix("Library/Caches/")).collect();
         for k in &t.nodes[ci as usize].kids {
             let kn = &t.nodes[*k as usize];
-            if kn.size + kn.shared < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
+            if legacy_staging(&kn.name) || kn.size + kn.shared < 100 << 20 || claimed.contains(&&*kn.name) || NOT_CACHES.iter().any(|x| kn.name.eq_ignore_ascii_case(x)) || kn.name.starts_with("com.apple.") { continue; }
             // offered, not picked: an app's cache is usually just a cache, but DevDock can't know for sure
             let mut it = del("apps", format!("appcache:{}", kn.name), &kn.name, format!("{caches}/{}", kn.name), "The app fills it again as it needs to", false);
             it.blocked = open_app(&kn.name, running);
@@ -1433,6 +1443,10 @@ pub fn docker_size(s: &str) -> u64 {
     (n * m).round() as u64
 }
 
+fn legacy_staging(name: &str) -> bool {
+    name.strip_prefix('.').and_then(|s| s.strip_suffix(".devdock-deleting")).is_some_and(|s| !s.is_empty())
+}
+
 fn project_still_there(p: &Path) -> bool {
     p.parent().is_some_and(|d| MARKERS.iter().any(|m| d.join(m).exists()))
 }
@@ -1468,10 +1482,100 @@ const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Librar
 /// Renamed out of the way first: if DevDock stops halfway, the project sees its build folder
 /// gone (one install brings it back), never a half-deleted one that breaks in odd ways
 fn delete(p: &Path) -> std::io::Result<()> {
-    let tmp = p.with_file_name(format!(".{}.devdock-deleting", p.file_name().unwrap_or_default().to_string_lossy()));
-    if tmp.exists() { std::fs::remove_dir_all(&tmp)?; }
-    std::fs::rename(p, &tmp)?;
-    std::fs::remove_dir_all(&tmp).inspect_err(|_| { let _ = std::fs::rename(&tmp, p); })
+    delete_with(p, remove_staged)
+}
+
+fn remove_staged(tmp: &Path) -> std::io::Result<()> {
+    if tmp.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(tmp) }
+    else { std::fs::remove_file(tmp) }
+}
+
+fn delete_with(p: &Path, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    // Only the first clean in each parent needs to look for earlier sessions' staging.
+    static CHECKED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    let (tmp, check_parent) = {
+        let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = stage_delete(p)?;
+        let parent = p.parent().filter(|dir| checked.insert(dir.to_path_buf()));
+        (tmp, parent)
+    };
+    if let Some(parent) = check_parent { reclaim_staging(parent); }
+    remove(&tmp).inspect_err(|_| {
+        if rename_exclusive(&tmp, p).is_ok() { let _ = xattr::remove(p, STAGING_ATTR); }
+    })
+}
+
+const STAGING_ATTR: &str = "com.devdock.staging";
+
+fn reclaim_staging(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some((original, suffix)) = name.rsplit_once(".devdock-deleting-") else { continue };
+        let Some((pid, serial)) = suffix.split_once('-') else { continue };
+        if !original.starts_with('.') || original.len() < 2 || serial.parse::<u64>().is_err() { continue; }
+        let Some(owner) = pid.parse::<i32>().ok().filter(|p| *p > 0) else { continue };
+        // Another DevDock instance can still be removing or rolling back this directory.
+        if unsafe { libc::kill(owner, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) { continue; }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) &&
+            xattr::get(entry.path(), STAGING_ATTR).ok().flatten().as_deref() == Some(b"1") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
+    stage_delete_with(p, |tmp| xattr::set(tmp, STAGING_ATTR, b"1"))
+}
+
+fn stage_delete_with(p: &Path, tag: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = p.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing file name"))?.to_string_lossy();
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = p.with_file_name(format!(".{name}.devdock-deleting-{}-{id}", std::process::id()));
+        match rename_exclusive(p, &tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        // Only directories are reclaimable. xattr::set operates on the entry itself
+        // (no symlink following). A volume without xattrs can still delete it.
+        if tmp.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            let _ = tag(&tmp);
+        }
+        return Ok(tmp);
+    }
+}
+
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_exclusive_with(from, to, native_rename_exclusive)
+}
+
+fn rename_exclusive_with(from: &Path, to: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match rename(from, to) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {}
+        result => return result,
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        // ponytail: on filesystems without exclusive rename, a destination created
+        // between this check and rename can be replaced.
+        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+fn native_rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn trash(p: &Path) -> Result<String, String> {

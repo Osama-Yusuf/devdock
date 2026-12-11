@@ -127,7 +127,7 @@ impl State {
             }
         }
         let server_subject = |s: &Value| -> Value {
-            let mut o = pick(s, &["pid", "runtime", "ports", "branch", "runtimeIcon", "runtimeColor"]);
+            let mut o = pick(s, &["pid", "startedAt", "runtime", "ports", "branch", "runtimeIcon", "runtimeColor"]);
             o.insert("kind".into(), json!("server"));
             let key = if truthy(&s["procName"]) { "procName" } else { "runtimeName" };
             if let Some(n) = s.get(key) { o.insert("name".into(), n.clone()); }
@@ -135,7 +135,7 @@ impl State {
             Value::Object(o)
         };
         let agent_subject = |a: &Value| -> Value {
-            let mut o = pick(a, &["pid", "name", "agent", "cwd", "branch", "where", "ports"]);
+            let mut o = pick(a, &["pid", "startedAt", "name", "agent", "cwd", "branch", "where", "ports"]);
             o.insert("kind".into(), json!("agent"));
             Value::Object(o)
         };
@@ -413,22 +413,20 @@ impl Home {
 }
 
 impl Home {
-    /// A process from a panel: only yours, only one in the latest table, never DevDock
+    /// A panel selection must identify your process by start time or by its row in the latest table.
     async fn process(c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let pid = crate::util::pid_of(&p["pid"]).ok_or_else(|| ApiErr::bad("Invalid PID"))?;
-        let t = c.table();
-        let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
-        if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
         if name == "reveal" {
+            let t = c.table();
+            let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
+            if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
             if !proc.comm.starts_with('/') || !std::path::Path::new(&proc.comm).exists() { return Err(ApiErr::gone("Can't tell where it lives")); }
             run("/usr/bin/open", &["-R", &proc.comm], Duration::from_secs(10)).await;
             return Ok(json!({}));
         }
-        if pid == std::process::id() as i32 { return Err(ApiErr::bad("That's DevDock itself")); }
-        // the pid the page showed may have ended and been reused since
-        if let Some(s) = p["started"].as_i64() { if proc.started_at != Some(s) { return Err(ApiErr::gone("That process is gone")); } }
         let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-        if unsafe { libc::kill(pid, sig) } != 0 { return Err(ApiErr::new(500, format!("Couldn't stop {pid}: {}", std::io::Error::last_os_error()))); }
+        let started = p["started"].as_i64().or_else(|| c.table().get(&pid)?.started_at);
+        crate::procs::signal_selected(pid, started, sig)?;
         c.poke_ports();
         Ok(json!({}))
     }

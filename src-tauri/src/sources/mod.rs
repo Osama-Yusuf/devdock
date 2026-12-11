@@ -216,7 +216,7 @@ fn refresh_notifications_for_each_source_action() {
         ("limits", "unknown", ""),
         ("home", "kill reveal usageClear usageReveal unknown", "top usage usageInfo netKeep"),
         ("machines", "sshTarget pinPort nearby add act sessions sshCheck customize picture repair confirm remove unknown", "usage portHealth portPhone"),
-        ("storage", "scan stop thinSnapshots run stopClean trashCheck trash apps fdaNow appOpen uninstall dupes dupesReveal dupesTrash dupesLook fda unknown", "tree clean reveal freed volumes chooseFolder"),
+        ("storage", "scan stop thinSnapshots run stopClean trash uninstall dupes dupesTrash fda unknown", "tree clean reveal freed volumes chooseFolder trashCheck dupesLook dupesReveal fdaNow appOpen apps"),
         ("jobs", "name tryStop create save toggle delete run bulk unknown", "detail reveal probe which complete dryrun pick try log"),
         ("k8s", "probe", "object fetch namespaces unknown"),
     ];

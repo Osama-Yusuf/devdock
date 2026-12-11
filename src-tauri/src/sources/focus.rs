@@ -71,9 +71,12 @@ async fn show_app(host: &str, exact: bool, execute: impl AsyncFn(&str, &[&str], 
     checked(execute("/usr/bin/open", &["-a", host], secs(10)).await, "Could not show the terminal app")
 }
 
-// By bundle id: "Rex" also names the server's helper app.
+const REX_APP: &str = "com.superlogical.rex";
+
+// By bundle id first: "Rex" also names the server's helper app.
 async fn activate_rex(execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
-    checked(execute("/usr/bin/open", &["-b", "com.superlogical.rex"], secs(10)).await, "Could not show Rex")
+    if execute("/usr/bin/open", &["-b", REX_APP], secs(10)).await.code == 0 { return Ok(()); }
+    checked(execute("/usr/bin/open", &["-a", "Rex"], secs(10)).await, "Could not show Rex")
 }
 
 async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<()> {
@@ -91,9 +94,6 @@ fn local_rex_app(clients: &str) -> Option<String> {
     apps.next().is_none().then_some(one)
 }
 
-// The app client that refused session.select (Remote Control off). A restarted app gets a new id.
-static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
 async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<()> {
     let id = &s.id;
     let pane = block.and_then(|block| s.rex_windows.get_key_value(block));
@@ -108,19 +108,17 @@ async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl
             // The app keeps its own selected tab, so server focus alone leaves it where it was.
             // Only this client action picks the tab, and it needs Rex's Remote Control setting.
             let app = (clients.code == 0).then(|| local_rex_app(&clients.stdout)).flatten();
-            if let Some(app) = app.filter(|a| REFUSED.lock().unwrap().as_ref() != Some(a)) {
+            // With Remote Control off this costs up to 1.5s per jump.
+            if let Some(app) = app {
                 let (session, window) = (format!("session_id={id}"), format!("window_id={window}"));
                 selected = execute(bin, &["-C", &app, "do", "--autostart=false", "--timeout=1.5s", "session.select", &session, &window], secs(3)).await.code == 0;
-                *REFUSED.lock().unwrap() = (!selected).then_some(app);
             }
         }
     }
-    let shown = !selected && {
-        // 'show' selects the session in the Mac app, on whichever tab it last showed.
-        execute("/usr/bin/osascript", &["-e", "on run argv",
-            "-e", "tell application id \"com.superlogical.rex\" to show (first session whose id ends with (\"/\" & item 1 of argv))",
-            "-e", "end run", id], secs(10)).await.code == 0
-    };
+    // 'show' brings the session's window forward (unminimized), on the tab the app last showed:
+    // the one just selected, if session.select worked.
+    let script = format!("tell application id \"{REX_APP}\" to show (first session whose id ends with (\"/\" & item 1 of argv))");
+    let shown = execute("/usr/bin/osascript", &["-e", "on run argv", "-e", &script, "-e", "end run", id], secs(10)).await.code == 0;
     // Rex raising itself from an Apple event loses to DevDock under macOS cooperative
     // activation and lands second in the window order, so activate it from here every time.
     match activate_rex(execute).await {
@@ -448,21 +446,21 @@ mod tests {
         let s = Raw { id: sid.into(), rex_windows: [("block:b".into(), "window:w".into())].into(), ..Default::default() };
         let app = |id: &str, transport: &str| json!({"client_id": id, "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": transport}, "connection_state": "connected"});
         let local = json!({"clients": [app("client:remote", "tcp"), {"client_id": "client:cli", "principal": {"transport": "unix"}}, app("client:mac", "unix"), {"client_id": "client:gone", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "disconnected"}]}).to_string();
-        // (focus, block, do, show, open) exit codes -> calls made, jump result
-        let sel = vec!["focus", "block", "client", "do", "open"];
-        let refused = vec!["focus", "block", "client", "do", "osascript", "open"];
-        let cached = vec!["focus", "block", "client", "osascript", "open"];
-        for (focus, block, select, show, open, want, ok) in [
-            (0, 0, 0, 0, 0, sel.clone(), true),
-            (0, 0, 0, 0, 1, sel.clone(), true),
-            (0, 1, 0, 0, 0, sel.clone(), true),
-            (0, 0, 1, 0, 0, refused.clone(), true),
-            (0, 0, 1, 0, 0, cached.clone(), true),
-            (0, 0, 0, 1, 1, cached, false),
-            (1, 0, 0, 0, 0, vec!["focus", "osascript", "open"], true),
-            (1, 0, 0, 1, 0, vec!["focus", "osascript", "open"], true),
-            (1, 0, 0, 0, 1, vec!["focus", "osascript", "open"], true),
-            (1, 0, 0, 1, 1, vec!["focus", "osascript", "open"], false),
+        // (focus, block, do, show, open -b, open -a) exit codes -> calls made, jump result
+        let sel = vec!["focus", "block", "client", "do", "osascript", "open"];
+        let short = vec!["focus", "osascript", "open"];
+        let both = vec!["focus", "osascript", "open", "open"];
+        for (focus, block, select, show, open_b, open_a, want, ok) in [
+            (0, 0, 0, 0, 0, 0, sel.clone(), true),
+            (0, 0, 0, 1, 1, 1, [&sel[..], &["open"]].concat(), true),
+            (0, 1, 0, 0, 0, 0, sel.clone(), true),
+            (0, 0, 1, 0, 0, 0, sel.clone(), true),
+            (0, 0, 1, 1, 1, 1, [&sel[..], &["open"]].concat(), false),
+            (1, 0, 0, 0, 0, 0, short.clone(), true),
+            (1, 0, 0, 1, 0, 0, short.clone(), true),
+            (1, 0, 0, 1, 1, 0, both.clone(), true),
+            (1, 0, 0, 0, 1, 1, both.clone(), true),
+            (1, 0, 0, 1, 1, 1, both.clone(), false),
         ] {
             let calls = std::sync::Mutex::new(vec![]);
             let result = show_rex(&s, Some("block:b"), Some("rex"), async |file, args, _| {
@@ -477,8 +475,9 @@ mod tests {
                         assert_eq!(args[5..], ["session.select", &format!("session_id={sid}"), "window_id=window:w"]);
                         (select, String::new())
                     }
-                    "osascript" => (show, String::new()),
-                    "open" => { assert_eq!(args, ["-b", "com.superlogical.rex"]); (open, String::new()) }
+                    "osascript" => { assert!(args[3].contains(REX_APP)); (show, String::new()) }
+                    "open" if args == ["-b", REX_APP] => (open_b, String::new()),
+                    "open" => { assert_eq!(args, ["-a", "Rex"]); (open_a, String::new()) }
                     _ => (0, String::new()),
                 };
                 Out { code, stdout, ..Default::default() }
@@ -486,8 +485,6 @@ mod tests {
             assert_eq!(*calls.lock().unwrap(), want);
             assert_eq!(result.is_ok(), ok);
         }
-        *REFUSED.lock().unwrap() = Some("client:old".into()); // app restarted: new id is tried again
-        assert_eq!(local_rex_app(&local).as_deref(), Some("client:mac"));
         let two = json!({"clients": [{"client_id": "a", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"},
             {"client_id": "b", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"}]}).to_string();
         assert_eq!(local_rex_app(&two), None);

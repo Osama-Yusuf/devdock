@@ -255,7 +255,8 @@ fn worker(sh: &Shared, dev: i32, skip: &HashSet<&str>, prog: &Progress) {
                         let skipped = open && skip.contains(full.as_str());
                         if skipped { sh.denied.lock().unwrap().push(Denied { path: full.clone(), estimate: 0 }); }
                         let closed = !open || skipped;
-                        let fold = fold(&name);
+                        // ~/.gradle is Gradle's own cache, not a project's: storage.rs lists ~/.gradle/caches
+                        let fold = fold(&name) && !(name == ".gradle" && std::env::var("HOME").is_ok_and(|h| full.ends_with(&format!("{h}/.gradle"))));
                         nodes.push(Node { name: name.into(), parent: id, mtime, closed, folded: fold, ..Default::default() });
                         nodes[id as usize].kids.push(child);
                         if !closed { more.push((child, full, fold)); }

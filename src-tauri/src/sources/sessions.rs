@@ -176,7 +176,11 @@ impl Sessions {
         get().ok_or_else(|| ApiErr::gone("That session is gone"))
     }
 
-    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> super::Action<'a> {
+        super::Action::refresh(self.session_action(c, name, p))
+    }
+
+    async fn session_action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let s = self.find(c, p).await?;
         let m = s.raw.mux.unwrap();
         let bin = m.bin().ok_or_else(|| ApiErr::gone("That session is gone"))?;

@@ -111,8 +111,8 @@ impl Sources {
 
     fn dispatch<'a>(&'a self, c: &'a Ctx, id: &str, name: &'a str, p: &'a Value) -> Action<'a> {
         match id {
-            "sessions" => Action::refresh(self.sessions.action(c, name, p)),
-            "containers" => Action::refresh(self.containers.action(c, name, p)),
+            "sessions" => self.sessions.action(c, name, p),
+            "containers" => self.containers.action(c, name, p),
             "apps" => self.apps.action(c, name, p),
             "coding" => self.coding.action(c, name, p),
             "agents" => self.agents.action(c, name, p),

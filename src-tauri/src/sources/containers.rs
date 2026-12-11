@@ -503,10 +503,12 @@ impl Containers {
     }
 
     /// Anything an action changes shows up in the next scan, sizes included
-    pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        let r = self.act(c, name, p).await;
-        *self.df.lock().unwrap() = None;
-        r
+    pub(super) fn action<'a>(&'a self, c: &'a Ctx, name: &'a str, p: &'a Value) -> super::Action<'a> {
+        super::Action::refresh(async move {
+            let r = self.act(c, name, p).await;
+            *self.df.lock().unwrap() = None;
+            r
+        })
     }
 
     async fn act(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {

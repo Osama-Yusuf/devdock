@@ -79,7 +79,7 @@ async fn activate_rex(execute: impl AsyncFn(&str, &[&str], std::time::Duration) 
     checked(execute("/usr/bin/open", &["-a", "Rex"], secs(10)).await, "Could not show Rex")
 }
 
-async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<bool> {
+async fn rex(s: &Raw, block: Option<&str>) -> ApiResult<RexTab> {
     let bin = block.and_then(|_| Mux::Rex.bin());
     show_rex(s, block, bin.as_deref(), run).await
 }
@@ -94,14 +94,23 @@ fn local_rex_app(clients: &str) -> Option<String> {
     apps.next().is_none().then_some(one)
 }
 
-// Ok(true): Rex is up but the app refused to pick the tab because Remote Control is off.
-async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<bool> {
+#[derive(Debug, PartialEq)]
+enum RexTab { Selected, RemoteControlOff, Unknown }
+
+// Rex.app's refusal reads "... is not accepting actions. Turn on Remote Control in its Settings
+// under General." A connected app that never answers is the same setting, seen from outside.
+fn remote_control_off(stderr: &str) -> bool {
+    let e = stderr.to_lowercase();
+    ["not accepting actions", "remote control", "timed out", "deadline exceeded", "timeout"].iter().any(|k| e.contains(k))
+}
+
+async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl AsyncFn(&str, &[&str], std::time::Duration) -> Out) -> ApiResult<RexTab> {
     let id = &s.id;
     let pane = block.and_then(|block| s.rex_windows.get_key_value(block));
-    let (mut selected, mut refused) = (false, false);
+    let mut tab = RexTab::Unknown;
     if let (Some(bin), Some((block, window))) = (bin, pane) {
-        let tab = execute(bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await;
-        if tab.code == 0 {
+        let focused = execute(bin, &["focus", "-s", id, "--autostart=false", "--", window], secs(10)).await;
+        if focused.code == 0 {
             // A failed pane focus still leaves the right tab worth selecting.
             let pane_args = ["block", "focus", "-s", id, "-w", window, "--autostart=false", "--", block];
             let (_, clients) = tokio::join!(execute(bin, &pane_args, secs(10)),
@@ -113,9 +122,7 @@ async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl
             if let Some(app) = app {
                 let (session, window) = (format!("session_id={id}"), format!("window_id={window}"));
                 let out = execute(bin, &["-C", &app, "do", "--autostart=false", "--timeout=1.5s", "session.select", &session, &window], secs(3)).await;
-                selected = out.code == 0;
-                // Rex.app's own refusal: "... Turn on Remote Control in its Settings under General."
-                refused = !selected && out.stderr.contains("Remote Control");
+                if out.code == 0 { tab = RexTab::Selected } else if remote_control_off(&out.stderr) { tab = RexTab::RemoteControlOff }
             }
         }
     }
@@ -126,10 +133,10 @@ async fn show_rex(s: &Raw, block: Option<&str>, bin: Option<&str>, execute: impl
     // Rex raising itself from an Apple event loses to DevDock under macOS cooperative
     // activation and lands second in the window order, so activate it from here every time.
     match activate_rex(execute).await {
-        Err(e) if selected || shown => eprintln!("rex jump: session on screen, activation failed: {e:?}"),
+        Err(e) if tab == RexTab::Selected || shown => eprintln!("rex jump: session on screen, activation failed: {e:?}"),
         r => r?,
     }
-    Ok(refused)
+    Ok(tab)
 }
 
 #[derive(Clone, Copy)]
@@ -144,7 +151,7 @@ impl Action {
 pub(super) async fn session(c: &Ctx, s: &Raw, target: Option<&str>, action: Action) -> ApiResult<Value> {
     if s.mux == Some(Mux::Tmux) && target.is_some_and(|v| !s.targets.iter().any(|t| t == v)) { return Err(ApiErr::gone("That pane is gone")); }
     let shown = match s.mux {
-        Some(Mux::Rex) => if rex(s, target).await? { return Ok(json!({"tab": false, "reason": "remote-control"})) } else { true },
+        Some(Mux::Rex) => if rex(s, target).await? == RexTab::RemoteControlOff { return Ok(json!({"tab": false, "reason": "remote-control"})) } else { true },
         Some(Mux::Tmux) => tmux(c, &s.id, target, action).await?,
         Some(Mux::Herdr) => herdr(c, s, target).await?,
         _ => return Err(ApiErr::bad("Cannot show this session")),
@@ -490,8 +497,12 @@ mod tests {
             assert_eq!(*calls.lock().unwrap(), want);
             assert_eq!(result.is_ok(), ok);
             // only Rex's own Remote Control refusal asks for the hint
-            if ok { assert_eq!(result.unwrap(), focus == 0 && select == 1); }
+            if ok { assert_eq!(result.unwrap() == RexTab::RemoteControlOff, focus == 0 && select == 1); }
         }
+        // refusal or a silent app: flag it; anything else is not about Remote Control
+        assert!(remote_control_off("Rex.app is NOT accepting actions."));
+        assert!(remote_control_off("timed out"));
+        for other in ["", "unknown client", "connection refused"] { assert!(!remote_control_off(other)); }
         let two = json!({"clients": [{"client_id": "a", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"},
             {"client_id": "b", "info": {"kind": "app", "platform": "macos"}, "principal": {"transport": "unix"}, "connection_state": "connected"}]}).to_string();
         assert_eq!(local_rex_app(&two), None);

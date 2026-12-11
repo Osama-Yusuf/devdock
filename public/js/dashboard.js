@@ -112,6 +112,16 @@
       t._timer = setTimeout(() => t.remove(), 2500);
     }
 
+    // A Rex jump that could not pick the tab (agents' Jump, Sessions' Show in Rex)
+    window.rexHint = result => {
+      if (!globalThis.RexHint?.take(result, currentSettings)) return;
+      RexHint.show(() => {
+        currentSettings.rexHintOff = true;
+        fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rexHintOff: true }) })
+          .then(r => { if (!r.ok) throw 0; }).catch(() => showToast('Could not save that', 'warn'));
+      });
+    };
+
     // ── Kill / Restart ───────────────────────────────────────────────
     async function killPids(pids, message) {
       closeAllMenus();
@@ -1146,6 +1156,7 @@
 
       $('showOther').checked = currentSettings.showOtherProcesses || false;
       $('notificationsToggle').checked = currentSettings.notifications !== false;
+      $('rexHintToggle').checked = !currentSettings.rexHintOff;
       $('groupingDepth').value = String(currentSettings.groupingDepth ?? 1);
       $('showHistoryToggle').checked = currentSettings.showHistory !== false;
       $('showExportToggle').checked = currentSettings.showExport || false;
@@ -1296,6 +1307,7 @@
         runtimes,
         showOtherProcesses: $('showOther').checked,
         notifications: notifs,
+        rexHintOff: !$('rexHintToggle').checked,
         groupingDepth: newDepth,
         showHistory: $('showHistoryToggle').checked,
         showExport: $('showExportToggle').checked,
@@ -1602,14 +1614,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params || {}),
       }).catch(() => null);
       const body = res && await res.json().catch(() => ({}));
-      if (res?.ok) {
-        if (globalThis.RexHint?.take(body, currentSettings)) RexHint.show(() => {
-          currentSettings = { ...currentSettings, rexHintOff: true };
-          fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rexHintOff: true }) })
-            .then(r => { if (!r.ok) throw 0; }).catch(() => showToast('Could not save that', 'warn'));
-        });
-        return body;
-      }
+      if (res?.ok) return body;
       const message = body?.error || 'Something went wrong';
       if (onError) onError(message);
       else showToast(message, 'warn');

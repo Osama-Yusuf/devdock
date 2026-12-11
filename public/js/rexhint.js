@@ -11,6 +11,8 @@
     show(save) {
       const t = document.createElement('div');
       t.className = 'toast toast-info rex-hint';
+      t.setAttribute('role', 'status');
+      t.setAttribute('aria-live', 'polite');
       t.innerHTML = `<div>Opened Rex on its last tab. To land on the exact tab, turn on Remote Control in Rex: Settings &rsaquo; General &rsaquo; Remote Control.</div>
         <div class="rex-hint-sub">Optional: without it, DevDock still brings Rex up on its last tab.</div>
         <div class="rex-hint-btns"><button data-k="ok">Got it</button><button data-k="never">Don't show again</button></div>`;
@@ -20,6 +22,13 @@
         if (k === 'never') save();
         t.remove();
       };
+      // ~12s, paused while the pointer or keyboard focus is on it
+      let timer;
+      const arm = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), 12000); };
+      const hold = () => clearTimeout(timer);
+      t.addEventListener('mouseenter', hold); t.addEventListener('focusin', hold);
+      t.addEventListener('mouseleave', arm); t.addEventListener('focusout', arm);
+      arm();
       document.body.appendChild(t);
     },
   };

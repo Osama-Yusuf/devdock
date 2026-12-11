@@ -229,7 +229,7 @@
     closeAllMenus();
     const a = byPid(pid);
     if (!a) return;
-    sourceAction('coding', 'focus', { pid }).then(r => r?.here && openHere(pid));
+    sourceAction('coding', 'focus', { pid }).then(r => { window.rexHint?.(r); if (r?.here) openHere(pid); });
   }
   // a multiplexer pane, opened in DevDock's own terminal
   function openHere(pid) {

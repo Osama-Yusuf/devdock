@@ -117,6 +117,9 @@
     check: svg('<polyline points="20 6 9 17 4 12"/>', 14),
     up: svg('<polyline points="15 18 9 12 15 6"/>', 14),
   };
+  // what the demo server refuses (server.rs guard): shown disabled, never sent
+  const DEMO_TIP = 'Disabled in demo';
+  const demoOff = () => S().demo ? ` disabled title="${DEMO_TIP}"` : '';
   const GROUPS = {
     builds: ['Project build folders', 'node_modules, target and other folders a project rebuilds'],
     caches: ['Package caches', 'What npm, Homebrew, pip and friends downloaded once'],
@@ -139,7 +142,7 @@
   let hiddenOpen = false, thinning = false, mapHidden;
   const GB = 1e9;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
+  const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 45 ? '1 month' : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
   const tail = (s, n = 46) => s.length > n ? '…' + s.slice(-n + 1) : s;
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 
@@ -171,6 +174,7 @@
   const PERIODS = [['session', 'this session'], ['day', 'today'], ['week', 'this week'], ['month', 'this month'], ['year', 'this year'], ['all', 'all time']];
   const TIERS = [[250e9, 'Diamond', '#7dd3fc'], [50e9, 'Gold', '#fbbf24'], [10e9, 'Silver', '#cbd5e1'], [1e9, 'Bronze', '#e0904a'], [0, '', 'var(--text-dim)']];
   async function loadFreed() {
+    if (S().demo) return; // no freed log in the demo
     const current = visit;
     const f = await sourceAction('storage', 'freed');
     if (f && current === visit && canvas) { freed = f; paintFreed(); }
@@ -518,7 +522,7 @@
       </div>
       <div class="st-bar">
         <div class="tp-periods" role="tablist" id="stPanes">
-          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button><button data-act="pane" data-v="apps">Apps</button><button data-act="pane" data-v="dupes">Duplicates</button>
+          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button><button data-act="pane" data-v="apps"${demoOff()}>Apps</button><button data-act="pane" data-v="dupes"${demoOff()}>Duplicates</button>
         </div>
         <div class="st-crumbs" id="stCrumbs"></div>
         <div class="tp-periods st-modes" id="stModes">
@@ -551,7 +555,7 @@
     // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
     events.on(canvas, 'mousedown', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
-      if (vol || !s || s === 'center' || !s.path || s.node.v) return; // the bin is the startup disk's
+      if (vol || S().demo || !s || s === 'center' || !s.path || s.node.v) return; // the bin is the startup disk's; never in the demo
       e.preventDefault(); // no text selection while it's dragged
       dragSrc = s;
       window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
@@ -576,7 +580,7 @@
       if (shape && hot !== shape && !document.body.classList.contains('bin-dragging')) { hot = shape; draw(); }
     });
     events.on(list, 'mousedown', e => {
-      if (vol || e.target.closest('.actions-trigger, .actions-menu')) return;
+      if (vol || S().demo || e.target.closest('.actions-trigger, .actions-menu')) return;
       const item = rowBinItem(e.target);
       if (!item) return;
       e.preventDefault();
@@ -596,7 +600,7 @@
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);
     window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: refreshTree });
-    if (!S().demo) loadFreed();
+    loadFreed();
   }
 
   async function refreshTree() {
@@ -861,13 +865,13 @@
     const sc = s.scan || {};
     const line = view.querySelector('#stScan');
     if (s.demo) {
-      line.html = `<span>Static preview</span><button class="hbtn" data-act="scan" disabled>${I.scan} Scan</button>`;
+      line.html = `<span>Static preview</span><button class="hbtn" data-act="scan"${demoOff()}>${I.scan} Scan</button>`;
     } else if (sc.running) {
       const pct = Math.min(99, sc.bytes / (d.data || 1) * 100);
       line.html = `<div class="st-progress"><i style="width:${pct}%"></i></div><span class="st-live"><b>${(sc.files / 1e6).toFixed(sc.files > 1e6 ? 1 : 2)}M</b> files · <b>${fmtBytes(sc.bytes)}</b> counted · ${Math.round((Date.now() - sc.started) / 1000)}s</span>
         <button class="hbtn" data-act="scan">${I.stop} Stop</button>`;
     } else {
-      line.html = sc.at ? `<span>${I.clock} Scanned ${ago(Date.now() - sc.at) === 'today' ? new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
+      line.html = sc.at ? `<span>${I.clock} Scanned ${{ today: new Date(sc.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), yesterday: 'yesterday' }[ago(Date.now() - sc.at)] ?? ago(Date.now() - sc.at) + ' ago'} in ${Math.round(sc.took / 1000)}s</span><button class="hbtn" data-act="scan">${I.scan} Scan again</button>`
         : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
     }
     const rc = view.querySelector('#stReclaim');
@@ -925,8 +929,8 @@
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-st-action="open" data-path="${esc(s.path)}">Open</button>` : ''}
-        <button data-st-action="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
-        ${vol ? '' : `<div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}">Add to the bin</button>`}</div>` : '<span></span>';
+        <button data-st-action="reveal" data-path="${esc(s.path)}"${demoOff()}>Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
+        ${vol ? '' : `<div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}"${demoOff()}>Add to the bin</button>`}</div>` : '<span></span>';
       return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${can ? `data-path="${esc(s.path)}"` : ''} ${n.d && can && !n.fold && !n.closed ? 'data-act="open"' : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>
@@ -986,7 +990,7 @@
       <input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? 'checked' : ''} ${i.blocked ? 'disabled' : ''}>
       <div class="st-item-main"><div class="st-item-title">${esc(i.title)}${i.age != null && i.group === 'builds' ? `<em>untouched ${ago(i.age)}</em>` : ''}</div>
         <div class="st-item-sub">${where}</div>
-        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}">Clean automatically…</button>` : ''}</div></div>
+        <div class="st-item-after"><span class="st-how st-how-${i.how}">${HOW[i.how][2]}${label}</span>${esc(i.blocked || i.after)}${tabShown('jobs') && window.DevDockViews?.jobs?.autoCleaner(i.id) ? `<button type="button" class="linkish st-auto" data-act="autoclean" data-v="${esc(i.id)}"${demoOff()}>Clean automatically…</button>` : ''}</div></div>
       <b class="st-item-size">${i.shared ? `${fmtBytes(i.size + i.shared)}<em title="Other folders share ${esc(fmtBytes(i.shared))} of it (hard links or clones): that stays on disk until they go too">shared, frees ${fmtBytes(i.size)}</em>` : i.how === 'command' && i.size === 0 ? '?' : fmtBytes(i.size)}</b></label>`;
   }
 
@@ -1054,6 +1058,7 @@
     ov.addEventListener('click', e => { if (e.target === ov && !ov.dataset.running) close(); });
     ov.querySelector('#stRvCancel').onclick = close;
     const ask = ov.querySelector('#stRvAsk'), go = ov.querySelector('#stRvGo');
+    if (S().demo) for (const b of [ask, go]) if (b) { b.disabled = true; b.title = DEMO_TIP; } // like Scan: nothing runs
     if (ask) ask.onclick = async () => {
       const a = reviewer(), top = [...sel].sort((x, y) => y.size - x.size).slice(0, 40); // the agent takes 40 items
       ask.disabled = go.disabled = true;

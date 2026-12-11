@@ -12,6 +12,7 @@ mod volumes;
 
 use crate::state::Ctx;
 use crate::util::{ApiErr, ApiResult, Get, now_ms, run};
+use super::action_body::{decode, CleanStep};
 use cleanup::freed_log;
 pub use findings::{How, Item, docker_size, findings};
 pub use remove::safe;
@@ -40,7 +41,7 @@ impl Storage {
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
             }
             "clean" if c.demo => Ok(json!({ "items": crate::demo::get_frozen("storageClean") })),
-            "thinSnapshots" => self.thin_snapshots(c, p).await,
+            "thinSnapshots" => self.thin_snapshots(c, decode(p)?).await,
             "scan" if !vol_of(p).is_empty() => self.start_volume(p),
             "stop" if !vol_of(p).is_empty() => self.stop_volume(),
             "scan" => self.start(p["quick"] == true),
@@ -48,18 +49,18 @@ impl Storage {
             "tree" => self.tree_view(c, p).await,
             "freed" => Ok(freed_log(c, *self.since.get_or_init(now_ms))),
             "clean" => self.clean_list(c).await,
-            "run" => self.run(c, p.str_of("id"), p.str_of("step")).await,
-            "stopClean" => Ok(json!({ "active": self.tools.stop(p.str_of("step")) })),
-            "trashCheck" => self.check_trash(c, p).await,
-            "trash" | "reveal" => self.trash_or_reveal(c, name, p).await,
+            "run" => { let step: CleanStep = decode(p)?; self.run(c, &step.id, &step.step).await },
+            "stopClean" => Ok(json!({ "active": self.tools.stop(&decode::<CleanStep>(p)?.step) })),
+            "trashCheck" => self.check_trash(c, decode(p)?).await,
+            "trash" | "reveal" => self.trash_or_reveal(c, name, decode(p)?).await,
             "apps" => self.apps(c).await,
             // granted Full Disk Access since the list was made? (macOS applies it only after a restart)
             "fdaNow" => Ok(json!({ "fda": full_disk_access() })),
             "appOpen" => self.app_open(c, p).await,
-            "uninstall" => self.uninstall(c, p).await,
+            "uninstall" => self.uninstall(c, decode(p)?).await,
             "dupes" => self.duplicates(c, p).await,
             "dupesReveal" => self.reveal_duplicate(p).await,
-            "dupesTrash" => self.trash_dupes(c, p).await,
+            "dupesTrash" => self.trash_dupes(c, decode(p)?).await,
             "dupesLook" => self.preview_duplicates(p),
             "fda" => {
                 run("/usr/bin/open", &["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], Duration::from_secs(10)).await;

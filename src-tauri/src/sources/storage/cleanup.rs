@@ -1,13 +1,14 @@
 //! Runs cleanup operations and accounts for recovered bytes in the storage log.
+use crate::sources::action_body::{ThinningRequest, TrashSelection};
 use super::applications::running;
 use super::findings::{How, docker_size, open_app};
 use super::hidden::Snapshots;
 use super::remove::{delete, project_still_there, safe, trash};
 use super::state::Storage;
 use super::tool;
-use super::volumes::{free_bytes, vol_of};
+use super::volumes::free_bytes;
 use crate::state::Ctx;
-use crate::util::{ApiErr, ApiResult, Get, find_bin, now_ms, run};
+use crate::util::{ApiErr, ApiResult, find_bin, now_ms, run};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -17,18 +18,18 @@ pub(super) const LOG: &str = "storage-log.jsonl";
 
 impl Storage {
     /// the bin asks before it takes something: the same rules a trash runs by, nothing moved
-    pub(super) async fn check_trash(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
-        let path = p.str_of("path").to_string();
+    pub(super) async fn check_trash(&self, c: &Ctx, p: TrashSelection) -> ApiResult<Value> {
+        let path = p.path;
         if !self.tree(c).await.is_some_and(|t| t.size(&path).is_some()) { return Err(ApiErr::gone("That isn't in the last scan")); }
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
         safe(&path, &c.data).map_err(ApiErr::bad)?;
         Ok(json!({ "size": self.size_of(&path) }))
     }
 
-    pub(super) async fn trash_or_reveal(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        let path = p.str_of("path").to_string();
-        if name == "trash" && !vol_of(p).is_empty() { return Err(ApiErr::bad("Only on the startup disk")); }
-        let known = self.map_for(c, p).await.is_some_and(|t| t.size(&path).is_some());
+    pub(super) async fn trash_or_reveal(&self, c: &Ctx, name: &str, p: TrashSelection) -> ApiResult<Value> {
+        let path = p.path;
+        if name == "trash" && !matches!(p.volume.as_str(), "" | "/") { return Err(ApiErr::bad("Only on the startup disk")); }
+        let known = self.map_for(c, &p.volume).await.is_some_and(|t| t.size(&path).is_some());
         if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
         if name == "reveal" {
             if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
@@ -45,12 +46,12 @@ impl Storage {
         Ok(json!({ "size": size }))
     }
 
-    pub(super) async fn thin_snapshots(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+    pub(super) async fn thin_snapshots(&self, c: &Ctx, p: ThinningRequest) -> ApiResult<Value> {
         const BYTES: u64 = 1_000_000_000;
         if c.demo || cfg!(test) || std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some() {
             return Err(ApiErr::bad("Snapshot thinning is unavailable on this disk"));
         }
-        if p["confirmed"] != true || p["bytes"].as_u64() != Some(BYTES) {
+        if p.confirmed != Some(true) || p.bytes != Some(BYTES) {
             return Err(ApiErr::bad("Confirm the amount to request first"));
         }
         let _lock = self.snapshot_lock.try_lock().map_err(|_| ApiErr::bad("A snapshot operation is already running"))?;

@@ -15,7 +15,7 @@
 //! once per bundle. Quit is the Apple Event an app gets from the Dock, so it can ask to save;
 //! macOS asks once per app whether DevDock may send it. Force quit is SIGKILL.
 use crate::state::Ctx;
-use crate::util::{basename, home, pid_of, round1, run, secs, ApiErr, ApiResult};
+use crate::util::{basename, home, round1, run, secs, ApiErr, ApiResult};
 use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -172,9 +172,6 @@ fn gone(pid: i32) -> bool { (unsafe { libc::kill(pid, 0) }) != 0 }
 
 fn s(v: &Value, k: &str) -> Option<String> { v[k].as_str().map(String::from) }
 
-/// The pid the page sent, as the string the list uses
-fn pid_param(p: &Value) -> String { pid_of(&p["pid"]).map(|x| x.to_string()).unwrap_or_default() }
-
 impl Apps {
     async fn bundle_info(&self, p: Option<&str>) -> Info {
         let Some(p) = p.filter(|p| p.ends_with(".app")) else { return Info::default() };
@@ -297,14 +294,18 @@ impl Apps {
     }
 
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
-        let pid = pid_param(p);
+        self.selected_action(c, name, super::action_body::decode(p)?).await
+    }
+
+    async fn selected_action(&self, c: &Ctx, name: &str, p: super::action_body::ProcessSelection) -> ApiResult<Value> {
+        let pid = p.pid()?.to_string();
         match name {
-            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a, p["started"].as_i64().or(a["startedAt"].as_i64())).await?; }
+            "quit" => { let a = self.app(c, &pid).await?; self.quit(&a, p.started.or(a["startedAt"].as_i64())).await?; }
             "forceQuit" => {
                 let a = self.app(c, &pid).await?;
                 if me(&pid) { return Err(bad("That's DevDock itself")); }
                 let main = pid.parse().map_err(|_| bad("Invalid PID"))?;
-                let started = p["started"].as_i64().or(a["startedAt"].as_i64());
+                let started = p.started.or(a["startedAt"].as_i64());
                 crate::procs::with_selected(main, started, || Ok(()))?;
                 for x in a["processes"].as_array().into_iter().flatten().filter(|x| x["own"] == json!(true)) {
                     if let Some(n) = x["pid"].as_str().and_then(|s| s.parse().ok()) { let identity = if n == main { started } else { x["startedAt"].as_i64() };
@@ -316,8 +317,8 @@ impl Apps {
                 let row = self.fresh(c, |apps| apps.iter().flat_map(|a| a["processes"].as_array().into_iter().flatten())
                     .find(|row| row["pid"] == pid).cloned()).await.ok_or_else(|| ApiErr::gone("That process is gone"))?;
                 let n = pid.parse().map_err(|_| bad("Invalid PID"))?;
-                let started = p["started"].as_i64().or(row["startedAt"].as_i64());
-                crate::procs::signal_selected(n, started, if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
+                let started = p.started.or(row["startedAt"].as_i64());
+                crate::procs::signal_selected(n, started, if p.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM })?;
             }
             "show" => { let a = self.app(c, &pid).await?; Self::open(&a).await; }
             "reveal" => {
@@ -327,7 +328,7 @@ impl Apps {
             // quit, wait for it to go, open it again
             "restart" => {
                 let a = self.app(c, &pid).await?;
-                self.quit(&a, p["started"].as_i64().or(a["startedAt"].as_i64())).await?;
+                self.quit(&a, p.started.or(a["startedAt"].as_i64())).await?;
                 let n: i32 = pid.parse().unwrap_or(0);
                 for _ in 0..40 { if gone(n) { break; } tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
                 if !gone(n) { return Err(ApiErr::new(409, format!("{} is still running", a["name"].as_str().unwrap_or("")))); }

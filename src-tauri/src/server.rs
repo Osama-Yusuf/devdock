@@ -2,7 +2,6 @@
 //! page is unchanged. Only this Mac and only DevDock's own page: the Host check stops DNS
 //! rebinding, the Origin check stops other websites (a form POST or a WebSocket needs no CORS),
 //! and the key (auth.rs) stops other processes on this Mac.
-mod action_body;
 
 use crate::state::ctx;
 use crate::util::{find_bin, pid_of, run, secs, shq, ApiErr, Get};
@@ -331,7 +330,7 @@ async fn open_terminal(b: Bytes) -> R {
 // ── sources ──────────────────────────────────────────────────────────
 async fn source_action(Path((id, action)): Path<(String, String)>, b: Bytes) -> Response {
     let c = ctx();
-    let params = action_body::decode(&id, &action, &b);
+    let params = body(&b);
     match c.sources.action(c, &id, &action, &params).await {
         Ok(mut v) => {
             if !v.is_object() { v = json!({}); }

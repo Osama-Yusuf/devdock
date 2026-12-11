@@ -40,7 +40,7 @@ impl Drop for Hold<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqC
 
 impl Storage {
     pub(super) async fn tree_view(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
-        let t = self.map_for(c, p).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
+        let t = self.map_for(c, super::volumes::vol_of(p)).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
         let path = p.str_of("path");
         let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
         Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))

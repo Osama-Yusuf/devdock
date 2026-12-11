@@ -86,8 +86,8 @@ impl Storage {
     }
 
     /// The map a tree or reveal reads: the startup disk's, or the picked disk's
-    pub(super) async fn map_for(&self, c: &Ctx, p: &Value) -> Option<Arc<Tree>> {
-        if vol_of(p).is_empty() { self.tree(c).await } else { self.vol_map(vol_of(p)) }
+    pub(super) async fn map_for(&self, c: &Ctx, volume: &str) -> Option<Arc<Tree>> {
+        if matches!(volume, "" | "/") { self.tree(c).await } else { self.vol_map(volume) }
     }
 
     pub(super) fn vol_map(&self, vol: &str) -> Option<Arc<Tree>> {

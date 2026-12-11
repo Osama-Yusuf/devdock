@@ -96,12 +96,9 @@ impl Storage {
 
     /// The app to the Trash first (if macOS won't, nothing else is touched), then each picked
     /// leftover that is still one of its leftovers right now
-    pub(super) async fn uninstall(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+    pub(super) async fn uninstall(&self, c: &Ctx, p: crate::sources::action_body::UninstallSelection) -> ApiResult<Value> {
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
-        let id = p.str_of("id").to_string();
-        // keepApp: just clean what it left (the app stays, starts fresh next time)
-        let keep = p["keepApp"] == true;
-        let picks: Vec<String> = p["picks"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let (id, keep, picks) = (p.id, p.keep_app, p.picks);
         let (app, others) = tokio::task::spawn_blocking(move || {
             let list: Vec<uninstall::App> = uninstall::bundles(&uninstall::app_dirs()).iter().filter_map(|p| uninstall::info(p)).collect();
             let app = list.iter().find(|a| a.id == id && a.bid != "com.devdock.desktop").cloned();
@@ -157,10 +154,10 @@ impl Storage {
 
     /// Picked copies to the Trash. Never a group's last copy, and only while the copy kept and the
     /// one going still hold the bytes the search found (a file edited since isn't a duplicate)
-    pub(super) async fn trash_dupes(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+    pub(super) async fn trash_dupes(&self, c: &Ctx, p: crate::sources::action_body::DuplicateSelection) -> ApiResult<Value> {
         if c.demo { return Err(ApiErr::bad("Not in the demo")); }
         let _map = self.hold(c).await;
-        let picks: Vec<String> = p["paths"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let picks = p.paths;
         let groups = self.dupes.lock().unwrap().2.clone();
         let out = tokio::task::spawn_blocking(move || {
             // one run at a time: two at once could each count the other's pick as the copy kept

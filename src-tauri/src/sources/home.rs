@@ -393,7 +393,8 @@ impl Home {
         match name {
             // what's using the CPU, memory, disk or network, for the panels under Home's vitals
             "top" => Ok(self.top.scan(c, match p.str_of("by") { b @ ("mem" | "disk" | "net") => b, _ => "cpu" }).await),
-            "kill" | "reveal" => Self::process(c, name, p).await,
+            "kill" => Self::kill(c, super::action_body::decode(p)?),
+            "reveal" => Self::reveal(c, p).await,
             // the usage history (see usage.rs), for the panels' periods and Settings
             // per-app traffic is measured only while someone looks: the past view keeps it measuring too
             "netKeep" => { if Self::recording(c) { self.top.net.start(); } Ok(json!({})) }
@@ -418,18 +419,20 @@ impl Home {
 
 impl Home {
     /// A panel selection must identify your process by start time or by its row in the latest table.
-    async fn process(c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+    async fn reveal(c: &Ctx, p: &Value) -> ApiResult<Value> {
         let pid = crate::util::pid_of(&p["pid"]).ok_or_else(|| ApiErr::bad("Invalid PID"))?;
-        if name == "reveal" {
-            let t = c.table();
-            let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
-            if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
-            if !proc.comm.starts_with('/') || !std::path::Path::new(&proc.comm).exists() { return Err(ApiErr::gone("Can't tell where it lives")); }
-            run("/usr/bin/open", &["-R", &proc.comm], Duration::from_secs(10)).await;
-            return Ok(json!({}));
-        }
-        let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-        let started = p["started"].as_i64().or_else(|| c.table().get(&pid)?.started_at);
+        let t = c.table();
+        let proc = t.get(&pid).ok_or_else(|| ApiErr::gone("That process is gone"))?;
+        if proc.uid != unsafe { libc::getuid() } { return Err(ApiErr::bad("That process belongs to macOS or another user")); }
+        if !proc.comm.starts_with('/') || !std::path::Path::new(&proc.comm).exists() { return Err(ApiErr::gone("Can't tell where it lives")); }
+        run("/usr/bin/open", &["-R", &proc.comm], Duration::from_secs(10)).await;
+        Ok(json!({}))
+    }
+
+    fn kill(c: &Ctx, selection: super::action_body::ProcessSelection) -> ApiResult<Value> {
+        let pid = selection.pid()?;
+        let sig = if selection.force.unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
+        let started = selection.started.or_else(|| c.table().get(&pid)?.started_at);
         crate::procs::signal_selected(pid, started, sig)?;
         c.poke_ports();
         Ok(json!({}))

@@ -1,20 +1,21 @@
-<p align="center">
-  <img src="assets/icon.svg" width="128" alt="DevDock icon" />
-</p>
+# DevDock
 
-<h1 align="center">DevDock</h1>
+Find which project or coding agent started a dev server on your Mac, then jump to its session or stop the server.
 
-<p align="center">A macOS app that shows everything running on your Mac (dev servers, terminal sessions, containers, coding agents, scheduled jobs) and lets you jump in or shut it down.</p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/demo.png">
+  <img src="docs/demo.gif" alt="Port 3000 belongs to Claude Code in the storefront tmux session on feat/checkout. Home shows the same server using 246% CPU with a Stop button." />
+</picture>
 
-<p align="center">
-  <a href="https://github.com/Osama-Yusuf/devdock/releases/latest"><b>Download for macOS</b></a>
-</p>
+[Download for macOS](https://github.com/Osama-Yusuf/devdock/releases/latest) · [View the still image](docs/demo.png)
 
-<p align="center"><img src="docs/home.png" alt="DevDock Home tab" /></p>
+## Port 3000 already in use?
+
+Open **Ports** (⌘2), search for `3000` and group by agent session to see who started the server. In **Sessions** (⌘3), find the session listing that port and open it. If the server is pinning the CPU, its **Home** card has a **Stop** button.
 
 ## Install
 
-Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. Releases are signed and notarized by Apple, so they open without Gatekeeper warnings.
+Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. Official releases are signed and notarized.
 
 Requires macOS 13 or later on Apple Silicon. DevDock checks GitHub for new releases and updates itself.
 
@@ -23,6 +24,8 @@ Requires macOS 13 or later on Apple Silicon. DevDock checks GitHub for new relea
 On first run DevDock shows what it already found on your Mac and lets you pick which tabs to keep. You can change that later in Settings.
 
 ## What's in each tab
+
+<p align="center"><img src="docs/home.png" alt="DevDock Home tab" /></p>
 
 - **Home** `⌘1`: only what needs you. Runaway CPU, memory leaks, crash loops, agents waiting on you, coding plans running low. Each card has its fix. [Screenshot](docs/home.png), [light mode](docs/hero.png)
 - **Ports** `⌘2`: every listening port with its project, git branch, runtime, CPU and memory. Group by project or by the agent session that started it. Idle, orphaned and duplicate servers get flagged. [Screenshot](docs/ports.png)
@@ -83,6 +86,8 @@ npm run build:mac    # DevDock.app and the .dmg in src-tauri/target/release/bund
 If Gatekeeper blocks an unsigned or unnotarized build you trust, use System Settings > Privacy & Security > Open Anyway. To clear quarantine for that copy in Applications, run `xattr -dr com.apple.quarantine /Applications/DevDock.app`.
 
 The screenshots come from demo mode, which runs the real UI on seeded data: `DEVDOCK_DEMO=1 DEVDOCK_PORT=4010 cargo run -- serve` in `src-tauri`, then open the link it prints. Use `serve` only for that: in a browser, every other server on 127.0.0.1 gets the key cookie too.
+
+To rebuild the README animation and still, follow the [demo capture instructions](scripts/demo-gif/README.md).
 
 Run `npm run perfcheck` before a PR. It compares memory and CPU of your tree against `origin/main` in demo mode (`--quick` takes about 12 minutes; `--help` lists the rest).
 

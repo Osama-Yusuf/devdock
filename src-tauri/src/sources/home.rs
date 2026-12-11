@@ -135,7 +135,7 @@ impl State {
             Value::Object(o)
         };
         let agent_subject = |a: &Value| -> Value {
-            let mut o = pick(a, &["pid", "name", "agent", "cwd", "branch", "where", "ports"]);
+            let mut o = pick(a, &["pid", "startedAt", "name", "agent", "cwd", "branch", "where", "ports"]);
             o.insert("kind".into(), json!("agent"));
             Value::Object(o)
         };

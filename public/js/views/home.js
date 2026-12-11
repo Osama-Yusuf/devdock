@@ -393,7 +393,7 @@
     if (!await confirmDialog(`Stop ${what}?`, `PID${list.length > 1 ? 's' : ''} ${list.map(s => s.pid).join(', ')}`, 'Stop')) return;
     let ok = 0;
     for (const s of list) {
-      if (s.kind === 'agent' ? await sourceAction('coding', 'stop', { pid: s.pid }) : await signalPort('kill', s.pid, s.startedAt).then(r => r.ok).catch(() => false)) ok++;
+      if (s.kind === 'agent' ? await sourceAction('coding', 'stop', { pid: s.pid, startedAt: s.startedAt }) : await signalPort('kill', s.pid, s.startedAt).then(r => r.ok).catch(() => false)) ok++;
     }
     showToast(ok === list.length ? `Stopped ${what}` : `Stopped ${ok} of ${list.length}`, ok === list.length ? undefined : 'warn');
   }

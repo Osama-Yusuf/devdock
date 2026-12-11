@@ -243,7 +243,7 @@
     const busy = list.filter(a => a.state?.status === 'working').length;
     if (!await confirmDialog(`${force ? 'Force stop' : 'Stop'} ${what}?`, (busy ? `${busy} of them ${busy > 1 ? 'are' : 'is'} working right now. ` : '') + 'Claude Code sessions can be resumed later with claude --resume.', force ? 'Force stop' : 'Stop')) return false;
     let n = 0;
-    for (const a of list) if (await sourceAction('coding', 'stop', { pid: a.pid, force })) n++;
+    for (const a of list) if (await sourceAction('coding', 'stop', { pid: a.pid, force, startedAt: a.startedAt })) n++;
     showToast(`Stopped ${n} agent${n === 1 ? '' : 's'}`);
     return true;
   }

@@ -271,7 +271,7 @@ pub fn group(rows: &[Row], ports: &[Value], agents: &[Value], apps: &[Value], by
         let Some(pid) = pid(&a["pid"]) else { continue };
         let pids = claim(tree(pid, &kids), &mut taken);
         if pids.is_empty() { continue; }
-        out.push((json!({ "key": format!("g:{pid}"), "kind": "agent", "pid": pid.to_string(), "name": a.str_of("name"), "agent": a["agent"], "cwd": a["cwd"] }), pids));
+        out.push((json!({ "key": format!("g:{pid}"), "kind": "agent", "pid": pid.to_string(), "startedAt": a["startedAt"], "name": a.str_of("name"), "agent": a["agent"], "cwd": a["cwd"] }), pids));
     }
     for a in apps {
         let own: Vec<i32> = a["processes"].as_array().into_iter().flatten().filter(|p| p["own"] == json!(true)).filter_map(|p| pid(&p["pid"])).collect();

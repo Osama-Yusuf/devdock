@@ -188,12 +188,7 @@ impl Coding {
             }
             "stop" => {
                 let a = self.find(c, p).await?;
-                let pid: i32 = a["pid"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
-                if unsafe { libc::kill(pid, sig) } != 0 {
-                    let e = std::io::Error::last_os_error();
-                    if e.raw_os_error() != Some(libc::ESRCH) { return Err(bad(e.to_string())); }
-                }
+                stop_agent(&a, p)?;
                 Ok(json!({}))
             }
             _ => Err(crate::sources::unknown()),
@@ -201,10 +196,27 @@ impl Coding {
     }
 }
 
+fn stop_agent(a: &Value, p: &Value) -> ApiResult<()> {
+    let pid = pid_of(&a["pid"]).ok_or_else(|| bad("Invalid PID"))?;
+    let sig = if p["force"].as_bool().unwrap_or(false) { libc::SIGKILL } else { libc::SIGTERM };
+    let started = p["startedAt"].as_i64().or_else(|| a["startedAt"].as_i64());
+    crate::procs::signal_selected(pid, started, sig)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::table::Proc;
+    #[test]
+    fn stop_rejects_reused_agent_pid() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let agent = json!({ "pid": child.id().to_string(), "startedAt": now_ms() });
+        let result = stop_agent(&agent, &json!({ "startedAt": 1 }));
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
+
     fn table(rows: &[(i32, i32, &str)]) -> Table {
         rows.iter().map(|(pid, ppid, comm)| (*pid, Proc { pid: *pid, ppid: *ppid, comm: comm.to_string(), ..Default::default() })).collect()
     }

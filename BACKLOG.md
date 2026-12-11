@@ -15,9 +15,15 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 
 | # | Item | Score | Why |
 |---|------|-------|-----|
-| 7 | Kubernetes part 2: create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 12 | Part 1 shipped |
+| 26 | Decide whether to rename DevDock | 16 | Name and logo review pending before launch |
+| 27 | Publish a Homebrew tap | 16 | Give Mac developers a repeatable install command |
 | 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
+| 28 | Create a 1280×640 social preview image | 12 | Show the port lookup when someone shares the repo |
+| 29 | Post a Show HN launch | 12 | Introduce the app with the port 3000 demo |
+| 30 | Submit to the r/macapps App Pile | 12 | Reach people looking for Mac utilities |
+| 7 | Kubernetes part 2: create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 12 | Part 1 shipped |
 | 12 | Machines parity step 3 part 2: Containers + Docker cleanup UI + Ports on remote machines; then part 3 Sessions over SSH | 12 | Agent data already shipped, UI missing |
+| 31 | Open listing PRs for awesome-mac and open-source-mac-os-apps | 9 | Help people discover DevDock after launch |
 
 ## Later
 
@@ -36,16 +42,24 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 | 24 | **Marketplace:** one-click cron and automation recipes, storage cleanup presets, one-click self-hosted apps, one-click k8s clusters from Containers. Works out of the box; modern, distinctive design and layout with subtle animation | ? | One place to start anything DevDock can run |
 
 ## Done recently
-- First-run onboarding with a tab picker and live counts (#10, #141)
-- CI runs unit tests and a UI smoke per tab (#4, #136, #139)
-- Storage scan accuracy and a fast first-run pass (#8, #137, #143)
-- Repo refresh: README, screenshots, onboarding shot (#9)
-- Desktop verifies agent-manifest.json.sig before "Update available" (12c)
-- Scheduled jobs tab (#6) and Kubernetes mode part 1 (#7) (#99 to #110)
-- Clean run fixes (#79), agent jump in Rex/tmux/herdr (#78), Apple apps in All (#81)
-- WebView memory (#82), keep-alive tabs (#89), perfcheck (#88)
-- Hidden by macOS breakdown (#87), volume picker (#93, #95), sticky nav (#91)
-- SSH reachability hint on Open Shell (#96)
-- Agent self-update from the app + daily auto-update (#75, v1.9.0)
-- Memory gate in CI (#74); faster gate (#77, open)
-- Worktrees (#49), phone QR (#53), Ports on machines (#73)
+
+| Backlog # | Item | PRs |
+|---|------|-----|
+| 25 | Demo GIF and README pitch | #154 |
+| 4 | Unit tests in CI and a UI smoke test for each tab | #136, #139 |
+| 8 | Accurate hardlink and clone sizes in Storage | #137 |
+| 8 | Free-space total, fast first Storage pass and Kubernetes keyboard controls | #143 |
+| 9 | README, screenshots and seeded demo storage | #144 |
+| 10 | First-run tab picker with live counts | #141 |
+| 2 | Jump to the right Rex tab and hint when Remote Control is off | #146, #148 |
+| | Critical safety fixes for cleanup staging, static file containment and PID checks | #150 |
+| | Split storage and dashboard code, add per-action refresh rules and typed request bodies | #151, #152 |
+| 12c | Verify agent-manifest.json.sig before showing "Update available" | #133 |
+| 6, 7 | Scheduled jobs tab and Kubernetes mode part 1 | #99 to #110 |
+| | Clean run fixes, agent jumps in Rex/tmux/herdr and Apple apps in All | #79, #78, #81 |
+| | WebView memory, keep-alive tabs and perfcheck | #82, #89, #88 |
+| | Hidden by macOS breakdown, volume picker and sticky nav | #87, #93, #95, #91 |
+| | SSH reachability hint on Open Shell | #96 |
+| | Agent self-update from the app and daily auto-update in v1.9.0 | #75 |
+| | Memory gate in CI (faster gate tracked in #77) | #74 |
+| | Worktrees, phone QR and Ports on machines | #49, #53, #73 |

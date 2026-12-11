@@ -219,7 +219,7 @@ fn refresh_notifications_for_each_source_action() {
         ("machines", "sshTarget pinPort nearby add act sessions sshCheck customize picture repair confirm remove unknown", "usage portHealth portPhone"),
         ("storage", "scan stop thinSnapshots run stopClean trash uninstall dupes dupesTrash fda unknown", "tree clean reveal freed volumes chooseFolder trashCheck dupesLook dupesReveal fdaNow appOpen apps"),
         ("jobs", "name tryStop create save toggle delete run bulk unknown", "detail reveal probe which complete dryrun pick try log"),
-        ("k8s", "probe", "object fetch namespaces unknown"),
+        ("k8s", "probe unknown", "object fetch namespaces"),
     ];
     assert_eq!(cases.map(|(id, _, _)| id), IDS);
     let sources = Sources::default();

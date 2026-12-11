@@ -117,6 +117,9 @@
     check: svg('<polyline points="20 6 9 17 4 12"/>', 14),
     up: svg('<polyline points="15 18 9 12 15 6"/>', 14),
   };
+  // what the demo server refuses (server.rs guard): shown disabled, never sent
+  const DEMO_OFF = new Set(['reveal', 'bin', 'fda', 'apps', 'dupes', 'autoclean', 'thinSnapshots']);
+  const demoOff = () => S().demo ? ' disabled title="Disabled in demo"' : '';
   const GROUPS = {
     builds: ['Project build folders', 'node_modules, target and other folders a project rebuilds'],
     caches: ['Package caches', 'What npm, Homebrew, pip and friends downloaded once'],
@@ -163,7 +166,7 @@
     // your own picks and un-picks outlive a rescan; the rest start from DevDock's suggestion
     picked = new Set(items.filter(i => !i.blocked && (chosen.has(i.id) || i.pick && !unpicked.has(i.id))).map(i => i.id));
     renderClean();
-    if (!S().demo) loadFreed();
+    loadFreed();
   }
 
   // ── Freed: what cleaning gave back, by period, with a medal and a streak ──
@@ -171,6 +174,7 @@
   const PERIODS = [['session', 'this session'], ['day', 'today'], ['week', 'this week'], ['month', 'this month'], ['year', 'this year'], ['all', 'all time']];
   const TIERS = [[250e9, 'Diamond', '#7dd3fc'], [50e9, 'Gold', '#fbbf24'], [10e9, 'Silver', '#cbd5e1'], [1e9, 'Bronze', '#e0904a'], [0, '', 'var(--text-dim)']];
   async function loadFreed() {
+    if (S().demo) return; // no freed log in the demo
     const current = visit;
     const f = await sourceAction('storage', 'freed');
     if (f && current === visit && canvas) { freed = f; paintFreed(); }
@@ -518,7 +522,7 @@
       </div>
       <div class="st-bar">
         <div class="tp-periods" role="tablist" id="stPanes">
-          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button><button data-act="pane" data-v="apps">Apps</button><button data-act="pane" data-v="dupes">Duplicates</button>
+          <button data-act="pane" data-v="map">Map</button><button data-act="pane" data-v="clean">Clean <span class="st-count" id="stCleanN"></span></button><button data-act="pane" data-v="apps"${demoOff()}>Apps</button><button data-act="pane" data-v="dupes"${demoOff()}>Duplicates</button>
         </div>
         <div class="st-crumbs" id="stCrumbs"></div>
         <div class="tp-periods st-modes" id="stModes">
@@ -551,7 +555,7 @@
     // drag a ring or a box onto the bin (bin.js); a click without moving still zooms
     events.on(canvas, 'mousedown', e => {
       const r = canvas.getBoundingClientRect(), s = hit(e.clientX - r.left, e.clientY - r.top);
-      if (vol || !s || s === 'center' || !s.path || s.node.v) return; // the bin is the startup disk's
+      if (vol || S().demo || !s || s === 'center' || !s.path || s.node.v) return; // the bin is the startup disk's; never in the demo
       e.preventDefault(); // no text selection while it's dragged
       dragSrc = s;
       window.DevDockBin?.drag(e, { path: s.path, name: s.node.n, size: s.node.s, color: s.fill });
@@ -576,7 +580,7 @@
       if (shape && hot !== shape && !document.body.classList.contains('bin-dragging')) { hot = shape; draw(); }
     });
     events.on(list, 'mousedown', e => {
-      if (vol || e.target.closest('.actions-trigger, .actions-menu')) return;
+      if (vol || S().demo || e.target.closest('.actions-trigger, .actions-menu')) return;
       const item = rowBinItem(e.target);
       if (!item) return;
       e.preventDefault();
@@ -596,7 +600,7 @@
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);
     window.DevDockBin?.mount(view.querySelector('[data-pane="map"]'), { onDone: refreshTree });
-    if (!S().demo) loadFreed();
+    loadFreed();
   }
 
   async function refreshTree() {
@@ -663,6 +667,7 @@
   function onAction(b) {
     if (!b) return;
     const { act = b.dataset.stAction, v, path } = b.dataset;
+    if (S().demo && DEMO_OFF.has(act === 'pane' ? v : act)) return; // the server says no to these in the demo
     if (act === 'pane') {
       if (ui.pane === 'apps' && v !== 'apps') window.DevDockUninstall?.unmount();
       if (ui.pane === 'dupes' && v !== 'dupes') window.DevDockDupes?.unmount();
@@ -925,8 +930,8 @@
       const id = 'st-' + i;
       const menu = can ? `<button class="actions-trigger" aria-label="Actions" onclick="event.stopPropagation();toggleActionsMenu('${id}',this)">⋯</button><div class="actions-menu" id="menu-${id}">
         ${n.d && !n.fold && !n.closed ? `<button data-st-action="open" data-path="${esc(s.path)}">Open</button>` : ''}
-        <button data-st-action="reveal" data-path="${esc(s.path)}">Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
-        ${vol ? '' : `<div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}">Add to the bin</button>`}</div>` : '<span></span>';
+        <button data-st-action="reveal" data-path="${esc(s.path)}"${demoOff()}>Show in Finder</button><button data-st-action="copy" data-path="${esc(s.path)}">Copy path</button>
+        ${vol ? '' : `<div class="actions-divider"></div><button class="danger" data-st-action="bin" data-path="${esc(s.path)}" data-name="${esc(n.n)}" data-size="${n.s}" data-color="${s.fill}"${demoOff()}>Add to the bin</button>`}</div>` : '<span></span>';
       return `<div class="st-row${hot === s ? ' hot' : ''}" data-i="${index.get(n)}" ${can ? `data-path="${esc(s.path)}"` : ''} ${n.d && can && !n.fold && !n.closed ? 'data-act="open"' : ''}>
         <i class="st-sw" style="background:${s.fill}"></i>
         <div class="st-row-main"><div class="st-row-name">${esc(n.rest != null ? 'Smaller items' : n.n)}</div><div class="st-row-sub">${sub}</div>

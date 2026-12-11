@@ -192,7 +192,7 @@ async fn running(c: &Ctx) -> Vec<(String, String)> {
 impl Storage {
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         if c.demo {
-            return Ok(crate::demo::get("storage"));
+            return Ok(crate::demo::get_frozen("storage"));
         }
         self.since.get_or_init(now_ms);
         self.restore();
@@ -296,11 +296,10 @@ impl Storage {
             }
             "volumes" => { self.vol_map(vol_of(p)); Ok(json!(self.volumes(false).await)) } // the page is looking at it: keep its map
             "tree" if c.demo && !vol_of(p).is_empty() => {
-                let t = crate::demo::get("storageVolTree");
+                let t = crate::demo::get_frozen("storageVolTree");
                 if vol_of(p) == t.str_of("path") && matches!(p.str_of("path"), "" | "/") { Ok(t) } else { Err(ApiErr::gone("No demo scan for that disk")) }
             }
-            "tree" if c.demo => demo_subtree(crate::demo::get("storageTree"), p.str_of("path"), p["depth"].as_u64().unwrap_or(4).min(6) as usize).ok_or_else(|| ApiErr::gone("No demo scan for that folder")),
-            "clean" if c.demo => Ok(json!({ "items": crate::demo::get("storageClean") })),
+            "clean" if c.demo => Ok(json!({ "items": crate::demo::get_frozen("storageClean") })),
             "thinSnapshots" => self.thin_snapshots(c, p).await,
             "scan" if !vol_of(p).is_empty() => {
                 let path = vol_of(p).to_string();
@@ -857,7 +856,8 @@ impl Storage {
     async fn tree(&self, c: &Ctx) -> Option<Arc<Tree>> {
         self.used.store(now_ms(), Ordering::Relaxed);
         if let Some(t) = self.st.lock().unwrap().tree.clone() { return Some(t); }
-        if c.demo || self.st.lock().unwrap().at == 0 { return None; }
+        if c.demo { return Some(demo_tree()); }
+        if self.st.lock().unwrap().at == 0 { return None; }
         static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _one = LOADING.lock().await;
         if let Some(t) = self.st.lock().unwrap().tree.clone() { return Some(t); } // another ask loaded it
@@ -1083,21 +1083,28 @@ fn settle(items: &mut Vec<Item>) {
     }
 }
 
-/// The demo map's folder at `path`, cut to `depth` levels like view(); its "Smaller items" rows
-/// are in the data already
-fn demo_subtree(t: Value, path: &str, depth: usize) -> Option<Value> {
-    fn cut(v: &mut Value, depth: usize) {
-        let Some(o) = v.as_object_mut() else { return };
-        if depth == 0 { o.remove("kids"); return; }
-        if let Some(Value::Array(k)) = o.get_mut("kids") { k.iter_mut().for_each(|x| cut(x, depth - 1)); }
-    }
-    let mut n = t;
-    for seg in path.split('/').filter(|s| !s.is_empty()) {
-        n = n["kids"].as_array()?.iter().find(|k| k["n"] == seg)?.clone();
-    }
-    n["path"] = json!(if path.is_empty() { "/" } else { path });
-    if let Some(Value::Array(k)) = n.get_mut("kids") { k.iter_mut().for_each(|x| cut(x, depth.saturating_sub(1))); }
-    Some(n)
+/// The demo map as a real Tree, so view() answers it like a scan. A name with slashes
+/// ("/HOME", shifted to your home) is a chain of folders.
+fn demo_tree() -> Arc<Tree> {
+    static T: std::sync::OnceLock<Arc<Tree>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        fn add(nodes: &mut Vec<crate::walk::Node>, mut parent: u32, v: &Value) {
+            let size = v["s"].as_u64().unwrap_or(0);
+            if v["d"] != 1 { nodes[parent as usize].big.push((v.str_of("n").into(), size)); return; }
+            let names: Vec<&str> = v.str_of("n").split('/').filter(|s| !s.is_empty()).collect();
+            for name in names {
+                let i = nodes.len() as u32;
+                nodes.push(crate::walk::Node { name: name.into(), parent, size, files: v["f"].as_u64().unwrap_or(0), folded: v["fold"] == 1, ..Default::default() });
+                nodes[parent as usize].kids.push(i);
+                parent = i;
+            }
+            for k in v["kids"].as_array().into_iter().flatten() { add(nodes, parent, k); }
+        }
+        let v = crate::demo::get("storageTree");
+        let mut nodes = vec![crate::walk::Node { size: v["s"].as_u64().unwrap_or(0), files: v["f"].as_u64().unwrap_or(0), ..Default::default() }];
+        for k in v["kids"].as_array().into_iter().flatten() { add(&mut nodes, 0, k); }
+        Arc::new(Tree { nodes, show: String::new(), denied: None })
+    }).clone()
 }
 
 /// A folder and `depth` levels under it, biggest first, the long tail as one "smaller items"
@@ -1792,24 +1799,28 @@ fn purgeable(free: u64) -> u64 {
 mod tests {
     #[test]
     fn demo_storage_adds_up() {
-        let t = crate::demo::get("storageTree");
-        let code = super::demo_subtree(t.clone(), "/Users/demo/code", 1).unwrap();
-        assert_eq!(code["path"], "/Users/demo/code");
-        assert!(code["kids"].as_array().unwrap().iter().all(|k| k.get("kids").is_none()), "depth 1 stops at the kids");
-        assert!(super::demo_subtree(t.clone(), "/nope", 4).is_none());
-        // every folder's rows add up to it, like the real map's
-        fn walk(n: &serde_json::Value) {
-            if let Some(k) = n["kids"].as_array() {
-                assert_eq!(k.iter().map(|x| x["s"].as_u64().unwrap()).sum::<u64>(), n["s"].as_u64().unwrap(), "{}", n["n"]);
-                k.iter().for_each(walk);
-            }
+        let t = super::demo_tree();
+        let home = crate::util::home().to_string_lossy().into_owned();
+        // every folder holds at least what's listed under it
+        for n in &t.nodes {
+            let listed: u64 = n.kids.iter().map(|k| t.nodes[*k as usize].size).sum::<u64>() + n.big.iter().map(|b| b.1).sum::<u64>();
+            assert!(listed <= n.size, "{}", n.name);
         }
-        walk(&t);
-        let items = crate::demo::get("storageClean");
+        // the real view() answers it: depth 1 lists the kids with nothing under them
+        let code = t.find(&format!("{home}/code")).unwrap();
+        let v = super::view(&t, code, 1);
+        assert_eq!(v["path"], format!("{home}/code"));
+        assert!(v["kids"].as_array().unwrap().iter().all(|k| k.get("kids").is_none_or(|k| k.as_array().unwrap().is_empty())));
+        // Clean and the map describe the same folders, and the totals add up
+        let items = crate::demo::get_frozen("storageClean");
+        for i in items.as_array().unwrap().iter().filter(|i| i["path"].is_string()) {
+            assert_eq!(t.size(i.str_of("path")), i["size"].as_u64(), "{}", i.str_of("path"));
+        }
         let sum = |pick: bool| items.as_array().unwrap().iter().filter(|i| !pick || i["pick"] == true && i["blocked"].is_null()).map(|i| i["size"].as_u64().unwrap()).sum::<u64>();
-        let s = crate::demo::get("storage");
+        let s = crate::demo::get_frozen("storage");
         assert_eq!(s["found"].as_u64(), Some(sum(false)));
         assert_eq!(s["clean"].as_u64(), Some(sum(true)));
+        assert_eq!(s["scan"]["at"], crate::demo::get_frozen("storage")["scan"]["at"], "the scan time holds still");
     }
 
     use super::*;

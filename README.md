@@ -14,7 +14,7 @@
 
 ## Install
 
-Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. The app is signed and notarized by Apple, so it opens without Gatekeeper warnings.
+Download the `.dmg` from the [latest release](https://github.com/Osama-Yusuf/devdock/releases/latest) and drag DevDock to Applications. The app is signed and notarized by Apple, so it opens without Gatekeeper warnings. If macOS still asks, allow it once under System Settings > Privacy & Security > Open Anyway.
 
 Requires macOS 13 or later on Apple Silicon. DevDock checks GitHub for new releases and updates itself.
 

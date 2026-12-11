@@ -940,3 +940,8 @@ fn round3_link_items_are_untagged_and_delete_even_when_dangling() {
     delete(&link).unwrap();
     assert!(fs::symlink_metadata(&link).is_err());
 }
+
+#[test]
+fn round3_staging_requires_a_file_name() {
+    assert_eq!(stage_delete(Path::new("")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+}

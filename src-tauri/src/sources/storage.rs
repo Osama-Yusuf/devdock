@@ -1469,7 +1469,7 @@ const PROTECT_UNDER: [&str; 9] = ["Library/Keychains", ".ssh", ".gnupg", "Librar
 /// gone (one install brings it back), never a half-deleted one that breaks in odd ways
 fn delete(p: &Path) -> std::io::Result<()> {
     static DELETING: Mutex<()> = Mutex::new(());
-    let _guard = DELETING.lock().unwrap();
+    let _guard = DELETING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = p.parent() { reclaim_staging(parent); }
     let tmp = stage_delete(p)?;
     let remove = || {
@@ -1504,9 +1504,10 @@ fn stage_delete(p: &Path) -> std::io::Result<PathBuf> {
 
 fn stage_delete_with(p: &Path, tag: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = p.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing file name"))?.to_string_lossy();
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = p.with_file_name(format!(".{}.devdock-deleting-{}-{id}", p.file_name().unwrap().to_string_lossy(), std::process::id()));
+        let tmp = p.with_file_name(format!(".{name}.devdock-deleting-{}-{id}", std::process::id()));
         match rename_exclusive(p, &tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             result => result?,

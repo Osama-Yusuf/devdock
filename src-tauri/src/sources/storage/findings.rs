@@ -5,7 +5,7 @@ use super::scan::ASKS;
 use super::state::Storage;
 use super::volumes::full_disk_access;
 use crate::state::Ctx;
-use crate::util::{Get, find_bin, home, now_ms, run};
+use crate::util::{ApiResult, Get, find_bin, home, now_ms, run};
 use crate::walk::{self, MARKERS, Node, Progress, Tree};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -54,6 +54,14 @@ impl Item {
 }
 
 impl Storage {
+    pub(super) async fn clean_list(&self, c: &Ctx) -> ApiResult<Value> {
+        // apps open and quit after the scan, so "Quit X first" is checked again on every ask
+        let running = running(c).await;
+        let mut st = self.st.lock().unwrap();
+        for i in st.items.iter_mut().filter(|i| i.id.starts_with("appcache:")) { i.blocked = open_app(&i.id["appcache:".len()..], &running); }
+        Ok(json!({ "items": st.items.iter().map(Item::json).collect::<Vec<_>>() }))
+    }
+
     /// The Clean list: from the map, plus what Docker and Xcode say
     pub(super) async fn list(&self, c: &Ctx, t: &Tree, now: i64) -> Vec<Item> {
         let h = home().to_string_lossy().into_owned();

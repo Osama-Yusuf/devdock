@@ -25,7 +25,9 @@ impl Operations {
 
 pub(super) struct FinishOperation<'a>(&'a AtomicU64);
 impl Drop for FinishOperation<'_> {
-    fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Default)]
@@ -42,7 +44,10 @@ pub struct Storage {
     /// when DevDock started: "this session" in the freed stats
     pub(super) since: std::sync::OnceLock<i64>,
     /// the Apps pane's last listing, and each bundle's size by its mtime
-    pub(super) apps: Mutex<(Vec<uninstall::App>, std::collections::HashMap<String, (i64, u64)>)>,
+    pub(super) apps: Mutex<(
+        Vec<uninstall::App>,
+        std::collections::HashMap<String, (i64, u64)>,
+    )>,
     /// Duplicates: running, when the last search ended, what it found
     pub(super) dupes: Mutex<(bool, i64, Vec<dupes::Group>)>,
     pub(super) dprog: Arc<dupes::Prog>,
@@ -67,11 +72,26 @@ pub struct Storage {
     pub(super) quick: Mutex<Quick>,
     /// the mounted disks, listed at most every 30s
     /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
-    pub(super) vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
+    pub(super) vols: tokio::sync::Mutex<(
+        Option<(i64, Vec<Value>)>,
+        Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>,
+    )>,
 }
 
 #[derive(Default)]
-pub(super) struct VolScan { pub(super) path: String, pub(super) mount: String, pub(super) gone: String, pub(super) skipped: usize, pub(super) running: bool, pub(super) walking: bool, pub(super) started: i64, pub(super) took: i64, pub(super) at: i64, pub(super) tree: Option<Arc<Tree>>, pub(super) used: i64 }
+pub(super) struct VolScan {
+    pub(super) path: String,
+    pub(super) mount: String,
+    pub(super) gone: String,
+    pub(super) skipped: usize,
+    pub(super) running: bool,
+    pub(super) walking: bool,
+    pub(super) started: i64,
+    pub(super) took: i64,
+    pub(super) at: i64,
+    pub(super) tree: Option<Arc<Tree>>,
+    pub(super) used: i64,
+}
 
 #[derive(Default)]
 pub(super) struct St {
@@ -93,4 +113,8 @@ pub(super) struct St {
 
 /// Onboarding's quick look (Storage::quick_look)
 #[derive(Default)]
-pub(super) struct Quick { pub(super) running: bool, pub(super) found: u64, pub(super) prog: Arc<Progress> }
+pub(super) struct Quick {
+    pub(super) running: bool,
+    pub(super) found: u64,
+    pub(super) prog: Arc<Progress>,
+}

@@ -3,7 +3,7 @@ use super::hidden;
 use super::scan::ASKS;
 use super::state::{Storage, VolScan};
 use crate::state::Ctx;
-use crate::util::{Get, home, now_ms};
+use crate::util::{ApiErr, ApiResult, Get, home, now_ms};
 use crate::walk::{self, Tree};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -13,6 +13,43 @@ use std::sync::{Arc, Mutex};
 pub(super) const DATA: &str = "/System/Volumes/Data";
 
 impl Storage {
+    /// a folder of its own as the map root, scanned like a disk (read-only)
+    pub(super) async fn choose_folder() -> ApiResult<Value> {
+        let Some(path) = crate::util::choose_folder("Pick a folder to map").await else { return Ok(json!({ "cancelled": true })) };
+        let path = match path.trim_end_matches('/') { "" => "/", p => p };
+        let h = host_of(path).ok_or_else(|| ApiErr::gone("That folder's disk isn't mounted"))?;
+        let host = json!({ "path": h.path, "name": h.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Macintosh HD"),
+            "total": h.total, "free": h.free });
+        if h.path != path { return Ok(json!({ "path": path, "host": host })); } // a plain folder
+        // a mount's own root: a disk when the picker lists it, judged like the listing judges it
+        let owned = path.to_string();
+        let (listed, excluded) = tokio::task::spawn_blocking(move || mount_pick(&owned)).await.unwrap_or_default();
+        match disk_pick(path, listed, excluded).map_err(ApiErr::bad)? {
+            Some(disk) => Ok(json!({ "path": disk, "disk": true })),
+            None => Ok(json!({ "path": path, "host": host })),
+        }
+    }
+
+    pub(super) fn start_volume(&self, p: &Value) -> ApiResult<Value> {
+        let path = vol_of(p).to_string();
+        // a fresh look at the mount table (never a stat that waits on a server): it may have just been plugged in or out
+        let folder = p["folder"] == true;
+        let Some(host) = host_of(&path).filter(|h| folder || h.path == path) else {
+            return Err(ApiErr::gone(if folder { "That folder's disk isn't mounted" } else { "That disk is no longer mounted" }));
+        };
+        if !self.begin_volume(&path, &host.path).map_err(ApiErr::bad)? { return Ok(json!({})); }
+        let me = &crate::state::ctx().sources.storage;
+        tokio::task::spawn_blocking(move || { me.walk_volume(&path); crate::state::ctx().sources.poke("storage"); });
+        Ok(json!({}))
+    }
+
+    pub(super) fn stop_volume(&self) -> ApiResult<Value> {
+        // the page sees it stopped now, even if the walk is stuck on a network mount
+        self.vprog.stop.store(true, Ordering::Relaxed);
+        self.vol.lock().unwrap().running = false;
+        Ok(json!({}))
+    }
+
     /// The mounted disks, listed at most every 30s and only when the page asks
     pub(super) async fn volumes(&self, fresh: bool) -> Vec<Value> {
         let (old, mut rx) = {
@@ -240,7 +277,7 @@ pub fn listed(m: &Mount, from: &str, dev: Device) -> bool {
 }
 
 /// Every mounted disk worth a map: name, mount path, size, free, internal or removable
-pub(super) fn volumes() -> Vec<Value> {
+fn volumes() -> Vec<Value> {
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey};
     let cstr = |b: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     let keys = unsafe { [NSURLVolumeLocalizedNameKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey] };
@@ -314,7 +351,7 @@ fn mount_facts(m: &libc::statfs, da: &Da) -> (Mount, String, Device) {
 }
 
 /// A mount root: (the picker lists it, it's a .dmg or Time Machine mount)
-pub(super) fn mount_pick(path: &str) -> (bool, bool) {
+fn mount_pick(path: &str) -> (bool, bool) {
     let da = Da::default();
     let Some(m) = mounts().into_iter().find(|m| unsafe { std::ffi::CStr::from_ptr(m.f_mntonname.as_ptr()) }.to_bytes() == path.as_bytes()) else { return (false, false) };
     let (mount, from, dev) = mount_facts(&m, &da);

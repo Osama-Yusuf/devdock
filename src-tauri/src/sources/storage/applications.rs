@@ -5,14 +5,15 @@ use super::state::Storage;
 use super::volumes::full_disk_access;
 use crate::sources::{dupes, uninstall};
 use crate::state::Ctx;
-use crate::util::{ApiErr, ApiResult, Get, home, now_ms};
+use crate::util::{ApiErr, ApiResult, Get, home, now_ms, run};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Duration;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 /// The pid of an app that's open right now, by bundle id
-pub(super) async fn open_pid(c: &Ctx, bid: &str) -> Option<Value> {
+async fn open_pid(c: &Ctx, bid: &str) -> Option<Value> {
     c.sources.poll(c, "apps").await;
     c.sources.apps.last().into_iter().find(|a| a.str_of("bundleId") == bid).map(|a| a["pid"].clone())
 }
@@ -24,6 +25,39 @@ pub(super) async fn running(c: &Ctx) -> Vec<(String, String)> {
 }
 
 impl Storage {
+    pub(super) async fn app_open(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        let bid = self.apps.lock().unwrap().0.iter().find(|a| a.id == p.str_of("id")).map(|a| a.bid.clone()).ok_or_else(|| ApiErr::gone("List the apps again"))?;
+        Ok(json!({ "pid": open_pid(c, &bid).await }))
+    }
+
+    pub(super) async fn duplicates(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        if p["start"] == true { self.tree(c).await; self.find_dupes()?; }
+        let (running, at, groups) = &*self.dupes.lock().unwrap();
+        Ok(json!({ "running": running, "at": at, "done": self.dprog.done.load(Ordering::Relaxed), "total": self.dprog.total.load(Ordering::Relaxed),
+            "groups": groups.iter().map(|g| json!({ "id": g.id, "size": g.size, "files": g.files.iter().map(|f| json!({ "path": f.0, "mtime": f.1, "shared": f.2 })).collect::<Vec<_>>() })).collect::<Vec<_>>() }))
+    }
+
+    pub(super) async fn reveal_duplicate(&self, p: &Value) -> ApiResult<Value> {
+        let path = p.str_of("path");
+        if !self.dupes.lock().unwrap().2.iter().any(|g| g.files.iter().any(|f| f.0 == path)) { return Err(ApiErr::gone("Find duplicates again")); }
+        if !Path::new(path).exists() { return Err(ApiErr::gone("It's gone")); }
+        run("/usr/bin/open", &["-R", path], Duration::from_secs(10)).await;
+        Ok(json!({}))
+    }
+
+    /// every copy side by side in Quick Look (arrows or the grid button flip between them)
+    pub(super) fn preview_duplicates(&self, p: &Value) -> ApiResult<Value> {
+        let paths: Vec<String> = self.dupes.lock().unwrap().2.iter().find(|g| g.id == p.str_of("id")).map(|g| g.files.iter().map(|f| f.0.clone()).filter(|f| Path::new(f).exists()).collect()).ok_or_else(|| ApiErr::gone("Find duplicates again"))?;
+        // one panel at a time: a new Preview closes the last; each is reaped when it closes
+        static LOOK: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
+        let mut child = tokio::process::Command::new("/usr/bin/qlmanage").arg("-p").args(&paths)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| ApiErr::new(500, e.to_string()))?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        drop(LOOK.lock().unwrap_or_else(|e| e.into_inner()).replace(tx)); // the last one's rx fires: it closes
+        tokio::spawn(async move { tokio::select! { _ = child.wait() => {}, _ = rx => { let _ = child.kill().await; } } });
+        Ok(json!({}))
+    }
+
     /// Every installed app, its size, last use and leftovers (sized), apps you have open marked
     pub(super) async fn apps(&self, c: &Ctx) -> ApiResult<Value> {
         c.sources.poll(c, "apps").await;
@@ -106,7 +140,7 @@ impl Storage {
     }
 
     /// Off the async workers: reads every candidate's bytes
-    pub(super) fn find_dupes(&self) -> ApiResult<()> {
+    fn find_dupes(&self) -> ApiResult<()> {
         let tree = self.st.lock().unwrap().tree.clone().ok_or_else(|| ApiErr::gone("Scan the map first"))?;
         if std::mem::replace(&mut self.dupes.lock().unwrap().0, true) { return Ok(()); }
         self.dprog.done.store(0, Ordering::Relaxed);

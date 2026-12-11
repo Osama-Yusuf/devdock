@@ -26,6 +26,14 @@ pub(super) const ASKS: [&str; 11] = ["Desktop", "Documents", "Downloads", "Libra
     "Pictures/Photos Library.photoslibrary", "Library/Calendars", "Library/Application Support/AddressBook", "Music/Music"];
 
 impl Storage {
+    pub(super) fn stop_scan(&self) -> ApiResult<Value> {
+        let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
+        self.prog.stop.store(true, Ordering::Relaxed);
+        self.quick.lock().unwrap().prog.stop.store(true, Ordering::Relaxed);
+        self.scan_stopped.notify_waiters();
+        Ok(json!({}))
+    }
+
     pub async fn scan(&self, c: &Ctx) -> ApiResult<Value> {
         if c.demo {
             return Ok(crate::demo::get_frozen("storage"));

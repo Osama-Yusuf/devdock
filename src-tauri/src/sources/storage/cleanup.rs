@@ -5,16 +5,46 @@ use super::hidden::Snapshots;
 use super::remove::{delete, project_still_there, safe, trash};
 use super::state::Storage;
 use super::tool;
-use super::volumes::free_bytes;
+use super::volumes::{free_bytes, vol_of};
 use crate::state::Ctx;
-use crate::util::{ApiErr, ApiResult, find_bin, now_ms, run};
+use crate::util::{ApiErr, ApiResult, Get, find_bin, now_ms, run};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub(super) const LOG: &str = "storage-log.jsonl";
 
 impl Storage {
+    /// the bin asks before it takes something: the same rules a trash runs by, nothing moved
+    pub(super) async fn check_trash(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        let path = p.str_of("path").to_string();
+        if !self.tree(c).await.is_some_and(|t| t.size(&path).is_some()) { return Err(ApiErr::gone("That isn't in the last scan")); }
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        safe(&path, &c.data).map_err(ApiErr::bad)?;
+        Ok(json!({ "size": self.size_of(&path) }))
+    }
+
+    pub(super) async fn trash_or_reveal(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
+        let path = p.str_of("path").to_string();
+        if name == "trash" && !vol_of(p).is_empty() { return Err(ApiErr::bad("Only on the startup disk")); }
+        let known = self.map_for(c, p).await.is_some_and(|t| t.size(&path).is_some());
+        if !known { return Err(ApiErr::gone("That isn't in the last scan")); }
+        if name == "reveal" {
+            if !Path::new(&path).exists() { return Err(ApiErr::gone("It's gone")); }
+            run("/usr/bin/open", &["-R", &path], Duration::from_secs(10)).await;
+            return Ok(json!({}));
+        }
+        if c.demo { return Err(ApiErr::bad("Not in the demo")); }
+        let _map = self.hold(c).await;
+        let p = safe(&path, &c.data).map_err(ApiErr::bad)?;
+        let size = self.size_of(&path);
+        let to = trash(&p).map_err(|e| ApiErr::new(500, e))?;
+        log(c, json!({ "do": "trash", "path": path, "size": size, "to": to }));
+        self.forget(&path, size);
+        Ok(json!({ "size": size }))
+    }
+
     pub(super) async fn thin_snapshots(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
         const BYTES: u64 = 1_000_000_000;
         if c.demo || cfg!(test) || std::env::var_os("DEVDOCK_STORAGE_ROOT").is_some() {

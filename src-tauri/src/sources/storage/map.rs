@@ -39,6 +39,13 @@ pub(super) struct Hold<'a>(&'a std::sync::atomic::AtomicUsize);
 impl Drop for Hold<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
 
 impl Storage {
+    pub(super) async fn tree_view(&self, c: &Ctx, p: &Value) -> ApiResult<Value> {
+        let t = self.map_for(c, p).await.ok_or_else(|| ApiErr::gone("Scan first"))?;
+        let path = p.str_of("path");
+        let i = if path.is_empty() || path == "/" { 0 } else { t.find(path).ok_or_else(|| ApiErr::gone("That folder is gone"))? };
+        Ok(view(&t, i, p["depth"].as_u64().unwrap_or(4).min(6) as usize))
+    }
+
     pub(super) fn size_of(&self, path: &str) -> u64 {
         let st = self.st.lock().unwrap();
         st.tree.as_ref().and_then(|t| t.size(path))
@@ -244,14 +251,14 @@ pub(super) fn view(t: &Tree, i: u32, depth: usize) -> Value {
     v
 }
 
-pub(super) fn node(n: &Node) -> Value {
+fn node(n: &Node) -> Value {
     let mut v = json!({ "n": &*n.name, "s": n.size, "f": n.files, "d": 1 });
     if n.folded { v["fold"] = json!(1); }
     if n.closed { v["closed"] = json!(1); }
     v
 }
 
-pub(super) fn kids(t: &Tree, n: &Node, depth: usize, whole: u64) -> Value {
+fn kids(t: &Tree, n: &Node, depth: usize, whole: u64) -> Value {
     if depth == 0 { return json!([]); }
     // a slice thinner than this can't be seen or clicked on the map
     let tiny = whole / 400;

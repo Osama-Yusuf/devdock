@@ -165,17 +165,20 @@
       k.textContent = !found ? 'nothing to clean right now' : sc.running ? 'you could free · checking again…'
         : `you could free, in Storage${s.clean && s.clean < found ? ` · ${fmtBytes(s.clean)} safe to clean now` : ''}`;
     } else if (sc.running) {
-      say(b, 'Measuring…');
-      k.textContent = `${fmtBytes(sc.bytes || 0)} checked so far · read-only`;
+      // storage.rs quick_look: the Clean rules over just caches, Xcode and project folders, in
+      // a second or two; a floor on what the full scan finds, so "at least"
+      const q = s.quick || {};
+      if (q.found > 0) { countTo(b, q.found, fmtBytes); el.classList.add('ob-ready'); } else say(b, '—');
+      k.textContent = q.running ? 'at least, you could free · still looking' : 'at least, you could free · the full scan goes on in Storage';
     } else if (s.demo || !fresh || !picked.has('storage')) {
       say(b, '—');
       k.textContent = picked.has('storage') ? 'scan in Storage to see what you can free' : 'turn on Storage to see what you can free';
     } else {
-      say(b, 'Measuring…');
-      k.textContent = 'what you can free';
+      say(b, '—');
+      k.textContent = 'at least, you could free · still looking';
       if (!scanAsked && fresh) {
         scanAsked = scanOurs = true;
-        // refused (or offline): no endless Measuring, the Storage tab can still scan
+        // refused (or offline): no endless wait, the Storage tab can still scan
         sourceAction('storage', 'scan', {}, () => { scanAsked = scanOurs = false; fresh = false; refresh(); });
       }
     }

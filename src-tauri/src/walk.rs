@@ -49,7 +49,9 @@ pub struct Node {
 }
 
 #[derive(Default)]
-pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: AtomicBool }
+pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub stop: AtomicBool,
+    /// a walk of part of the disk: a clone's partners may be outside it, so none counts as freed
+    pub partial: AtomicBool }
 
 /// `show` is how paths read: the Data volume's /System/Volumes/Data/Users is plain /Users
 #[derive(Clone)]
@@ -205,7 +207,7 @@ fn walk_with(root: &str, skip: &[String], prog: &Progress, n: usize) -> Tree {
         for _ in 0..n { s.spawn(|| worker(&sh, dev, &skip, prog)); }
     });
     let mut nodes = sh.nodes.into_inner().unwrap();
-    place_shared(&mut nodes, sh.shared.into_inner().unwrap());
+    place_shared(&mut nodes, sh.shared.into_inner().unwrap(), prog.partial.load(std::sync::atomic::Ordering::Relaxed));
     // children are always added after their parent, so one backwards pass totals every folder
     for i in (1..nodes.len()).rev() {
         let (size, files, p) = (nodes[i].size, nodes[i].files, nodes[i].parent as usize);
@@ -347,7 +349,7 @@ impl Names {
 /// frees nothing from any folder here, so it counts at the top. A clone can't tell how many
 /// partners it has, so one outside the walk isn't known: it counts where its seen names are.
 /// Each folder below that also notes the bytes as `shared`, so it still shows what it holds.
-fn place_shared(nodes: &mut [Node], mut s: Names) {
+fn place_shared(nodes: &mut [Node], mut s: Names, partial: bool) {
     if s.info.is_empty() { return; }
     let mut depth = vec![0u32; nodes.len()];
     for i in 1..nodes.len() { depth[i] = depth[nodes[i].parent as usize] + 1; }
@@ -365,7 +367,7 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
     }
     for (i, a) in at.iter_mut().enumerate() {
         let Info { nlink, seen, .. } = s.info[i];
-        if seen < nlink { *a = 0; }
+        if seen < nlink || partial && nlink == 0 { *a = 0; }
         // a hard link is one file wherever its names are
         if nlink > 0 { nodes[*a as usize].files += 1; }
     }
@@ -393,7 +395,7 @@ fn place_shared(nodes: &mut [Node], mut s: Names) {
     drop((s.names, fill));
     // a hard link with names the walk didn't see: held at the top, freed by nothing walked
     let mut outside = vec![false; s.info.len()];
-    for (i, x) in s.info.iter().enumerate() { if x.seen < x.nlink { outside[group[i] as usize] = true; } }
+    for (i, x) in s.info.iter().enumerate() { if x.seen < x.nlink || partial && x.nlink == 0 { outside[group[i] as usize] = true; } }
     let mut stamp = vec![u32::MAX; nodes.len()];
     for g in 0..s.info.len() {
         let (top, alloc) = (at[g], s.info[g].alloc);
@@ -728,6 +730,13 @@ mod links {
         let all = 8 * 8192 * 4 + 8 * (2 << 20) + (7 << 20) + if cloned { 10 * (2 << 20) } else { 0 };
         assert!((all..all + (1 << 20)).contains(&first.nodes[0].size), "{} vs {all}", first.nodes[0].size);
         if cloned { assert_eq!(n("a").files, 10, "a clone is still a file in its own folder"); }
+        // a partial walk (storage.rs quick_look) can't see a clone's partners elsewhere: none freed
+        if cloned {
+            let part = Progress::default();
+            part.partial.store(true, std::sync::atomic::Ordering::Relaxed);
+            let p = walk_with(&format!("{root}/c"), &[], &part, 2);
+            assert!(p.nodes[0].shared >= 10 * (2 << 20), "{}", p.nodes[0].shared);
+        }
     }
 }
 

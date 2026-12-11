@@ -105,6 +105,9 @@ pub struct Storage {
     /// another mounted disk's map: in memory only, one disk at a time
     vol: Mutex<VolScan>,
     vprog: Arc<Progress>,
+    /// the first scan's quick look: running, what it found so far (onboarding counts it up)
+    quick: Mutex<(bool, u64)>,
+    qprog: Arc<Progress>,
     /// the mounted disks, listed at most every 30s
     /// and the listing in flight: one at a time, so a hung network mount ties up one thread, not one per ask
     vols: tokio::sync::Mutex<(Option<(i64, Vec<Value>)>, Option<tokio::sync::watch::Receiver<Option<Vec<Value>>>>)>,
@@ -194,6 +197,7 @@ impl Storage {
             parts["other"] = other.into();
         }
         self.vol_let_go(now_ms() - 5 * 60_000);
+        let quick = { let q = self.quick.lock().unwrap(); json!({ "running": q.0, "found": q.1 }) };
         let st = self.st.lock().unwrap();
         let (files, bytes) = (self.prog.files.load(Ordering::Relaxed), self.prog.bytes.load(Ordering::Relaxed));
         let scanned = st.tree.as_ref().map(|t| t.nodes[0].size).or(st.scanned);
@@ -206,6 +210,7 @@ impl Storage {
             "snapshots": st.snapshots.count,
             "parts": parts,
             "hidden": scanned.map(|n| hidden::breakdown(disk["data"].as_u64().unwrap_or(0), n, st.skipped.as_ref(), st.snapshots)),
+            "quick": quick,
             "clean": st.items.iter().filter(|i| i.pick && i.blocked.is_none()).map(|i| i.size).sum::<u64>(),
             // the Clean list's grand total, the sum of its group totals: what cleaning frees (shared bytes stay out)
             "found": st.items.iter().map(|i| i.size).sum::<u64>(),
@@ -213,7 +218,7 @@ impl Storage {
         }))
     }
 
-    pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running }
+    pub fn running(&self) -> bool { self.st.lock().unwrap().running || self.vol.lock().unwrap().running || self.quick.lock().unwrap().0 }
 
     /// The mounted disks, listed at most every 30s and only when the page asks
     async fn volumes(&self, fresh: bool) -> Vec<Value> {
@@ -314,6 +319,7 @@ impl Storage {
             "stop" => {
                 let _st = self.st.lock().unwrap(); // order Stop with starting and publishing a scan
                 self.prog.stop.store(true, Ordering::Relaxed);
+                self.qprog.stop.store(true, Ordering::Relaxed);
                 self.scan_stopped.notify_waiters();
                 Ok(json!({}))
             }
@@ -553,6 +559,8 @@ impl Storage {
             if st.running { return Ok(json!({})); }
             self.prog.stop.store(false, Ordering::Relaxed);
             (st.running, st.started) = (true, now_ms());
+            // no list yet: a quick look at only where findings live, while the full walk runs
+            if st.at == 0 && st.items.is_empty() && std::env::var_os("DEVDOCK_STORAGE_ROOT").is_none() { self.quick_look(c); }
         }
         self.prog.files.store(0, Ordering::Relaxed);
         self.prog.bytes.store(0, Ordering::Relaxed);
@@ -572,6 +580,49 @@ impl Storage {
             if published { me.save(c).await; }
         });
         Ok(json!({}))
+    }
+
+    /// The Clean list's own rules (findings, DerivedData, simulators, Docker) run over a few walks of
+    /// just the places they look: caches, Xcode, the usual project folders. Each walk counts a
+    /// hard link or clone with a name outside it as shared, never freed, so this is at most what
+    /// the full scan finds there: "at least". Read-only, like the scan.
+    fn quick_look(&self, c: &'static Ctx) {
+        *self.quick.lock().unwrap() = (true, 0);
+        self.qprog.stop.store(false, Ordering::Relaxed);
+        self.qprog.partial.store(true, Ordering::Relaxed);
+        tokio::spawn(async move {
+            let me = &c.sources.storage;
+            let h = home().to_string_lossy().into_owned();
+            let dock = tokio::spawn(docker());
+            let mut roots: Vec<String> = CACHES.iter().map(|x| format!("{h}/{}", x.1)).filter(|p| !p.starts_with(&format!("{h}/Library/Caches/"))).collect();
+            roots.splice(0..0, [format!("{h}/Library/Caches"), format!("{h}/Library/Developer")]);
+            // ponytail: common project roots only; a project elsewhere waits for the full scan
+            roots.extend(["repos", "code", "Code", "Projects", "projects", "Developer", "src", "dev", "work", "git", "github"].map(|d| format!("{h}/{d}")));
+            let running = running(c).await;
+            let (mut total, mut seen) = (0, std::collections::HashSet::new());
+            for root in roots {
+                if me.qprog.stop.load(Ordering::Relaxed) { break; }
+                // ~/code and ~/Code are one folder on a case-insensitive disk: walk it once
+                let Ok(m) = std::fs::metadata(&root) else { continue };
+                if !m.is_dir() || !seen.insert(std::os::unix::fs::MetadataExt::ino(&m)) { continue; }
+                let r = root.clone();
+                let Ok(t) = tokio::task::spawn_blocking(move || walk::walk(&r, &[], &me.qprog)).await else { continue };
+                let mut items = findings(&t, &h, now_ms(), &running, |b| find_bin(b).is_some());
+                if root.ends_with("/Library/Developer") { let (d, s) = tokio::join!(derived_data(&t, &h), simulators(&t, &h)); items.extend(d); items.extend(s); }
+                settle(&mut items);
+                // links and clones that may have names outside this walk count at its top (qprog.partial):
+                // an item that is the top gives them back, so this stays a floor
+                let freed = |i: &Item| if i.path.as_deref() == Some(&*root) { i.size.saturating_sub(t.nodes[0].shared) } else { i.size };
+                total += items.iter().map(freed).sum::<u64>();
+                me.quick.lock().unwrap().1 = total;
+                c.sources.poke("storage");
+            }
+            let mut d = dock.await.unwrap_or_default();
+            settle(&mut d);
+            total += d.iter().map(|i| i.size).sum::<u64>();
+            *me.quick.lock().unwrap() = (false, total);
+            c.sources.poke("storage");
+        });
     }
 
     fn walk(&self, root: &str, skip: &[String], data: &Path) -> Tree {

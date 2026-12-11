@@ -3,7 +3,20 @@ const vm = require('node:vm');
 
 const base = readFileSync(require.resolve('../../public/js/base.js'), 'utf8');
 
+// A var may redeclare a global function, but collides with any let, const or class.
+// Probe a separate realm so the check never creates bindings in the fixture VM.
+const bindingProbe = vm.createContext({ document: { getElementById: () => null } });
+vm.runInContext(base, bindingProbe);
+
 function loadDashboardBase(context = {}) {
+  for (const name of Object.keys(context)) {
+    if (!/^[$_\p{ID_Start}][$\w\p{ID_Continue}\u200c\u200d]*$/u.test(name)) continue;
+    let probe;
+    try { probe = new vm.Script(`var ${name};`); } catch { continue; } // reserved word
+    try { probe.runInContext(bindingProbe); } catch {
+      throw new Error(`Fixture "${name}" collides with a base.js lexical binding`);
+    }
+  }
   context.document ??= { getElementById: () => null };
   vm.runInNewContext(base, context, { filename: 'base.js' });
   return context;

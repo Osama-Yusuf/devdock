@@ -7,13 +7,13 @@ const { runDashboardScript } = require('./helpers/dashboard');
 const src = fs.readFileSync(path.join(__dirname, '../public/js/rowmenu.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/js/views/containers.js'), 'utf8');
 function load(over = {}) {
   const sent = [], listeners = {}, timers = new Map(), view = { html: '', addEventListener: (t, fn) => { (listeners['view:' + t] ||= []).push(fn); } };
+  const searchInput = { value: '' };
   let nextId = 0;
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
     DevDockViews: {}, window: {},
-    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : id === 'searchInput' ? ctx.searchInput : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : id === 'searchInput' ? searchInput : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
     localStorage: { getItem: () => null, setItem() {} },
-    searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve(ctx.respond ? ctx.respond(action, body) : {}); },
     skeleton: () => '<div class="loading-skeleton"><div class="skeleton-bar"></div></div>', esc: s => String(s), timeAgo: () => '', setViewResult() {},
     setInterval: fn => { timers.set(++nextId, fn); return nextId; },
@@ -225,10 +225,10 @@ test('search matches the cells as shown; a failed job reads Failed', async () =>
   v.setKind('jobs'); await tick();
   assert.match(view.html, /kpill-bad">Failed/);
   assert.match(view.html, />1m</, 'a fixed duration');
-  ctx.searchInput.value = 'failed';
+  ctx.document.getElementById('searchInput').value = 'failed';
   v.render();
   assert.ok(view.html.includes('data-key="k8s:jobs:a/default/a"') && !view.html.includes('data-key="k8s:jobs:a/default/b"'));
-  ctx.searchInput.value = 'false';
+  ctx.document.getElementById('searchInput').value = 'false';
   v.render();
   assert.match(view.html, /No matches/, 'raw fields are not searched');
 });

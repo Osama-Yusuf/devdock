@@ -202,7 +202,7 @@ function dashboard(through) {
     };
   }
   loadDashboardBase(context);
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'connection', 'terminal', 'view-helpers', 'views/servers', 'view-registry', 'settings', 'dashboard', 'selection', 'rowmenu', ...[
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'connection', 'terminal', 'view-helpers', 'view-registry', 'views/servers', 'settings', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });

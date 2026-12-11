@@ -1,5 +1,5 @@
-// Dashboard globals: $, DevDock, DevDockViews, Live, TabPrefs, allPorts, closeAllMenus,
-// currentSettings, esc, portsLoaded, refreshExport, renderTable, resultInfo, searchInput,
+// Dashboard globals: $, DevDock, DevDockViews, Live, TabPrefs, closeAllMenus,
+// currentSettings, esc, refreshExport, resultInfo, searchInput,
 // tabIcon, tabShown, tableBody, updateClearBtn.
 /**
  * Each view registers under its tab ID in window.DevDockViews.
@@ -93,7 +93,6 @@ setInterval(() => sweep(Date.now()), 60_000); // an idle dashboard still lets go
 let revealTimer;
 // Tabs turned off (Settings, Tabs; onboarding) leave the nav and never render
 let hiddenTabs = [];
-DevDock.portCount = () => portsLoaded ? allPorts.length : undefined;
 const shownButtons = () => tabButtons.filter(b => !b.hidden);
 DevDock.applyTabs = hidden => {
   hiddenTabs = TabPrefs.clean(hidden);
@@ -156,7 +155,7 @@ function setTab(next, active = document.activeElement, keepTabFocus = false) {
   try { localStorage.setItem('devdock:tab', next); } catch {}
   resultInfo.textContent = '';
   if (next !== 'servers') renderActiveView();
-  else if (portsLoaded) renderTable();
+  else if (DevDock.portCount?.() !== undefined) DevDockViews.servers.render();
   else window.refreshExport?.();
   updateClearBtn();
   if (previous !== next) {
@@ -200,7 +199,7 @@ window.revealRow = (tab, key, name, then) => {
 // A hidden window doesn't redraw at all (each redraw leaves memory behind); it catches up on show.
 let pressing = false, held = false, catchUpTimer;
 document.addEventListener('pointerdown', () => { pressing = true; }, true);
-const catchUp = () => { held = false; if (DevDock.tab === 'servers') renderTable(); else renderActiveView(true); };
+const catchUp = () => { held = false; if (DevDock.tab === 'servers') DevDockViews.servers?.render(); else renderActiveView(true); };
 const release = () => {
   pressing = false;
   if (held) {
@@ -250,7 +249,7 @@ tabList.addEventListener('keydown', e => {
 });
 
 function refreshPortsView() {
-  if (document.hidden || pressing) held = true; else renderTable();
+  if (document.hidden || pressing) held = true; else DevDockViews.servers?.render();
 }
 
 function setInitialTab(savedTab) {

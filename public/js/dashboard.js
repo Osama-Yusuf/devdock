@@ -361,7 +361,6 @@
 
     // a shimmer for a first load; later refreshes swap content in place without it
     window.skeleton = (n = 5) => `<div class="loading-skeleton" aria-busy="true" aria-label="Loading">${'<div class="skeleton-bar"></div>'.repeat(n)}</div>`;
-    DevDockViews.servers = serversView;
 
     // ── Event listeners ──────────────────────────────────────────────
     updateClearBtn();

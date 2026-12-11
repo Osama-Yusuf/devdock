@@ -294,7 +294,7 @@ impl Apps {
         if me(&n.to_string()) { return Err(bad("That's DevDock itself")); }
         let started = selected.or(a["startedAt"].as_i64());
         let Some(bundle) = a["bundleId"].as_str() else { return signal_selected(n, started, libc::SIGTERM) };
-        if selected.is_some() { crate::procs::with_selected(n, selected, || Ok(()))?; }
+        if selected.is_some() { crate::procs::check_selected(n, selected)?; }
         let r = event(bundle).await;
         if r.code == 0 { return Ok(()); }
         let name = a["name"].as_str().unwrap_or("");
@@ -345,12 +345,13 @@ impl Apps {
         let main = selection.pid()?;
         let a = self.app(c, &main.to_string()).await?;
         let started = selection.started.or(a["startedAt"].as_i64());
-        crate::procs::with_selected(main, started, || Ok(()))?;
+        signal_selected(main, started, libc::SIGKILL)?;
         for row in a["processes"].as_array().into_iter().flatten().filter(|row| row["own"] == true) {
             if let Some(pid) = pid_of(&row["pid"]) {
-                let identity = if pid == main { started } else { row["startedAt"].as_i64() };
+                if pid == main { continue; }
+                let identity = row["startedAt"].as_i64();
                 if let Err(err) = signal_selected(pid, identity, libc::SIGKILL) {
-                    if pid == main || !matches!(err.status, 404 | 410) { return Err(err); }
+                    if !matches!(err.status, 404 | 410) { return Err(err); }
                 }
             }
         }

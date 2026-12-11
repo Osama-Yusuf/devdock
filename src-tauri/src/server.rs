@@ -333,13 +333,7 @@ async fn source_action(Path((id, action)): Path<(String, String)>, b: Bytes) -> 
     let params = if b.is_empty() {
         json!({})
     } else {
-        match serde_json::from_slice::<Value>(&b) {
-            Ok(v) if v.is_object() => v,
-            _ => {
-                let message = if id == "home" && action == "kill" { "Invalid PID" } else { "Invalid action body" };
-                return ApiErr::bad(message).into_response();
-            }
-        }
+        serde_json::from_slice(&b).unwrap_or(Value::Null)
     };
     match c.sources.action(c, &id, &action, &params).await {
         Ok(mut v) => {

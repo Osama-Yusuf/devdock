@@ -389,6 +389,10 @@ impl Home {
         matches!(name, "top" | "usage" | "usageInfo" | "netKeep")
     }
 
+    pub(super) fn body_error(name: &str, err: ApiErr) -> ApiErr {
+        if name == "kill" { ApiErr::bad("Invalid PID") } else { err }
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         source_action! { name;
             // what's using the CPU, memory, disk or network, for the panels under Home's vitals

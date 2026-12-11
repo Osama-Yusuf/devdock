@@ -92,18 +92,19 @@ impl Sources {
     }
 
     pub async fn action(&self, c: &Ctx, id: &str, name: &str, p: &Value) -> ApiResult<Value> {
+        let p = p.is_object().then_some(p).ok_or_else(|| ApiErr::bad("Invalid action body"));
         let r = match id {
-            "sessions" => self.sessions.action(c, name, p).await,
-            "containers" => self.containers.action(c, name, p).await,
-            "apps" => self.apps.action(c, name, p).await,
-            "coding" => self.coding.action(c, name, p).await,
-            "agents" => self.agents.action(c, name, p).await,
-            "home" => self.home.action(c, name, p).await,
-            "machines" => self.machines.action(c, name, p).await,
-            "storage" => self.storage.action(c, name, p).await,
-            "jobs" => self.jobs.action(c, name, p).await,
-            "k8s" => self.k8s.action(c, name, p).await,
-            _ => Err(ApiErr::gone("Unknown action")),
+            "sessions" => self.sessions.action(c, name, p?).await,
+            "containers" => self.containers.action(c, name, p?).await,
+            "apps" => self.apps.action(c, name, p?).await,
+            "coding" => self.coding.action(c, name, p?).await,
+            "agents" => self.agents.action(c, name, p?).await,
+            "home" => self.home.action(c, name, p.map_err(|e| home::Home::body_error(name, e))?).await,
+            "machines" => self.machines.action(c, name, p?).await,
+            "storage" => self.storage.action(c, name, p?).await,
+            "jobs" => self.jobs.action(c, name, p?).await,
+            "k8s" => self.k8s.action(c, name, p?).await,
+            _ => p.and_then(|_| Err(unknown())),
         };
         self.refresh_after_action(id, name);
         r

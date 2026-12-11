@@ -1012,6 +1012,9 @@ async fn destructive_http_actions_keep_their_response_contract() {
     for (route, payload, status, expected) in [
         ("kill/invalid", "junk", 400, json!({"error":"Invalid PID"})),
         ("restart/invalid", "{}", 400, json!({"error":"Invalid PID"})),
+        ("sources/home/kill", "[]", 400, json!({"error":"Invalid PID"})),
+        ("sources/home/top", "[]", 400, json!({"error":"Invalid action body"})),
+        ("sources/apps/kill", "junk", 400, json!({"error":"Invalid action body"})),
         ("sources/home/kill", "junk", 400, json!({"error":"Invalid PID"})),
         ("sources/home/kill", r#"{"pid":"123","force":true}"#, 410, json!({"error":"That process is no longer identifiable in the latest table"})),
         ("sources/storage/trash", r#"{"volume":"/external","path":"/unused"}"#, 400, json!({"error":"Only on the startup disk"})),

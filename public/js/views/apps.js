@@ -2,7 +2,7 @@
 // A row opens to show what it is and every process it's responsible for, each killable.
 (function () {
   const view = document.getElementById('appsView');
-  const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const svg = (paths, size = 14) => viewIcon(paths, size);
   const ICON = {
     quit: svg('<path d="M18.4 6.6a9 9 0 1 1-12.8 0"/><line x1="12" y1="2" x2="12" y2="12"/>'),
     force: svg('<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>'),

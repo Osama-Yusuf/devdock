@@ -18,7 +18,7 @@
     settings: ['Settings and sign-ins', 'Preferences, cookies and open windows: it starts like new and you sign in again'],
     data: ['Its data', 'What it made or keeps for you: documents, recordings, keys, databases, profiles. It may exist nowhere else'],
   };
-  const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const svg = (paths, size = 14) => viewIcon(paths, size);
   const I = {
     trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/>'),
     app: svg('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 12h8M12 8v8"/>', 22),

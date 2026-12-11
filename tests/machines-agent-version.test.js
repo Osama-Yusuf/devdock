@@ -20,6 +20,7 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const read = f => readFileSync(require.resolve(f), 'utf8');
   runInNewContext(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
     DevDock: { tab: 'machines', sourceData: { machines: source } },
+    viewIcon: require('../public/js/view-icon.js'),
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },

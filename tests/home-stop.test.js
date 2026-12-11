@@ -6,6 +6,7 @@ const vm = require('node:vm');
 test('Home sends the displayed agent start time as a number', async () => {
   const calls = [];
   const context = {
+    viewIcon: require('../public/js/view-icon.js'),
     document: { getElementById() {}, addEventListener() {} }, DevDockViews: {},
     closeAllMenus() {}, confirmDialog: async () => true, showToast() {},
     sourceAction: async (_, __, payload) => { calls.push(payload); return true; },

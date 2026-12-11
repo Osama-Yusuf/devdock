@@ -12,7 +12,7 @@ function loadView(name, data) {
   runInNewContext(readFileSync(file, 'utf8'), {
     viewIcon: require('../public/js/view-icon.js'),
     DevDockViews: views, DevDock: { tab: name, sourceData: { [name]: data } },
-    Live: { render(node, html) { node.html = html; }, regions: () => ({
+    Live: { regions: () => ({
       list(entries) { rows.clear(); for (const [key, html] of entries) rows.set(key, html); return ''; },
       render(node, shell) { node.html = shell; },
     }) },

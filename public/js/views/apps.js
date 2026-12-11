@@ -109,7 +109,7 @@
     const signature = JSON.stringify([a.name, a.path, a.kind, a.bundleId, a.hasIcon, noIcon.has(a.pid),
       a.version, a.front, a.electron, a.ports, counts, a.launchedAt, expanded]);
     if (signature !== row._signature) {
-      Live.render(row, rowHTML(a, expanded, counts));
+      row.html = rowHTML(a, expanded, counts);
       row._signature = signature;
     }
     const cpu = row.cells[4], mem = row.cells[5];
@@ -123,7 +123,7 @@
   }
 
   function renderDetail(row, a) {
-    Live.render(row, detailHTML(a));
+    row.html = detailHTML(a);
     const body = row.querySelector('tbody');
     const list = Live.stableOrder(a.processes, [...body.rows].map(r => r._liveKey), pidOf);
     Live.reconcile(body, list.map(p => [p.pid, p]), (tr, p) => {

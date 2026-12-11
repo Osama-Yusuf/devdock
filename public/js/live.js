@@ -95,7 +95,7 @@ const Live = (() => {
   /**
    * Reconcile a host with trusted HTML, retaining matching DOM nodes and the
    * contents of live lists and slots. Identical markup skips parsing while the
-   * cached first child is attached. Assigning el.html uses this same renderer.
+   * cached first child is attached. Assign trusted markup with el.html = html.
    */
   function render(el, html) {
     if (el.firstChild?._parentHTML === html || (!el.firstChild && !html)) return;
@@ -172,6 +172,6 @@ const Live = (() => {
       },
     };
   }
-  return { listeners, delayedCleanup, stableOrder, page, text, attr, hidden, reconcile, markup, regions, render };
+  return { listeners, delayedCleanup, stableOrder, page, text, attr, hidden, reconcile, markup, regions };
 })();
 if (typeof module !== 'undefined') module.exports = Live;

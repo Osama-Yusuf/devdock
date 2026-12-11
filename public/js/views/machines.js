@@ -1,4 +1,4 @@
-// Machines tab: servers running devdock-agent, from sources/machines.js.
+// Machines tab: servers running devdock-agent, from src-tauri/src/sources/machines.rs.
 // A card per machine (your name, emoji or picture, colour), a sheet to add one with the
 // scope you choose, and a page per machine with the same tabs as DevDock: Overview (what
 // needs you, like Home), Processes, Ports, Containers, Terminal and Settings.

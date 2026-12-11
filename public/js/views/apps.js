@@ -1,4 +1,4 @@
-// Apps tab: every running Mac app, menu bar app and background agent, from sources/apps.js.
+// Apps tab: every running Mac app, menu bar app and background agent, from src-tauri/src/sources/apps.rs.
 // A row opens to show what it is and every process it's responsible for, each killable.
 (function () {
   const view = document.getElementById('appsView');
@@ -109,7 +109,7 @@
     const signature = JSON.stringify([a.name, a.path, a.kind, a.bundleId, a.hasIcon, noIcon.has(a.pid),
       a.version, a.front, a.electron, a.ports, counts, a.launchedAt, expanded]);
     if (signature !== row._signature) {
-      row.html = rowHTML(a, expanded, counts);
+      Live.render(row, rowHTML(a, expanded, counts));
       row._signature = signature;
     }
     const cpu = row.cells[4], mem = row.cells[5];
@@ -123,7 +123,7 @@
   }
 
   function renderDetail(row, a) {
-    row.html = detailHTML(a);
+    Live.render(row, detailHTML(a));
     const body = row.querySelector('tbody');
     const list = Live.stableOrder(a.processes, [...body.rows].map(r => r._liveKey), pidOf);
     Live.reconcile(body, list.map(p => [p.pid, p]), (tr, p) => {

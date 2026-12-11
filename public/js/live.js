@@ -92,17 +92,26 @@ const Live = (() => {
     }
   }
 
-  // Cache the mounted shell only while its children are still attached.
-  function setHTML(html) {
-    if (this.firstChild?._parentHTML === html || (!this.firstChild && !html)) return;
+  /**
+   * Reconcile a host with trusted HTML, retaining matching DOM nodes and the
+   * contents of live lists and slots. Identical markup skips parsing while the
+   * cached first child is attached. Assigning el.html uses this same renderer.
+   */
+  function render(el, html) {
+    if (el.firstChild?._parentHTML === html || (!el.firstChild && !html)) return;
     // SVG fragments need the namespace of the live parent.
-    const fresh = this.namespaceURI === 'http://www.w3.org/2000/svg'
-      ? this.cloneNode(false) : document.createElement('template');
+    const fresh = el.namespaceURI === 'http://www.w3.org/2000/svg'
+      ? el.cloneNode(false) : document.createElement('template');
     fresh.innerHTML = html;
-    morph(this, fresh.content || fresh);
-    if (this.firstChild) this.firstChild._parentHTML = html;
+    morph(el, fresh.content || fresh);
+    if (el.firstChild) el.firstChild._parentHTML = html;
   }
-  if (typeof Element !== 'undefined') Object.defineProperty(Element.prototype, 'html', { configurable: true, set: setHTML });
+  if (typeof Element !== 'undefined') {
+    Object.defineProperty(Element.prototype, 'html', {
+      configurable: true,
+      set(html) { render(this, html); },
+    });
+  }
 
   function morph(live, next) {
     const now = live.childNodes, want = [...next.childNodes];
@@ -163,6 +172,6 @@ const Live = (() => {
       },
     };
   }
-  return { listeners, delayedCleanup, stableOrder, page, text, attr, hidden, reconcile, markup, regions };
+  return { listeners, delayedCleanup, stableOrder, page, text, attr, hidden, reconcile, markup, regions, render };
 })();
 if (typeof module !== 'undefined') module.exports = Live;

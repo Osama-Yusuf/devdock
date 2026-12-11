@@ -84,7 +84,7 @@
     </tr>`;
   }
 
-  // Plan limits (sources/limits.js): per tool its logo and a ring per window, % used inside.
+  // Plan limits (src-tauri/src/sources/limits.rs): per tool its logo and a ring per window, % used inside.
   // Plan, window and reset live in the tooltips so the strip fits beside the filters.
   function limitsHTML() {
     const tools = DevDock.sourceData.limits?.tools || [];

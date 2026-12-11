@@ -11,7 +11,7 @@ function loadView(name, data) {
   const file = join(__dirname, '../public/js/views', name + '.js');
   runInNewContext(readFileSync(file, 'utf8'), {
     DevDockViews: views, DevDock: { tab: name, sourceData: { [name]: data } },
-    Live: { regions: () => ({
+    Live: { render(node, html) { node.html = html; }, regions: () => ({
       list(entries) { rows.clear(); for (const [key, html] of entries) rows.set(key, html); return ''; },
       render(node, shell) { node.html = shell; },
     }) },

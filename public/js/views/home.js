@@ -1,4 +1,4 @@
-// Home tab: only what needs you, from sources/home.js. Critical first (runaway CPU, memory
+// Home tab: only what needs you, from src-tauri/src/sources/home.rs. Critical first (runaway CPU, memory
 // leaks, crash loops), then agents waiting on you, agents that just finished, and things to
 // tidy up. Every card has its fix next to it and can be snoozed for an hour.
 (function () {

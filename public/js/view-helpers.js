@@ -79,7 +79,7 @@ function processCell(p) {
 }
 
 // Agent logo when we have one, a labeled chip otherwise
-// A Claude Code session's state (server.js claudeState): working, needs you, or idle.
+// A Claude Code session's state (src-tauri/src/detect.rs): working, needs you, or idle.
 // compact: just the icon, the words go in the tooltip (Sessions); otherwise icon and words
 const STATE_ICON = window.STATE_ICON = {
   working: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',

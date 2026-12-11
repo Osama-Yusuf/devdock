@@ -268,3 +268,10 @@ function initDashboardViews() {
 
     return { setTab, setInitialTab, renderActiveView, refreshPortsView, setViewResult };
 }
+
+function handleSourceData(m) {
+  DevDock.sourceData[m.id] = m.data;
+  // k8s data belongs to the Containers tab's Kubernetes mode
+  if (m.id === DevDock.tab || m.id === 'k8s' && DevDock.tab === 'containers' && DevDockViews.containers?.k8sMode()) renderActiveView(true);
+  document.dispatchEvent(new CustomEvent('devdock:source', { detail: m.id }));
+}

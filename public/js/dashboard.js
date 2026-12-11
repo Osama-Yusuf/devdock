@@ -136,11 +136,11 @@
 
     const connection = createDashboardConnection({
       onPorts: handlePortsData,
+      onSource: handleSourceData,
       onTerminal: handleTermMessage,
       onUpdate: showUpdate,
     });
     function connectWebSocket() { return connection.connectWebSocket(); }
-    function handleSourceData(message) { return connection.handleSourceData(message); }
     const dashboardTerminal = createDashboardTerminal({
       isConnected: connection.isConnected,
       send: connection.send,

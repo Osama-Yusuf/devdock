@@ -1,13 +1,6 @@
-// Dashboard globals: $, DevDock, DevDockViews, notify, renderActiveView.
-function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
+// Dashboard globals: $, notify.
+function createDashboardConnection({ onPorts, onSource, onTerminal, onUpdate }) {
     let ws = null;
-
-    function handleSourceData(m) {
-      DevDock.sourceData[m.id] = m.data;
-      // k8s data belongs to the Containers tab's Kubernetes mode
-      if (m.id === DevDock.tab || m.id === 'k8s' && DevDock.tab === 'containers' && DevDockViews.containers?.k8sMode()) renderActiveView(true);
-      document.dispatchEvent(new CustomEvent('devdock:source', { detail: m.id }));
-    }
 
     function connectWebSocket() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -18,7 +11,7 @@ function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'ports') onPorts(data, true);
-          if (data.type === 'source') handleSourceData(data);
+          if (data.type === 'source') onSource(data);
           if (data.type?.startsWith('term-')) onTerminal(data);
           if (data.type === 'update') onUpdate(data);
           if (data.type === 'reaped') {
@@ -41,7 +34,6 @@ function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
 
     return {
       connectWebSocket,
-      handleSourceData,
       isConnected,
       send(message) {
         if (isConnected()) ws.send(JSON.stringify(message));

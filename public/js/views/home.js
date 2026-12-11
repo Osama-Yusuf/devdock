@@ -1,9 +1,9 @@
-// Home tab: only what needs you, from sources/home.js. Critical first (runaway CPU, memory
+// Home tab: only what needs you, from src-tauri/src/sources/home.rs. Critical first (runaway CPU, memory
 // leaks, crash loops), then agents waiting on you, agents that just finished, and things to
 // tidy up. Every card has its fix next to it and can be snoozed for an hour.
 (function () {
   const view = document.getElementById('homeView');
-  const svg = (d, s = 16, extra = '') => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+  const svg = (paths, size = 16, extra = '') => viewIcon(paths, size, ' ' + extra);
   const ICON = {
     cpu: svg('<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M19 9h3M19 15h3M2 9h3M2 15h3"/>'),
     mem: svg('<path d="M3 17l5-5 4 4 8-8"/><path d="M14 8h6v6"/>'),

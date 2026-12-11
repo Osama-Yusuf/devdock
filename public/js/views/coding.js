@@ -1,7 +1,7 @@
 // Agents tab. Jump shows the owning terminal. Open here attaches to a multiplexer.
 (function () {
   const view = document.getElementById('codingView');
-  const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const svg = (paths, size = 14) => viewIcon(paths, size);
   const ICON = {
     jump: svg('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
     copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
@@ -84,7 +84,7 @@
     </tr>`;
   }
 
-  // Plan limits (sources/limits.js): per tool its logo and a ring per window, % used inside.
+  // Plan limits (src-tauri/src/sources/limits.rs): per tool its logo and a ring per window, % used inside.
   // Plan, window and reset live in the tooltips so the strip fits beside the filters.
   function limitsHTML() {
     const tools = DevDock.sourceData.limits?.tools || [];

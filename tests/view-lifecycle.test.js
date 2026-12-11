@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadDashboardBase } = require('./helpers/dashboard');
 const { Session } = require('node:inspector');
 const { spawnSync } = require('node:child_process');
 
@@ -13,10 +14,10 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // A DOM for the dashboard's mounting paths. Listener registrations count until explicitly
 // removed, including on detached nodes. Timers, animation frames and observations count
 // independently of the DOM. Network reads always return synthetic fixtures.
-function dashboard() {
+function dashboard(through) {
   const listeners = new Map(), observations = new Set(), timers = new Map(), collections = [];
   let nextId = 0;
-  const schedule = type => fn => { timers.set(++nextId, { type, fn }); return nextId; };
+  const schedule = type => (fn, delay) => { timers.set(++nextId, { type, fn, delay }); return nextId; };
   class Target {
     addEventListener(type, fn, options) {
       if (options?.signal?.aborted) return;
@@ -200,10 +201,12 @@ function dashboard() {
       constructor(entries) { super(entries); if (registering) collections.push(this); }
     };
   }
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'dashboard', 'selection', 'rowmenu', ...[
+  loadDashboardBase(context);
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'connection', 'terminal', 'view-helpers', 'view-registry', 'views/servers', 'settings', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });
+    if (file === through) break;
   }
   registering = false;
   const counts = () => ({
@@ -216,6 +219,49 @@ function dashboard() {
   });
   return { context, document, replies, counts, run, timers, observations };
 }
+
+test('dashboard functions can run as soon as their owning script loads', async () => {
+  const socket = dashboard('connection');
+  assert.equal(connectDashboard(socket.context).length, 1);
+
+  const terminal = dashboard('terminal').context;
+  terminal.openSession({ mux: 'tmux', id: 'main' }, 'main');
+  terminal.attachTmux('main', 'main:0.0');
+  terminal.handleTermMessage({ type: 'term-out', gen: 1, data: 'ready' });
+
+  const views = dashboard('view-registry').context;
+  views.setInitialTab('servers');
+  views.setTab('sessions');
+  views.renderActiveView(true);
+  views.refreshPortsView();
+  views.setViewResult(1, 2);
+  views.handleSourceData({ id: 'sessions', data: { count: 2 } });
+  assert.equal(views.DevDock.sourceData.sessions.count, 2);
+
+  const { context, document, replies } = dashboard('settings');
+  replies.set('/api/sources/home/usageInfo', { bytes: 0, path: '/tmp/usage' });
+  await context.openSettings();
+  context.showPane('general');
+  context.showUpdate({ state: 'ready', latest: '2.0' });
+  context.closeSettings();
+  assert.equal(document.getElementById('settingsModal').style.display, 'none');
+});
+
+test('chip and theme icons retain their exact SVG markup', () => {
+  const { context, document, run } = dashboard();
+  assert.equal(run('CHIP_ICO.folder'),
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>');
+  assert.equal(run('CHIP_ICO.branch'),
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10a6 6 0 0 1-6 6H8"/></svg>');
+  const icon = document.getElementById('themeIcon');
+  Object.defineProperty(icon, 'innerHTML', { writable: true });
+  context.setTheme('light');
+  assert.equal(icon.innerHTML,
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/></svg>');
+  context.setTheme('dark');
+  assert.equal(icon.innerHTML,
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>');
+});
 
 test('repeated dashboard tab visits retain DOM, suspend work and release expired views', async () => {
   const { context, document, replies, counts, run } = dashboard();
@@ -1976,4 +2022,149 @@ test('Jobs composer: pick cleaners, review, create sends only the picks for the 
   assert.equal(body.scheduler, 'launchd');
   assert.match(body.label, /^dev\.devdock\.clean-caches/);
   assert.ok(sent.some(([u, b]) => u.endsWith('/jobs/dryrun') && b.clean.cleaners.includes('npm')), 'the review was built server-side');
+});
+
+function connectDashboard(context) {
+  const sockets = [];
+  Object.assign(context.location, { protocol: 'https:', host: 'demo.test:1234' });
+  context.WebSocket = class {
+    static OPEN = 1;
+    constructor(url) { this.url = url; this.sent = []; this.readyState = 1; sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    receive(data) { this.onmessage({ data: JSON.stringify(data) }); }
+    close() { this.readyState = 3; this.onclose(); }
+  };
+  context.connectWebSocket();
+  return sockets;
+}
+
+test('socket drops sends before connecting and outside OPEN', () => {
+  const { context, run } = dashboard();
+  const send = () => run("connection.send({ type: 'term-in', data: 'x' })");
+  send();
+  const [socket] = connectDashboard(context);
+  for (const state of [0, 1, 2, 3]) {
+    socket.readyState = state;
+    send();
+    assert.equal(socket.sent.length, state === 0 ? 0 : 1);
+  }
+  assert.deepEqual(socket.sent[0], { type: 'term-in', data: 'x' });
+});
+
+test('socket routes snapshots and updates, shows disconnect and reconnects after 2s', () => {
+  const { context, document, timers } = dashboard();
+  const sockets = connectDashboard(context), socket = sockets[0];
+  assert.equal(socket.url, 'wss://demo.test:1234');
+  const events = [];
+  document.addEventListener('devdock:source', e => events.push(e.detail));
+  context.setTab('sessions');
+  context.DevDockViews.sessions.render = fromData => events.push(fromData);
+  socket.onmessage({ data: '{' });
+  socket.receive({ type: 'source', id: 'apps', data: { count: 3 } });
+  socket.receive({ type: 'source', id: 'sessions', data: { count: 4 } });
+  assert.deepEqual(events, ['apps', true, 'sessions']);
+  assert.equal(context.DevDock.sourceData.sessions.count, 4);
+  socket.receive({ type: 'ports', ports: [{ port: 3000 }] });
+  assert.equal(context.DevDock.portCount(), 1);
+  socket.receive({ type: 'update', state: 'ready', latest: '2.0' });
+  assert.equal(document.getElementById('updateBadge').textContent, 'Restart to update to 2.0');
+  socket.onerror();
+  assert.equal(document.getElementById('offlineBadge').style.display, '');
+  const retries = [...timers.values()].filter(t => t.type === 'timeout' && t.delay === 2000);
+  assert.equal(retries.length, 1);
+  retries[0].fn();
+  assert.equal(sockets.length, 2);
+  sockets[1].onopen();
+  assert.equal(document.getElementById('offlineBadge').style.display, 'none');
+});
+
+test('terminal replaces the previous session, ignores stale output and closes on detach', () => {
+  const { context, document } = dashboard();
+  const [socket] = connectDashboard(context), terms = [];
+  const modal = document.getElementById('termModal');
+  modal.style.display = 'none';
+  document.getElementById('termBox').clientHeight = 216;
+  context.Terminal = class {
+    constructor(options) {
+      this.options = options; this.output = [];
+      this._core = { _renderService: { dimensions: { css: { cell: { width: 8, height: 10 } } } } };
+      terms.push(this);
+    }
+    open(box) { this.box = box; }
+    focus() {}
+    resize(cols, rows) { Object.assign(this, { cols, rows }); }
+    onData(fn) { this.input = fn; }
+    onResize(fn) { this.resized = fn; }
+    write(data) { this.output.push(data); }
+    dispose() { this.disposed = true; }
+  };
+  context.openSession({ id: 'one' }, 'First');
+  terms[0].input('x');
+  terms[0].resized({ cols: 100, rows: 40 });
+  context.openSession({ id: 'two' }, 'Second', 'machines');
+  assert.deepEqual(socket.sent, [
+    { type: 'term-open', gen: 1, source: 'sessions', params: { id: 'one' }, cols: 48, rows: 20 },
+    { type: 'term-in', data: 'x' }, { type: 'term-resize', cols: 100, rows: 40 }, { type: 'term-close' },
+    { type: 'term-open', gen: 2, source: 'machines', params: { id: 'two' }, cols: 48, rows: 20 },
+  ]);
+  assert.ok(terms[0].disposed);
+  socket.receive({ type: 'term-out', gen: 1, data: 'old' });
+  socket.receive({ type: 'term-out', gen: 2, data: 'new' });
+  assert.deepEqual(terms[1].output, ['new']);
+  socket.receive({ type: 'term-exit', gen: 2, reason: 'Ended', code: 255 });
+  assert.equal(terms[1].options.disableStdin, true);
+  assert.match(terms[1].output.join(''), /exit code 255.*SSH may/s);
+  assert.equal(modal.style.display, 'flex');
+  socket.receive({ type: 'term-exit', gen: 2, reason: 'Detached' });
+  assert.equal(modal.style.display, 'none');
+  assert.ok(terms[1].disposed);
+  assert.deepEqual(socket.sent.at(-1), { type: 'term-close' });
+});
+
+test('settings load populates the modal and a change saves typed preferences', async () => {
+  const { context, document, replies } = dashboard();
+  const el = id => document.getElementById(id);
+  replies.set('/api/settings', { hiddenTabs: ['jobs'], groupingDepth: 3, notifications: false, tmuxOpen: 'terminal' });
+  replies.set('/api/editors', ['Code']);
+  await context.openSettings();
+  assert.equal(el('settingsModal').style.display, 'block');
+  assert.equal(el('groupingDepth').value, '3');
+  assert.equal(el('tmuxOpen').value, 'terminal');
+  assert.equal(el('autoUpdateToggle').checked, true);
+  const requests = [], fetch = context.fetch;
+  context.fetch = (url, opts) => { requests.push([url, opts]); return fetch(url, opts); };
+  el('usageDays').value = '7';
+  el('settingsModal').dispatchEvent({ type: 'change', target: el('usageDays') });
+  await settle();
+  const [url, opts] = requests[0], body = JSON.parse(opts.body);
+  assert.equal(url, '/api/settings');
+  assert.equal(opts.method, 'PUT');
+  assert.deepEqual([body.usageDays, body.groupingDepth, body.notifications, body.hiddenTabs], [7, 3, false, ['jobs']]);
+  assert.equal(document.documentElement.dataset.tabs, 'both');
+  assert.ok(requests.some(([path]) => path === '/api/ports'));
+  el('modalClose').dispatchEvent({ type: 'click' });
+  assert.equal(el('settingsModal').style.display, 'none');
+});
+
+test('tab switches notify leave before rendering and enter afterwards', () => {
+  const { context, document } = dashboard();
+  const calls = [];
+  for (const event of ['leave', 'enter']) {
+    document.addEventListener('devdock:' + event, e => calls.push([event, e.detail]));
+  }
+  context.DevDockViews.servers.leave = () => calls.push(['hook', 'servers']);
+  context.DevDockViews.sessions.render = () => calls.push(['render', 'sessions']);
+  context.setTab('sessions');
+  context.setTab('sessions');
+  assert.deepEqual(calls, [
+    ['leave', 'servers'], ['hook', 'servers'], ['render', 'sessions'], ['enter', 'sessions'], ['render', 'sessions'],
+  ]);
+});
+
+test('Jobs new-job button keeps the exact icon markup', () => {
+  const { context, document } = dashboard();
+  context.DevDock.sourceData.jobs = { jobs: [] };
+  context.setTab('jobs');
+  assert.equal(document.getElementById('viewTools').firstChild._parentHTML,
+    '<button class="btn-primary madd-icon" title="New job" aria-label="New job" onclick="DevDockViews.jobs.create()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>');
 });

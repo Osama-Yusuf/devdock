@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { runInNewContext } = require('node:vm');
+const { runDashboardScript } = require('./helpers/dashboard');
 
 function renderSettings(agentVersion, latestAgentVersion) {
   const machine = { id: 'test', status: 'online', snap: { version: agentVersion, uptime: 60 } };
@@ -12,19 +12,19 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const elements = {
     machinesView: { contains: () => false, querySelectorAll: () => [], querySelector: () => null, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; } },
     appVersion: { textContent: '9.0.0' },
+    searchInput: { value: '' },
     viewStats: {},
     viewTools: {},
   };
   const views = {};
   const source = { machines: [machine], latestAgentVersion };
   const read = f => readFileSync(require.resolve(f), 'utf8');
-  runInNewContext(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
+  runDashboardScript(read('../public/js/live.js') + '\nthis.Live = Live;\n' + read('../public/js/views/machines.js'), {
     DevDock: { tab: 'machines', sourceData: { machines: source } },
     DevDockViews: views,
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },
     localStorage: { getItem: key => key === 'devdock:machine-tab' ? 'settings' : null },
-    searchInput: { value: '' },
     esc: String,
     timeAgo: String,
     setViewResult() {},

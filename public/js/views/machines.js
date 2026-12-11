@@ -1,10 +1,10 @@
-// Machines tab: servers running devdock-agent, from sources/machines.js.
+// Machines tab: servers running devdock-agent, from src-tauri/src/sources/machines.rs.
 // A card per machine (your name, emoji or picture, colour), a sheet to add one with the
 // scope you choose, and a page per machine with the same tabs as DevDock: Overview (what
 // needs you, like Home), Processes, Ports, Containers, Terminal and Settings.
 (function () {
   const view = document.getElementById('machinesView');
-  const svg = (d, s = 16, extra = '') => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+  const svg = (paths, size = 16, extra = '') => viewIcon(paths, size, ' ' + extra);
   const ICON = {
     plus: svg('<path d="M12 5v14M5 12h14"/>', 14),
     copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 13),

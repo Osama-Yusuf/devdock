@@ -3,7 +3,7 @@
 // Volumes hold data, so they are never part of "everything unused".
 (function () {
   const view = document.getElementById('containersView');
-  const svg = (d, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const svg = (paths, size = 14) => viewIcon(paths, size);
   const ICON = {
     play: svg('<polygon points="6 4 20 12 6 20 6 4"/>'),
     stop: svg('<rect x="5" y="5" width="14" height="14" rx="1"/>'),

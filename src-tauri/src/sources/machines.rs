@@ -701,6 +701,10 @@ impl Machines {
         }))
     }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        !matches!(action, "usage" | "portHealth" | "portPhone")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "sshTarget" => {

@@ -99,8 +99,17 @@ impl Sources {
     }
 
     fn refresh_after_action(&self, id: &str, name: &str) {
-        // show the effect right away; reading what's using the Mac changes nothing
-        if !(id == "home" && matches!(name, "top" | "usage" | "usageInfo" | "netKeep") || id == "machines" && matches!(name, "usage" | "portHealth" | "portPhone") || id == "storage" && matches!(name, "tree" | "clean" | "reveal" | "freed" | "volumes" | "chooseFolder") || id == "agents" && name == "models" || id == "coding" && name == "worktrees" || id == "jobs" && matches!(name, "detail" | "reveal" | "probe" | "which" | "complete" | "dryrun" | "pick" | "try" | "log") || id == "k8s" && name != "probe") { self.poke(id); }
+        let refresh = match id {
+            "home" => home::Home::refreshes(name),
+            "machines" => machines::Machines::refreshes(name),
+            "storage" => storage::Storage::refreshes(name),
+            "agents" => agents::Agents::refreshes(name),
+            "coding" => coding::Coding::refreshes(name),
+            "jobs" => jobs::Jobs::refreshes(name),
+            "k8s" => k8s::K8s::refreshes(name),
+            _ => true,
+        };
+        if refresh { self.poke(id); }
     }
 
     pub async fn terminal(&self, c: &Ctx, id: &str, p: &Value) -> ApiResult<Option<TermSpec>> {

@@ -483,6 +483,10 @@ impl K8s {
         Ok(json!({ "object": v, "events": events }))
     }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        action == "probe"
+    }
+
     /// fetch {kind, context?, namespace?, refresh?}: one scan, its rows in the answer.
     /// namespaces {context}: that context's list, fresh. probe: the page opened Containers; republish kubectl and contexts.
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {

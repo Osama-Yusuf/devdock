@@ -29,6 +29,10 @@ pub use volumes::{Device, Mount, browsable, full_disk_access, listed};
 use volumes::{disk_pick, host_of, mount_pick, vol_of};
 
 impl Storage {
+    pub(super) fn refreshes(action: &str) -> bool {
+        !matches!(action, "tree" | "clean" | "reveal" | "freed" | "volumes" | "chooseFolder")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         if c.demo && demo_refuses(name) { return Err(ApiErr::bad("Not in the demo")); }
         match name {

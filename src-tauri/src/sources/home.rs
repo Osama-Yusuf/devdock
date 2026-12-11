@@ -385,6 +385,10 @@ impl Home {
     /// The usage history is on: only then is per-app traffic worth measuring for it
     fn recording(c: &Ctx) -> bool { !c.demo && c.settings.get()["usageHistory"] != json!(false) }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        !matches!(action, "top" | "usage" | "usageInfo" | "netKeep")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             // what's using the CPU, memory, disk or network, for the panels under Home's vitals

@@ -149,6 +149,10 @@ impl Coding {
         get().ok_or_else(|| ApiErr::gone("That agent is gone"))
     }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        action != "worktrees"
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let here = || Ok(json!({ "here": true }));
         match name {

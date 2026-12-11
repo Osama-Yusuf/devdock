@@ -373,6 +373,10 @@ impl Jobs {
         Ok(json!({ "jobs": jobs, "schedulers": if cron { json!(["launchd", "cron"]) } else { json!(["launchd"]) } }))
     }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        !matches!(action, "detail" | "reveal" | "probe" | "which" | "complete" | "dryrun" | "pick" | "try" | "log")
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         let w: fn(&Self, &Path, &Value) -> ApiResult<Value> = match name {
             "detail" => return self.detail(c, p).await,

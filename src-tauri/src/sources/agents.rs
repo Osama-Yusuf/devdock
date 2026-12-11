@@ -317,6 +317,10 @@ impl Agents {
         Ok(json!({}))
     }
 
+    pub(super) fn refreshes(action: &str) -> bool {
+        action != "models"
+    }
+
     pub async fn action(&self, c: &Ctx, name: &str, p: &Value) -> ApiResult<Value> {
         match name {
             "start" => self.start(c, p).await,

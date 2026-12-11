@@ -409,9 +409,7 @@ function handlePortsData(data, fromWS) {
   // Only check notifications on WebSocket updates (not initial HTTP load)
   if (fromWS) checkNotifications();
 
-  if (DevDock.tab === 'servers') {
-    if (document.hidden || pressing) held = true; else renderTable();
-  }
+  if (DevDock.tab === 'servers') refreshPortsView();
 }
 
 async function loadPorts(force) {

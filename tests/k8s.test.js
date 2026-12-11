@@ -11,7 +11,7 @@ function load(over = {}) {
   const ctx = {
     DevDock: { tab: 'containers', sourceData: { k8s: { kubectl: true, contexts: [{ name: 'a' }, { name: 'b' }] } } },
     DevDockViews: {}, window: {},
-    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
+    document: { visibilityState: 'visible', activeElement: null, getElementById: id => id === 'containersView' ? view : id === 'searchInput' ? ctx.searchInput : {}, addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); }, querySelectorAll: () => [], createElement: () => ({ set innerHTML(v) { this.html = v; }, querySelector: () => ({ focus() {} }) }) },
     localStorage: { getItem: () => null, setItem() {} },
     searchInput: { value: '' },
     sourceAction: (src, action, body) => { sent.push([action, body]); return Promise.resolve(ctx.respond ? ctx.respond(action, body) : {}); },

@@ -1,3 +1,5 @@
+// Dashboard globals: $, AGENT_ICONS, DevDock, Live, RUNTIME_ICONS, closeAllMenus,
+// currentSettings, esc, showToast, sourceAction.
 // Shared markup, formatting and actions used by dashboard views.
 // Sparkline with a soft area under it, and a dashed line where the alarm starts (Home, Containers)
 function sparkline(values, { color, limit, w = 148, h = 42 } = {}) {

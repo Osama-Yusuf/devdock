@@ -1,3 +1,6 @@
+// Dashboard globals: $, DevDock, DevDockViews, Live, TabPrefs, allPorts, closeAllMenus,
+// currentSettings, esc, portsLoaded, refreshExport, renderTable, resultInfo, searchInput,
+// tabIcon, tabShown, tableBody, updateClearBtn.
 /**
  * Each view registers under its tab ID in window.DevDockViews.
  * render(fromData) mounts on first use and reconciles subsequent renders with

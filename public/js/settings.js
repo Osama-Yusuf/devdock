@@ -1,5 +1,7 @@
+// Dashboard globals: $, AGENT_ICONS, DevDock, Onboarding, RexHint, TabPrefs, confirmDialog,
+// currentSettings, editorName, editors, esc, loadPorts, requestNotificationPermission,
+// runtimeIconHTML, showToast, sourceAction, tildify, updateExportVisibility.
 // Preferences shared by the settings form, dashboard and views.
-let currentSettings = {};
 let runtimeDefs = {};
 let groupingDepth = 1;
 

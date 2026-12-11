@@ -5,7 +5,7 @@ const test = require('node:test');
 const { runDashboardScript } = require('../tests/helpers/dashboard');
 
 function loadView(name, data) {
-  const nodes = {};
+  const nodes = { searchInput: { value: '' } };
   const views = {};
   const rows = new Map();
   const file = join(__dirname, '../public/js/views', name + '.js');
@@ -16,7 +16,7 @@ function loadView(name, data) {
       render(node, shell) { node.html = shell; },
     }) },
     document: { getElementById: id => (nodes[id] ||= {}) },
-    searchInput: { value: '' }, esc: String, setViewResult() {},
+    esc: String, setViewResult() {},
     branchChip: () => '', agentStateHTML: () => '',
     DevDockPatterns: { find: () => [], filter: (_, rows) => rows },
   });

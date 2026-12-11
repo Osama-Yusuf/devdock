@@ -1,15 +1,18 @@
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 
-const base = readFileSync(require.resolve('../../public/js/view-icon.js'), 'utf8');
+const base = readFileSync(require.resolve('../../public/js/base.js'), 'utf8');
 
 function loadDashboardBase(context = {}) {
-  vm.runInNewContext(base, context);
+  context.document ??= { getElementById: () => null };
+  vm.runInNewContext(base, context, { filename: 'base.js' });
   return context;
 }
 
 function runDashboardScript(source, context) {
+  const fixtures = { ...context };
   loadDashboardBase(context);
+  Object.assign(context, fixtures);
   return vm.runInNewContext(source, context);
 }
 

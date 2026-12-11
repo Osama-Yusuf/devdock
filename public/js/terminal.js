@@ -1,3 +1,4 @@
+// Dashboard globals: $, Terminal, currentSettings, esc, showToast.
 function createDashboardTerminal({ isConnected, send }) {
     // ── Sessions inside DevDock: xterm.js on a pty the server runs (tmux attach, ...) ──
     const DETACH_KEYS = { tmux: 'Prefix + d', zellij: 'Ctrl+o d', screen: 'Ctrl+a d', herdr: 'Ctrl+b q' };

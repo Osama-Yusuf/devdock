@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadDashboardBase } = require('./helpers/dashboard');
 const { Session } = require('node:inspector');
 const { spawnSync } = require('node:child_process');
 
@@ -200,7 +201,8 @@ function dashboard() {
       constructor(entries) { super(entries); if (registering) collections.push(this); }
     };
   }
-  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'terminal', 'connection', 'settings', 'view-helpers', 'views/servers', 'view-registry', 'view-icon', 'dashboard', 'selection', 'rowmenu', ...[
+  loadDashboardBase(context);
+  for (const file of ['runtime-icons', 'live', 'tooltip', 'tabprefs', 'terminal', 'connection', 'settings', 'view-helpers', 'views/servers', 'view-registry', 'dashboard', 'selection', 'rowmenu', ...[
     'home','vitals','sessions','containers','apps','coding','machines','dupes','uninstall','bin','storage','jobs',
   ].map(v => 'views/' + v), 'agents', 'shortcuts', 'keys']) {
     vm.runInContext(read('js/' + file + '.js'), context, { filename: file + '.js' });

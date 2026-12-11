@@ -1,15 +1,3 @@
-// ── DOM ───────────────────────────────────────────────────────────
-    const $ = id => document.getElementById(id);
-    const tableBody = $('tableBody');
-    const countEl = $('count');
-    const emptyStateEl = $('emptyState');
-    const searchInput = $('searchInput');
-    const runtimeFilter = $('runtimeFilter');
-    const clearBtn = $('clearBtn');
-    const resultInfo = $('resultInfo');
-    const runtimePills = $('runtimePills');
-
-
     // View state survives refresh (per-window convenience, so localStorage)
     const VIEW_KEY = 'devdock:view';
     let savedView = {};
@@ -55,10 +43,6 @@
       el.dataset.land = setTimeout(() => put(to), delay + 750); // frames stall in a hidden window: the value lands anyway
     };
 
-    function esc(s) {
-      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-
     // ── Theme ────────────────────────────────────────────────────────
     // One atomic swap: dozens of elements transition color/background over 0.15–0.3s each, so a
     // switch used to ripple across the page at different speeds. Transitions off for the frame
@@ -90,21 +74,6 @@
         body: JSON.stringify({ theme: next }),
       });
     });
-
-    // ── Toast ─────────────────────────────────────────────────────────
-    // key: reuse one toast instead of stacking (e.g. rapid auto-saves)
-    function showToast(msg, type = 'success', key) {
-      let t = key && document.querySelector(`.toast[data-key="${key}"]`);
-      if (!t) {
-        t = document.createElement('div');
-        if (key) t.dataset.key = key;
-        document.body.appendChild(t);
-      }
-      t.className = `toast toast-${type}`;
-      t.textContent = msg;
-      clearTimeout(t._timer);
-      t._timer = setTimeout(() => t.remove(), 2500);
-    }
 
     // A Rex jump that could not pick the tab (agents' Jump, Sessions' Show in Rex)
     window.rexHint = result => {
@@ -156,10 +125,6 @@
     }
 
     // ── Editor ────────────────────────────────────────────────────────
-    let editors = [];
-    function editorName() {
-      return editors.includes(currentSettings.editor) ? currentSettings.editor : (editors[0] || 'editor');
-    }
     async function openEditor(dir) {
       const res = await fetch('/api/open-editor', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: dir }),
@@ -358,21 +323,6 @@
     });
 
     // ── Actions menu ─────────────────────────────────────────────────
-    let activeMenuId = null, menuCloseTimer;
-
-    const menuBackdrop = $('menuBackdrop');
-    const floatingMenu = $('floatingMenu');
-
-    function closeAllMenus() {
-      clearTimeout(menuCloseTimer);
-      floatingMenu.classList.remove('open');
-      floatingMenu.innerHTML = '';
-      document.querySelectorAll('.export-menu').forEach(m => m.classList.remove('open'));
-      menuBackdrop.classList.remove('open');
-      document.querySelectorAll('.actions-trigger.open').forEach(b => b.classList.remove('open'));
-      activeMenuId = null;
-    }
-
     function toggleActionsMenu(id, triggerEl) {
       const sourceMenu = document.getElementById(`menu-${id}`);
       if (!sourceMenu) return;

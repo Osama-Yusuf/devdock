@@ -19,7 +19,6 @@
   let sel = new Map(); // key -> whether a pattern chip selected it from the current page
   let anchor = null;
 
-  const $ = id => document.getElementById(id);
   const view = () => DevDockViews[DevDock.tab];
   const container = () => ROWS[DevDock.tab] && document.querySelector(ROWS[DevDock.tab]);
   const rows = () => [...(container()?.querySelectorAll('tr[data-key]') || [])].filter(r => !r.classList.contains('group-row') && r.offsetParent);

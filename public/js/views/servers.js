@@ -1,3 +1,10 @@
+// Dashboard globals: $, DevDock, DevDockPatterns, Live, agentNames, checkNotifications,
+// chipsHTML, collapsedGroups, contextLine, countEl, cpuClass, currentSettings, editorName,
+// emptyHero, emptyMatch, emptyStateEl, esc, formatMem, groupBy, groupingDepth, isAnyMenuOpen,
+// killPids, lastInfo, notifiedPorts, notify, notifyReady, pathChip, processCell,
+// refreshExport, refreshPortsView, resultInfo, runtimeDefs, runtimeFilter, runtimeIconHTML,
+// runtimePills, saveView, searchInput, sortColumn, sortDirection, tableBody, tildify, timeAgo,
+// usageBarWidth.
 // Ports view. The dashboard wires its controls and registers serversView.
 let allPorts = [], portsLoaded = false;
 let healthMap = {};

@@ -1,3 +1,4 @@
+// Dashboard globals: $, DevDock, DevDockViews, notify, renderActiveView.
 function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
     let ws = null;
 

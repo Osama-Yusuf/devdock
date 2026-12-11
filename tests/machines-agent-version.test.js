@@ -12,6 +12,7 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
   const elements = {
     machinesView: { contains: () => false, querySelectorAll: () => [], querySelector: () => null, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; } },
     appVersion: { textContent: '9.0.0' },
+    searchInput: { value: '' },
     viewStats: {},
     viewTools: {},
   };
@@ -24,7 +25,6 @@ function openMachineSettings(machine, latestAgentVersion, globals = {}) {
     document: { getElementById: id => elements[id], querySelector: () => null, addEventListener() {} },
     window: { addEventListener() {}, scrollTo() {} },
     localStorage: { getItem: key => key === 'devdock:machine-tab' ? 'settings' : null },
-    searchInput: { value: '' },
     esc: String,
     timeAgo: String,
     setViewResult() {},

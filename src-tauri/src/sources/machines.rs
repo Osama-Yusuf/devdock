@@ -1523,3 +1523,19 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn snapshot_coercion_keeps_singleton_numbers_and_caps_before_filtering() {
+    let services = [vec![json!(false); 39], vec![json!([]), json!({"name":"late"})]].concat();
+    let s = clean(&json!({
+        "version": "é".repeat(33), "uptime": [" 0X20 "], "at": [[5]],
+        "cpu": {"usage": [true], "load": ["3e2", {}, "NaN", 4]},
+        "services": services
+    })).unwrap();
+    assert_eq!(s["version"], "é".repeat(32));
+    assert_eq!(s["uptime"], 32);
+    assert_eq!(s["at"], 0);
+    assert_eq!(s["cpu"], json!({"usage":1,"load":[300,0,0]}));
+    assert_eq!(s["services"], json!([{"name":"","mem":0,"cpu":0,"pids":0}]));
+}

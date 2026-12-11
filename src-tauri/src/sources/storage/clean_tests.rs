@@ -981,3 +981,68 @@ fn parallel_delete_can_finish_while_another_removes_its_tree() {
         }).unwrap();
     });
 }
+
+#[tokio::test]
+async fn destructive_http_actions_keep_their_response_contract() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let Some(_) = in_fixture("destructive_http_actions_keep_their_response_contract") else { return };
+    let router = crate::server::router();
+    let cookie = crate::auth::cookie(&crate::auth::issue());
+    for (route, payload, status, expected) in [
+        ("kill/invalid", "junk", 400, json!({"error":"Invalid PID"})),
+        ("restart/invalid", "{}", 400, json!({"error":"Invalid PID"})),
+        ("sources/home/kill", "junk", 400, json!({"error":"Invalid PID"})),
+        ("sources/home/kill", r#"{"pid":"123","force":true}"#, 410, json!({"error":"That process is no longer identifiable in the latest table"})),
+        ("sources/storage/trash", r#"{"volume":"/external","path":"/unused"}"#, 400, json!({"error":"Only on the startup disk"})),
+        ("sources/storage/run", r#"{"id":"missing","step":"step-1"}"#, 404, json!({"error":"That isn't in the list any more"})),
+        ("sources/storage/stopClean", "{}", 200, json!({"ok":true,"active":false})),
+        ("sources/storage/dupesTrash", r#"{"paths":["/unknown",4]}"#, 200, json!({"ok":true,"moved":[],"failed":[{"path":"/unknown","error":"Not in the last search"}]})),
+        ("sources/storage/thinSnapshots", r#"{"confirmed":true,"bytes":1000000000}"#, 400, json!({"error":"Snapshot thinning is unavailable on this disk"})),
+    ] {
+        let req = Request::post(format!("/api/{route}")).header("host", "localhost:4003")
+            .header("cookie", &cookie).body(Body::from(payload)).unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status().as_u16(), status, "{route}");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected, "{route}");
+    }
+}
+
+#[test]
+fn rescan_marks_keep_their_file_format_across_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(rescan_marks(dir.path()).unwrap().is_empty());
+    save_rescan_mark(dir.path(), "z", 9).unwrap();
+    save_rescan_mark(dir.path(), "a", 12).unwrap();
+    save_rescan_mark(dir.path(), "z", 13).unwrap();
+    assert_eq!(fs::read(dir.path().join("storage-rescans.json")).unwrap(), br#"{"a":12,"z":13}"#);
+}
+
+#[test]
+fn volume_scan_admission_preserves_the_active_volume() {
+    let storage = Storage::default();
+    assert_eq!(storage.begin_volume("/one", "/"), Ok(true));
+    assert_eq!(storage.begin_volume("/one", "/"), Ok(false));
+    assert_eq!(storage.begin_volume("/two", "/"), Err("Another disk's scan is still finishing. Try again in a moment"));
+    assert_eq!(storage.vol_json()["path"], "/one");
+    storage.vol.lock().unwrap().running = false;
+    assert_eq!(storage.begin_volume("/two", "/"), Err("The stopped scan is still finishing. Try again in a moment"));
+}
+
+#[test]
+fn clean_item_json_retains_command_and_blocked_reason_after_invalidation() {
+    let mut item = Item {
+        id: "cache:test".into(), group: "caches", title: "Test".into(), path: None,
+        size: 50, shared: 3, how: How::Command(vec!["tool".into(), "clean".into()]),
+        after: "Downloads again".into(), pick: true, age: Some(123), blocked: None,
+    };
+    item.require_rescan();
+    assert_eq!(item.json(), json!({
+        "id":"cache:test", "group":"caches", "title":"Test", "path":null, "size":0, "shared":0,
+        "how":"command", "cmd":"tool clean", "after":"Downloads again", "pick":false,
+        "age":123, "blocked":"Scan again to measure what remains"
+    }));
+}

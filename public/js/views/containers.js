@@ -225,6 +225,9 @@
   // ── Kubernetes mode: kubectl runs once per ask (POST k8s/fetch): opening it, a pick, a tab, Refresh. No polling. ──
   const kubectl = () => DevDock.sourceData.k8s?.kubectl === true;
   const KGROUPS = [['Workloads', ['pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs']], ['Network', ['services', 'ingresses']], ['Config', ['configmaps', 'secrets']], ['Cluster', ['nodes', 'events']]];
+  // the shortcuts panel (index.html) names the groups ⌃n picks, from here
+  for (const el of document.querySelectorAll('[data-k8s-groups]')) el.textContent = KGROUPS.map(g => g[0]).join(', ');
+  for (const el of document.querySelectorAll('[data-k8s-n]')) el.textContent = KGROUPS.length;
   const KLABEL = { pods: 'Pods', deployments: 'Deployments', statefulsets: 'StatefulSets', daemonsets: 'DaemonSets', jobs: 'Jobs', cronjobs: 'CronJobs', services: 'Services', ingresses: 'Ingresses', configmaps: 'ConfigMaps', secrets: 'Secrets', nodes: 'Nodes', events: 'Events' };
   let kind = 'pods';
   try { kind = KLABEL[sessionStorage.getItem('devdock:k8s-kind')] ? sessionStorage.getItem('devdock:k8s-kind') : kind; } catch {}
@@ -382,7 +385,7 @@
   });
   document.addEventListener('mousedown', e => { if (ss && !ss.root.contains(e.target)) { ssClose(); render(); } });
   view.addEventListener('focusout', e => { if (ss && !ss.root.contains(e.relatedTarget)) { ssClose(); render(); } });
-  // ⌥← ⌥→ (or ⌥[ ⌥]) step through the groups; ⌥1–9 (keys.js) picks a type inside the group
+  // ⌥← ⌥→ (or ⌥[ ⌥]) step through the groups, ⌃1–n (keys.js) jumps to one; ⌥1–9 (keys.js) picks a type inside the group
   document.addEventListener('keydown', e => {
     const step = { ArrowLeft: -1, BracketLeft: -1, ArrowRight: 1, BracketRight: 1 }[e.code];
     if (!step || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || DevDock.tab !== 'containers' || state.mode !== 'k8s' || !kubectl() || det) return;
@@ -453,7 +456,7 @@
     `<tr class="k8s-row" data-key="${esc(key + r.name)}" data-kname="${esc(r.name)}"><td class="col-name"><span class="trunc" title="${esc(r.name)}">${esc(r.name)}</span>${sub ? `<span class="trunc k8s-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}</td>${tds.map((td, i) => { const c = KCOLS[t][i][2]; return `<td${c ? ` class="${c}"` : ''}>${td}</td>`; }).join('')}${menu}</tr>`).join('')}</tbody></table></div>`
     : `<div class="empty-view k8s-empty">${EMPTY_ICON}<span>${none}</span></div>`;
   const tabsHtml = () => `<div class="k8s-tabs">
-      <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
+      <div class="subtabs k8s-groups" role="tablist" aria-label="Resource group  ⌃1–${KGROUPS.length}  ⌥← ⌥→">${KGROUPS.map(([g]) => `<button role="tab" class="txt" aria-selected="${groupOf(kind) === g}" tabindex="${groupOf(kind) === g ? 0 : -1}" onclick="DevDockViews.containers.setGroup('${g}')">${g}</button>`).join('')}</div>
       <div class="subtabs" role="tablist" aria-label="${groupOf(kind)}">${KGROUPS.find(g => g[0] === groupOf(kind))[1].map(t => `<button role="tab" class="txt" aria-selected="${t === kind}" tabindex="${t === kind ? 0 : -1}" onclick="DevDockViews.containers.setKind('${t}')">${KLABEL[t]}${(c => c && (c.rows.length > 0 || !c.fail) ? `<span class="seg-n">${c.rows.length}</span>` : '')(cache.get(cacheKey(t)))}</button>`).join('')}</div></div>`;
 
   // ── a failed kubectl, drawn: an icon per kind, what happened, what to do, the raw stderr on demand ──

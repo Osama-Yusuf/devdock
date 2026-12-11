@@ -1,20 +1,21 @@
 // Keyboard layer shared by every tab, read off the page itself so views need no wiring:
 //   ⌥1–9  the nth sub-tab of the visible view (.subtabs: grouping, multiplexer, kind, state)
-//   ⌃1–9  the nth discovered pattern chip (.pattern)
+//   ⌃1–9  Kubernetes: the nth resource group (.k8s-groups); elsewhere the nth discovered pattern chip (.pattern)
 //   hold ⌘, ⌥ or ⌃  badges show the key to press next, like big IDEs
 // ⌘ targets carry data-kbd in the markup (the shortcuts themselves live in shortcuts.js).
 (function () {
   const visible = el => el.offsetParent !== null;
-  // .k8s-groups is a tab bar of its own (⌥← ⌥→ in containers.js), so ⌥n numbers only the types under it
+  // .k8s-groups is a tab bar of its own (⌃n here, ⌥← ⌥→ in containers.js), so ⌥n numbers only the types under it
   const subtabs = () => [...document.querySelectorAll('.subtabs:not(.k8s-groups) [role="tab"]')].filter(visible).slice(0, 9);
-  const patterns = () => [...document.querySelectorAll('.pattern')].filter(visible).slice(0, 9);
+  const groups = () => [...document.querySelectorAll('.k8s-groups [role="tab"]')].filter(visible).slice(0, 9);
+  const ctrlTabs = () => { const g = groups(); return g.length ? g : [...document.querySelectorAll('.pattern')].filter(visible).slice(0, 9); };
   const blocked = () => !!document.getElementById('onboarding') || [...document.querySelectorAll('.modal-overlay')].some(m => m.style.display && m.style.display !== 'none');
 
   // e.code: ⌥1 types "¡" on a Mac keyboard
   document.addEventListener('keydown', e => {
     const n = +(e.code.match(/^Digit([1-9])$/)?.[1] || 0);
     if (!n || e.metaKey || e.shiftKey || blocked()) return;
-    const list = e.altKey && !e.ctrlKey ? subtabs() : e.ctrlKey && !e.altKey ? patterns() : null;
+    const list = e.altKey && !e.ctrlKey ? subtabs() : e.ctrlKey && !e.altKey ? ctrlTabs() : null;
     if (!list?.[n - 1]) return;
     e.preventDefault();
     list[n - 1].click();
@@ -31,7 +32,7 @@
     document.documentElement.classList.add('kbd-showing');
     const targets = mod === 'meta'
       ? [...document.querySelectorAll('[data-kbd]')].filter(visible).map(el => [el, el.dataset.kbd.replace('⌘', '')])
-      : (mod === 'alt' ? subtabs() : patterns()).map((el, i) => [el, String(i + 1)]);
+      : (mod === 'alt' ? subtabs() : ctrlTabs()).map((el, i) => [el, String(i + 1)]);
     for (const [el, k] of targets) {
       const b = document.createElement('kbd');
       b.className = 'kbd-badge';

@@ -3292,3 +3292,5 @@ body.bin-dragging, body.bin-dragging * { cursor: grabbing !important; user-selec
     @media (prefers-reduced-motion: reduce) {
       .ob, .ob *, .ob-sheet { animation: none !important; transition: none !important; }
     }
+/* dashboard.js setTheme: no per-element transitions while the theme tokens swap */
+.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }

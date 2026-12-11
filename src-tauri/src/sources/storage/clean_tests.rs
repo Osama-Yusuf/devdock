@@ -806,3 +806,54 @@ async fn cleaning_shared_blocks_marks_partners_for_rescan() {
     assert_eq!(left(&p("own")), own, "not shared: unchanged");
     assert_eq!(rescan_marks(&c.data).unwrap().get(&p("b/node_modules")), Some(&7));
 }
+
+#[tokio::test]
+async fn quick_look_restarted_runs_once_and_skips_symlinks() {
+    let Some(c) = in_fixture("quick_look_restarted_runs_once_and_skips_symlinks") else { return };
+    let h = home();
+    fs::create_dir_all(h.join(".gradle/caches/modules")).unwrap();
+    fs::write(h.join(".gradle/caches/modules/jar"), vec![1u8; 25 << 20]).unwrap();
+    // a project root that is a symlink back into the caches: walking it would count them twice
+    std::os::unix::fs::symlink(h.join(".gradle"), h.join("code")).unwrap();
+    let s = &c.sources.storage;
+    s.quick_look(c);
+    s.action(c, "stop", &json!({})).await.unwrap();
+    s.quick_look(c);
+    let (mut seen, mut last) = (vec![], 0);
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let (running, n) = { let q = s.quick.lock().unwrap(); (q.running, q.found) };
+            assert!(n >= last, "the number only grows: {last} then {n}");
+            last = n;
+            seen.push(running);
+            if !running { break; }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    sleep(Duration::from_millis(300)).await; // a stale look, if any, would write now
+    let (running, n) = { let q = s.quick.lock().unwrap(); (q.running, q.found) };
+    assert!(!running);
+    assert!((25 << 20..26 << 20).contains(&n), "the cache once, not again through ~/code: {n}");
+}
+
+#[tokio::test]
+async fn quick_look_sizes_a_root_item_like_the_full_scan() {
+    let Some(c) = in_fixture("quick_look_sizes_a_root_item_like_the_full_scan") else { return };
+    let h = home();
+    fs::create_dir_all(h.join(".gradle/caches")).unwrap();
+    fs::create_dir_all(h.join("elsewhere")).unwrap();
+    fs::write(h.join(".gradle/caches/own"), vec![1u8; 10 << 20]).unwrap();
+    // shared with a folder outside the cache: held, not freed
+    fs::write(h.join(".gradle/caches/linked"), vec![2u8; 15 << 20]).unwrap();
+    fs::hard_link(h.join(".gradle/caches/linked"), h.join("elsewhere/linked")).unwrap();
+    let hs = h.to_string_lossy().into_owned();
+    let full = walk::walk_open(&hs, &[], &[format!("{hs}/.gradle")], &Progress::default());
+    let mut want = findings(&full, &hs, now_ms(), &[], |_| true);
+    settle(&mut want);
+    let want: u64 = want.iter().map(|i| i.size).sum();
+    assert!((10 << 20..11 << 20).contains(&want), "{want}");
+    let s = &c.sources.storage;
+    s.quick_look(c);
+    timeout(Duration::from_secs(20), async { while s.quick.lock().unwrap().running { sleep(Duration::from_millis(5)).await; } }).await.unwrap();
+    assert_eq!(s.quick.lock().unwrap().found, want, "frees what the full scan says, held bytes kept");
+}

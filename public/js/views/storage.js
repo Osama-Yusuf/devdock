@@ -510,7 +510,7 @@
         </div>
         <div class="st-side">
           <button class="st-reclaim" id="stReclaim" data-act="pane" data-v="clean" hidden>
-            <span class="st-reclaim-k">${I.spark} Safe to clean</span><b id="stReclaimN"></b><span class="st-reclaim-go">Review <i>→</i></span>
+            <span class="st-reclaim-k">${I.spark} <span id="stReclaimK">Safe to clean</span></span><b id="stReclaimN"></b><span class="st-reclaim-go"><span id="stFound"></span>Review <i>→</i></span>
           </button>
           <button class="st-freed" id="stFreed" data-act="freed" hidden></button>
         </div>
@@ -591,6 +591,7 @@
     events.on(document.getElementById('floatingMenu'), 'click', e => onAction(e.target.closest('[data-st-action]')));
     events.on(view, 'change', onPick);
     events.on(view.querySelector('#stVol'), 'focus', () => askVolumes(true));
+    events.on(document, 'devdock:theme', relayout); // the map's colors are baked at layout
     resize ||= new ResizeObserver(relayout);
     resize.observe(canvas.parentElement);
     recheckTimer = setInterval(recheck, 5000);
@@ -711,6 +712,9 @@
     view.querySelectorAll('.st-pane').forEach(p => { p.hidden = p.dataset.pane !== ui.pane; });
     view.querySelector('#stModes').hidden = view.querySelector('#stCrumbs').hidden = ui.pane !== 'map';
     view.querySelector('#stFoot').hidden = ui.pane !== 'clean' || !picked.size || !!S().scan?.running;
+    // the whole Clean list (onboarding's number), and what's picked here, as the footer counts it
+    const found = S().found ?? 0, sel = items ? pickedBytes() : S().clean || 0;
+    view.querySelector('#stCleanN').textContent = found ? `${fmtBytes(found, true)}${sel ? ` · ${fmtBytes(sel, true)} picked` : ''}` : sel ? fmtBytes(sel, true) : '';
   }
 
   let opener = null;
@@ -867,9 +871,12 @@
         : `<span>See what fills your disk, folder by folder. Reading it takes about half a minute; nothing changes.</span><button class="hbtn primary" data-act="scan">${I.scan} Scan</button>`;
     }
     const rc = view.querySelector('#stReclaim');
-    rc.hidden = !s.clean;
-    countTo(view.querySelector('#stReclaimN'), s.clean || 0, big);
-    view.querySelector('#stCleanN').textContent = s.clean ? fmtBytes(s.clean, true) : '';
+    rc.hidden = !s.clean && !s.found;
+    // the whole Clean list, so onboarding's "you could free" adds up here; nothing picked: just that
+    const none = !s.clean;
+    view.querySelector('#stReclaimK').textContent = none ? 'Found' : 'Safe to clean';
+    view.querySelector('#stFound').textContent = !none && s.found > s.clean ? `of ${fmtBytes(s.found)} found · ` : '';
+    countTo(view.querySelector('#stReclaimN'), (none ? s.found : s.clean) || 0, big);
     paintNotes();
     const empty = view.querySelector('#stEmpty');
     // every scan gets the radar; a rescan shows it over the old map, dimmed
@@ -963,10 +970,11 @@
     const sel = items.filter(i => picked.has(i.id));
     const foot = view.querySelector('#stFoot');
     if (!foot.firstChild) foot.innerHTML = `<span><b id="stFootN"></b><em id="stFootK"></em></span><button class="st-go" data-act="review">Review ${I.spark}</button>`;
-    countTo(foot.querySelector('#stFootN'), sel.reduce((a, i) => a + i.size, 0), big);
+    countTo(foot.querySelector('#stFootN'), pickedBytes(), big);
     foot.querySelector('#stFootK').textContent = `${sel.length} item${sel.length === 1 ? '' : 's'} picked`;
     paint();
   }
+  const pickedBytes = () => (items || []).filter(i => picked.has(i.id)).reduce((a, i) => a + i.size, 0);
   function visible() {
     const q = (document.getElementById('searchInput')?.value || '').toLowerCase();
     return (items || []).filter(i => !q || (i.title + ' ' + (i.path || '') + ' ' + (i.cmd || '')).toLowerCase().includes(q));

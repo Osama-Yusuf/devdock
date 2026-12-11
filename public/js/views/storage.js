@@ -139,7 +139,7 @@
   let hiddenOpen = false, thinning = false, mapHidden;
   const GB = 1e9;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
+  const ago = ms => { const d = ms / 864e5; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? `${Math.round(d)} days` : d < 45 ? '1 month' : d < 365 ? `${Math.round(d / 30)} months` : `${(d / 365).toFixed(1)} years`; };
   const tail = (s, n = 46) => s.length > n ? '…' + s.slice(-n + 1) : s;
   const tilde = p => typeof tildify === 'function' ? tildify(p) : p;
 

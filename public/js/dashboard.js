@@ -170,16 +170,19 @@
     }
 
     const connection = createDashboardConnection({
-      onPorts: data => handlePortsData(data, true),
-      onTerminal: data => handleTermMessage(data),
-      onUpdate: data => showUpdate(data),
+      onPorts: handlePortsData,
+      onTerminal: handleTermMessage,
+      onUpdate: showUpdate,
     });
-    var { connectWebSocket, handleSourceData } = connection;
-    var { openSession, attachTmux, handleTermMessage } = createDashboardTerminal({
-      getSettings: () => currentSettings,
+    function connectWebSocket() { return connection.connectWebSocket(); }
+    function handleSourceData(message) { return connection.handleSourceData(message); }
+    const dashboardTerminal = createDashboardTerminal({
       isConnected: connection.isConnected,
       send: connection.send,
     });
+    function openSession(params, title, source) { return dashboardTerminal.openSession(params, title, source); }
+    function attachTmux(session, target) { return dashboardTerminal.attachTmux(session, target); }
+    function handleTermMessage(message) { return dashboardTerminal.handleTermMessage(message); }
 
     // ── Logs ──────────────────────────────────────────────────────────
     let logsTimer = null, logsToken = 0;
@@ -413,7 +416,12 @@
     $('groupTabs').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (b) setGroupBy(b.dataset.g); });
     setGroupBy(GROUP_MODES.includes(groupBy) ? groupBy : 'none', false);
 
-    var { setTab, setInitialTab, renderActiveView, refreshPortsView, setViewResult } = initDashboardViews();
+    const dashboardViews = initDashboardViews();
+    function setTab(next, active, keepTabFocus) { return dashboardViews.setTab(next, active, keepTabFocus); }
+    function setInitialTab(savedTab) { return dashboardViews.setInitialTab(savedTab); }
+    function renderActiveView(fromData) { return dashboardViews.renderActiveView(fromData); }
+    function refreshPortsView() { return dashboardViews.refreshPortsView(); }
+    function setViewResult(shown, total) { return dashboardViews.setViewResult(shown, total); }
     // Returns the result or null. A view can handle the error inline instead of showing a toast.
     // a shimmer for a first load; later refreshes swap content in place without it
     window.skeleton = (n = 5) => `<div class="loading-skeleton" aria-busy="true" aria-label="Loading">${'<div class="skeleton-bar"></div>'.repeat(n)}</div>`;
@@ -460,7 +468,11 @@
       updateClearBtn();
     });
 
-    var { openSettings, closeSettings, showPane, showUpdate } = initDashboardSettings();
+    const dashboardSettings = initDashboardSettings();
+    function openSettings() { return dashboardSettings.openSettings(); }
+    function closeSettings() { return dashboardSettings.closeSettings(); }
+    function showPane(name) { return dashboardSettings.showPane(name); }
+    function showUpdate(update) { return dashboardSettings.showUpdate(update); }
 
     // Sortable columns
     tableBody.closest('table').querySelectorAll('th.sortable').forEach(th => {

@@ -1,4 +1,4 @@
-function createDashboardTerminal({ getSettings, isConnected, send }) {
+function createDashboardTerminal({ isConnected, send }) {
     // ── Sessions inside DevDock: xterm.js on a pty the server runs (tmux attach, ...) ──
     const DETACH_KEYS = { tmux: 'Prefix + d', zellij: 'Ctrl+o d', screen: 'Ctrl+a d', herdr: 'Ctrl+b q' };
     let term = null, termGen = 0, termSource;
@@ -13,7 +13,7 @@ function createDashboardTerminal({ getSettings, isConnected, send }) {
     // params: { mux, id, target? } as the sessions source lists them
     // source: which sources/ module turns params into a command (agents runs a step's command)
     function openSession(params, title, source = 'sessions') {
-      if (source === 'sessions' && (getSettings().tmuxOpen || 'devdock') === 'terminal') return openSessionInTerminal(params, title);
+      if (source === 'sessions' && (currentSettings.tmuxOpen || 'devdock') === 'terminal') return openSessionInTerminal(params, title);
       if (!isConnected()) return showToast('Not connected', 'warn');
       closeTerm();
       termSource = source;

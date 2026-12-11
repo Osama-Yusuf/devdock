@@ -16,7 +16,7 @@ function createDashboardConnection({ onPorts, onTerminal, onUpdate }) {
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'ports') onPorts(data);
+          if (data.type === 'ports') onPorts(data, true);
           if (data.type === 'source') handleSourceData(data);
           if (data.type?.startsWith('term-')) onTerminal(data);
           if (data.type === 'update') onUpdate(data);

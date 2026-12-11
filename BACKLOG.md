@@ -15,16 +15,15 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 
 | # | Item | Score | Why |
 |---|------|-------|-----|
-| 25 | Demo GIF and README pitch (this PR) | 20 | Show how to trace port 3000 to its owner |
 | 26 | Decide whether to rename DevDock | 16 | Name and logo review pending before launch |
 | 27 | Publish a Homebrew tap | 16 | Give Mac developers a repeatable install command |
+| 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
 | 28 | Create a 1280×640 social preview image | 12 | Show the port lookup when someone shares the repo |
 | 29 | Post a Show HN launch | 12 | Introduce the app with the port 3000 demo |
 | 30 | Submit to the r/macapps App Pile | 12 | Reach people looking for Mac utilities |
-| 31 | Open listing PRs for awesome-mac and open-source-mac-os-apps | 9 | Help people discover DevDock after launch |
 | 7 | Kubernetes part 2: create a local cluster (kind, minikube, k3d/k3s, Rancher Desktop) with sane defaults and optional custom config | 12 | Part 1 shipped |
-| 11 | Alerts and notifications (Mac, ntfy, Discord, Slack, webhook, Uptime Kuma push), offline machine alerts, pinned port up/down | 15 | Milestone 3 |
 | 12 | Machines parity step 3 part 2: Containers + Docker cleanup UI + Ports on remote machines; then part 3 Sessions over SSH | 12 | Agent data already shipped, UI missing |
+| 31 | Open listing PRs for awesome-mac and open-source-mac-os-apps | 9 | Help people discover DevDock after launch |
 
 ## Later
 
@@ -46,6 +45,7 @@ Ordered by what should happen next. Score = impact (1-5) x urgency (1-5), with a
 
 | Backlog # | Item | PRs |
 |---|------|-----|
+| 25 | Demo GIF and README pitch | #154 |
 | 4 | Unit tests in CI and a UI smoke test for each tab | #136, #139 |
 | 8 | Accurate hardlink and clone sizes in Storage | #137 |
 | 8 | Free-space total, fast first Storage pass and Kubernetes keyboard controls | #143 |

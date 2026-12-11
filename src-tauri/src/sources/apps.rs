@@ -124,8 +124,35 @@ fn responsible(pid: i32) -> i32 { unsafe { responsibility_get_pid_responsible_fo
 /// DevDock itself: never quit or killed from its own list
 pub(crate) fn me(pid: &str) -> bool {
     let mine = std::process::id() as i32;
-    // or one of its own: the page it draws in, its WebKit GPU and network processes
-    pid == mine.to_string() || pid == unsafe { libc::getppid() }.to_string() || pid.parse().is_ok_and(|p: i32| p != mine && responsible(p) == mine)
+    let Ok(pid) = pid.parse::<i32>() else { return false };
+    if pid == mine || pid == unsafe { libc::getppid() } { return true; }
+    let exe = crate::procs::exe_path(pid);
+    exe.is_some_and(|exe| own_helper(Path::new(&exe), std::env::current_exe().ok().as_deref(), responsible(pid) == mine))
+}
+
+fn own_helper(exe: &Path, devdock: Option<&Path>, responsible: bool) -> bool {
+    if !responsible { return false; }
+    if let Some(bundle) = devdock.and_then(|p| p.ancestors().find(|a| a.extension().is_some_and(|e| e == "app"))) {
+        if exe.starts_with(bundle.join("Contents")) { return true; }
+    }
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else { return false };
+    name.starts_with("com.apple.WebKit.") && exe.starts_with("/System") &&
+        exe.ends_with(format!("XPCServices/{name}.xpc/Contents/MacOS/{name}"))
+}
+
+#[cfg(test)]
+#[test]
+fn round3_only_protects_application_helpers() {
+    let app = Path::new("/Applications/DevDock.app/Contents/MacOS/DevDock");
+    let protected = |path: &str, responsible| own_helper(Path::new(path), Some(app), responsible);
+    for path in ["/bin/zsh", "/usr/local/bin/node", "/usr/local/bin/claude",
+                 "/tmp/com.apple.WebKit.WebContent", "/tmp/DevDock.app/Contents/helper"] {
+        assert!(!protected(path, true), "{path}");
+    }
+    let webkit = "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent";
+    assert!(protected(webkit, true));
+    assert!(!protected(webkit, false));
+    assert!(protected("/Applications/DevDock.app/Contents/Frameworks/helper", true));
 }
 
 fn bad(msg: impl Into<String>) -> ApiErr { ApiErr::bad(msg) }

@@ -1,5 +1,5 @@
 //! Runs cleanup operations and accounts for recovered bytes in the storage log.
-use crate::sources::action_body::{ThinningRequest, TrashSelection};
+use crate::sources::action_body::{CleanStep, ThinningRequest, TrashSelection};
 use super::applications::running;
 use super::findings::{How, docker_size, open_app};
 use super::hidden::Snapshots;
@@ -64,6 +64,14 @@ impl Storage {
         st.snapshots = snapshots;
         st.disk = None;
         result
+    }
+
+    pub(super) async fn run_step(&self, c: &Ctx, request: CleanStep) -> ApiResult<Value> {
+        self.run(c, &request.id, &request.step).await
+    }
+
+    pub(super) fn stop_step(&self, request: CleanStep) -> ApiResult<Value> {
+        Ok(json!({ "active": self.tools.stop(&request.step) }))
     }
 
     pub(super) async fn run(&self, c: &Ctx, id: &str, step: &str) -> ApiResult<Value> {

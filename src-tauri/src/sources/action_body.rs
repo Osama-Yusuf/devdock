@@ -2,7 +2,7 @@
 use crate::util::{ApiErr, ApiResult};
 use serde::Deserialize;
 use serde_json::Value;
-use serde_with::{serde_as, VecSkipError};
+use serde_with::{serde_as, DefaultOnNull, VecSkipError};
 
 pub(super) fn decode<'a, T: Deserialize<'a>>(body: &'a Value) -> ApiResult<T> {
     T::deserialize(body).map_err(|e| ApiErr::bad(format!("Invalid action body: {e}")))
@@ -32,17 +32,23 @@ impl ProcessSelection {
     }
 }
 
+#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct CleanStep {
+    #[serde_as(as = "DefaultOnNull")]
     pub id: String,
+    #[serde_as(as = "DefaultOnNull")]
     pub step: String,
 }
 
+#[serde_as]
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct TrashSelection {
+    #[serde_as(as = "DefaultOnNull")]
     pub path: String,
+    #[serde_as(as = "DefaultOnNull")]
     pub volume: String,
 }
 
@@ -51,7 +57,7 @@ pub(super) struct TrashSelection {
 #[serde(default)]
 pub(super) struct DuplicateSelection {
     // Older clients can send mixed arrays. Only paths participate in cleanup.
-    #[serde_as(as = "VecSkipError<_>")]
+    #[serde_as(as = "DefaultOnNull<VecSkipError<_>>")]
     pub paths: Vec<String>,
 }
 
@@ -59,9 +65,11 @@ pub(super) struct DuplicateSelection {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct UninstallSelection {
+    #[serde_as(as = "DefaultOnNull")]
     pub id: String,
+    #[serde_as(as = "DefaultOnNull")]
     pub keep_app: bool,
-    #[serde_as(as = "VecSkipError<_>")]
+    #[serde_as(as = "DefaultOnNull<VecSkipError<_>>")]
     pub picks: Vec<String>,
 }
 

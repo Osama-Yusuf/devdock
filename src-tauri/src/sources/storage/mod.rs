@@ -13,7 +13,7 @@ mod volumes;
 use crate::state::Ctx;
 use crate::sources::Action;
 use crate::util::{ApiErr, Get, now_ms, run};
-use super::action_body::{decode, CleanStep};
+use super::action_body::decode;
 use cleanup::freed_log;
 pub use findings::{How, Item, docker_size, findings};
 pub use remove::safe;
@@ -44,8 +44,8 @@ impl Storage {
             "tree" => Action::quiet(self.tree_view(c, p)),
             "freed" => Action::quiet(async move { Ok(freed_log(c, *self.since.get_or_init(now_ms))) }),
             "clean" => Action::quiet(self.clean_list(c)),
-            "run" => Action::refresh(async move { let step: CleanStep = decode(p)?; self.run(c, &step.id, &step.step).await }),
-            "stopClean" => Action::refresh(async move { Ok(json!({ "active": self.tools.stop(&decode::<CleanStep>(p)?.step) })) }),
+            "run" => Action::refresh(async move { self.run_step(c, decode(p)?).await }),
+            "stopClean" => Action::refresh(async move { self.stop_step(decode(p)?) }),
             "trashCheck" => Action::quiet(async move { self.check_trash(c, decode(p)?).await }),
             "trash" => Action::refresh(async move { self.trash_or_reveal(c, name, decode(p)?).await }),
             "reveal" => Action::quiet(async move { self.trash_or_reveal(c, name, decode(p)?).await }),
